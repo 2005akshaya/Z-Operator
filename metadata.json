@@ -1,0 +1,6 @@
+{
+  "name": "Z-Operator",
+  "description": "Autonomous browser automation platform by z3Connect — plan authorized tasks, review sensitive effects, and verify outcomes.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
