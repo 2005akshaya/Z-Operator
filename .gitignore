@@ -17,6 +17,7 @@ __pycache__/
 .mypy_cache/
 .pytest_cache/
 .ruff_cache/
+backend/data/
 playwright-report/
 test-results/
 auth-state/

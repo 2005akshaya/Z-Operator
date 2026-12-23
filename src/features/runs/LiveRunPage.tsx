@@ -248,6 +248,15 @@ export const LiveRunPage: React.FC = () => {
         expectedEpoch: currentRun.control_epoch,
       });
       await invalidateRunQueries();
+      const expectedAppliedStates: Record<RunCommandAction, string[]> = {
+        pause: ['paused'],
+        resume: ['running', 'queued'],
+        takeover: ['manual_takeover'],
+        handback: ['running', 'reconciling', 'queued'],
+        cancel: ['cancelled'],
+      };
+      const isApplied = expectedAppliedStates[action].includes(updated.status);
+
       const labelMap: Record<RunCommandAction, string> = {
         pause: 'Run paused',
         resume: 'Run resumed',
@@ -255,11 +264,19 @@ export const LiveRunPage: React.FC = () => {
         handback: 'Control handed back to agent',
         cancel: 'Run cancelled',
       };
-      pushToast({
-        tone: action === 'cancel' ? 'warning' : 'success',
-        title: labelMap[action],
-        description: `${shortRunCode(updated.id)} is now ${updated.status.replace('_', ' ')} (rev ${updated.revision}).`,
-      });
+      if (isApplied) {
+        pushToast({
+          tone: action === 'cancel' ? 'warning' : 'success',
+          title: labelMap[action],
+          description: `${shortRunCode(updated.id)} is now ${updated.status.replace('_', ' ')} (rev ${updated.revision}).`,
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: 'Command accepted — awaiting acknowledgement',
+          description: `Command "${action}" is pending safe-boundary acknowledgement for ${shortRunCode(updated.id)} (currently ${updated.status.replace('_', ' ')}).`,
+        });
+      }
       if (action === 'cancel') setCancelOpen(false);
     } catch (err) {
       if (isApiError(err)) {

@@ -211,7 +211,15 @@ def test_rls_two_tenant_isolation_pool_reset_and_append_only(
 
 
 def test_alembic_downgrade_and_reapply_roundtrip(test_settings: Settings) -> None:
-    """Verify full Alembic rollback to base and clean reapplication on disposable z_operator_test."""
+    """Verify full Alembic rollback to base and clean reapplication on disposable *_test DB only."""
+    from urllib.parse import urlparse
+
+    parsed = urlparse(test_settings.zo_db_migrator_url.replace("postgresql+psycopg://", "postgresql://"))
+    db_name = parsed.path.lstrip("/")
+    assert db_name.endswith("_test") and db_name != "z_operator_dev", (
+        f"Refusing destructive downgrade test on non-disposable database '{db_name}'"
+    )
+
     alembic_exe = str(Path(sys.executable).parent / "alembic.exe")
     env = {**os.environ, "ZO_DB_MIGRATOR_URL": test_settings.zo_db_migrator_url}
 

@@ -1,0 +1,1002 @@
+"""B2 Dashboard, Tasks, Clarifications, and Versioned Plans routes (§3.3)."""
+from __future__ import annotations
+
+import json
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Header, Query, Request, Response
+from fastapi.responses import JSONResponse
+from sqlalchemy import Connection, text
+
+from z_operator.api.dependencies import (
+    WorkspacePrincipal,
+    check_idempotency,
+    record_audit_event,
+    require_capability,
+    require_workspace_member,
+    require_workspace_member_csrf,
+    save_idempotency,
+)
+from z_operator.api.errors import ApiProblem
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.config import Settings, get_settings
+from z_operator.contracts.b1 import LimitsDTO, PageResponse
+from z_operator.contracts.b2 import (
+    AcceptedOperationDTO,
+    ClarificationAnswerRequest,
+    ClarificationDTO,
+    CoverageDTO,
+    DashboardDTO,
+    DashboardROISummaryDTO,
+    GraphDTO,
+    InputRefDTO,
+    OutputSpecDTO,
+    PlanConfirmationDTO,
+    PlanConfirmRequest,
+    PlanRequest,
+    PlanVersionDTO,
+    RunDTO,
+    TaskCreateRequest,
+    TaskIntentDTO,
+    TaskPatchRequest,
+)
+from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
+
+router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["tasks"])
+
+
+def _req_id(request: Request) -> str | None:
+    val = getattr(request.state, "request_id", None)
+    return str(val) if val else None
+
+
+def _load_task_dto(conn: Connection, workspace_id: UUID, task_id: UUID) -> TaskIntentDTO:
+    row = conn.execute(
+        text(
+            "SELECT id, workspace_id, created_at, updated_at, revision, owner_id, title, goal, "
+            "locale, privacy, browser_mode, inference_mode, status, output_spec, limits, parent_task_id "
+            "FROM zo.tasks WHERE workspace_id = :ws AND id = :tid"
+        ),
+        {"ws": str(workspace_id), "tid": str(task_id)},
+    ).mappings().first()
+    if row is None:
+        raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="The requested task does not exist.")
+
+    site_ids = conn.execute(
+        text("SELECT site_id FROM zo.task_sites WHERE workspace_id = :ws AND task_id = :tid ORDER BY created_at ASC"),
+        {"ws": str(workspace_id), "tid": str(task_id)},
+    ).scalars().all()
+
+    input_rows = conn.execute(
+        text(
+            "SELECT name, kind, value, artifact_id, credential_id, privacy "
+            "FROM zo.task_inputs WHERE workspace_id = :ws AND task_id = :tid ORDER BY name ASC"
+        ),
+        {"ws": str(workspace_id), "tid": str(task_id)},
+    ).mappings().all()
+
+    return TaskIntentDTO(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        created_at=row["created_at"],
+        updated_at=row["updated_at"],
+        revision=str(row["revision"]),
+        owner_id=row["owner_id"],
+        title=str(row["title"]),
+        goal=str(row["goal"]),
+        locale=str(row["locale"]),
+        privacy=row["privacy"],
+        browser_mode=row["browser_mode"],
+        inference_mode=row["inference_mode"],
+        status=row["status"],
+        site_ids=list(site_ids),
+        inputs=[
+            InputRefDTO(
+                name=str(ir["name"]),
+                kind=ir["kind"],
+                privacy=ir["privacy"],
+                value=ir["value"],
+                artifact_id=ir["artifact_id"],
+                credential_id=ir["credential_id"],
+            )
+            for ir in input_rows
+        ],
+        output_spec=OutputSpecDTO.model_validate(row["output_spec"] or {}),
+        limits=LimitsDTO.model_validate(row["limits"]),
+        parent_task_id=row["parent_task_id"],
+    )
+
+
+def _row_to_run_dto(r: Any) -> RunDTO:
+    summary = CoverageDTO.model_validate(r["result_summary"]) if r["result_summary"] else None
+    return RunDTO(
+        id=r["id"],
+        workspace_id=r["workspace_id"],
+        created_at=r["created_at"],
+        updated_at=r["updated_at"],
+        revision=str(r["revision"]),
+        task_id=r["task_id"],
+        plan_id=r["plan_id"],
+        owner_id=r["owner_id"],
+        policy_id=r["policy_id"],
+        parent_run_id=r["parent_run_id"],
+        kind=r["kind"],
+        status=r["status"],
+        verification=r["verification"],
+        browser_mode=r["browser_mode"],
+        inference_mode=r["inference_mode"],
+        last_seq=str(r["last_seq"]),
+        control_epoch=str(r["control_epoch"]),
+        cancel_requested_at=r["cancel_requested_at"],
+        started_at=r["started_at"],
+        ended_at=r["ended_at"],
+        deadline=r["deadline"],
+        summary=summary,
+    )
+
+
+def _load_plan_dto(conn: Connection, workspace_id: UUID, plan_id: UUID) -> PlanVersionDTO:
+    row = conn.execute(
+        text(
+            "SELECT id, workspace_id, created_at, task_id, version, intent_revision, "
+            "policy_id, workflow_version_id, graph, expected_output, digest "
+            "FROM zo.plan_versions WHERE workspace_id = :ws AND id = :pid"
+        ),
+        {"ws": str(workspace_id), "pid": str(plan_id)},
+    ).mappings().first()
+    if row is None:
+        raise ApiProblem(status=404, code="NOT_FOUND", title="Plan not found", detail="Plan version not found.")
+
+    latest_conf = conn.execute(
+        text(
+            "SELECT decision FROM zo.plan_confirmations "
+            "WHERE workspace_id = :ws AND plan_id = :pid "
+            "ORDER BY created_at DESC LIMIT 1"
+        ),
+        {"ws": str(workspace_id), "pid": str(plan_id)},
+    ).scalar_one_or_none()
+
+    conf_map = {"confirm": "confirmed", "reject": "rejected", "revoke": "revoked"}
+    conf_state = conf_map.get(str(latest_conf), "pending") if latest_conf else "pending"
+
+    return PlanVersionDTO(
+        id=row["id"],
+        workspace_id=row["workspace_id"],
+        created_at=row["created_at"],
+        task_id=row["task_id"],
+        version=int(row["version"]),
+        intent_revision=str(row["intent_revision"]),
+        policy_id=row["policy_id"],
+        workflow_version_id=row["workflow_version_id"],
+        graph=GraphDTO.model_validate(row["graph"]),
+        expected_output=OutputSpecDTO.model_validate(row["expected_output"] or {}),
+        digest=bytes(row["digest"]).hex(),
+        confirmation=conf_state,  # type: ignore[arg-type]
+    )
+
+
+# --- Dashboard ---
+
+@router.get("/dashboard", response_model=DashboardDTO)
+def get_dashboard(
+    from_ts: datetime | None = Query(default=None, alias="from"),
+    to_ts: datetime | None = Query(default=None, alias="to"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> DashboardDTO:
+    require_capability(principal, "task.read", "run.read", "audit.read")
+    window_end = to_ts or datetime.now(UTC)
+    window_start = from_ts or (window_end - timedelta(days=7))
+    if window_start >= window_end:
+        raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="'from' must be earlier than 'to'.")
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        runs_rows = conn.execute(
+            text(
+                "SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, "
+                "policy_id, parent_run_id, kind, status, verification, browser_mode, inference_mode, "
+                "last_seq, control_epoch, cancel_requested_at, started_at, ended_at, deadline, result_summary "
+                "FROM zo.runs WHERE workspace_id = :ws AND created_at >= :fr AND created_at < :to "
+                "ORDER BY created_at DESC, id DESC LIMIT 50"
+            ),
+            {"ws": str(principal.workspace_id), "fr": window_start, "to": window_end},
+        ).mappings().all()
+
+    counts: dict[str, int] = {}
+    active_runs: list[RunDTO] = []
+    recent_runs: list[RunDTO] = []
+    completed_n = 0
+    partial_n = 0
+    failed_n = 0
+
+    for r in runs_rows:
+        st = str(r["status"])
+        counts[st] = counts.get(st, 0) + 1
+        dto = _row_to_run_dto(r)
+        if len(recent_runs) < 10:
+            recent_runs.append(dto)
+        if st in ("queued", "running", "awaiting_approval", "paused", "manual_takeover", "retrying", "reconciling", "verifying"):
+            active_runs.append(dto)
+        elif st == "completed":
+            completed_n += 1
+        elif st == "partial":
+            partial_n += 1
+        elif st == "failed":
+            failed_n += 1
+
+    return DashboardDTO(
+        window_start=window_start,
+        window_end=window_end,
+        counts=counts,
+        active_runs=active_runs,
+        recent_runs=recent_runs,
+        roi=DashboardROISummaryDTO(
+            window_start=window_start,
+            window_end=window_end,
+            completed=completed_n,
+            partial=partial_n,
+            failed=failed_n,
+            coverage=CoverageDTO(
+                observed_count=len(runs_rows),
+                verified_count=completed_n,
+                failed_count=failed_n,
+                unknown_count=partial_n,
+                limitations=["ROI baselines not configured; manual savings reported as null."],
+            ),
+        ),
+    )
+
+
+# --- Tasks ---
+
+@router.get("/tasks", response_model=PageResponse[TaskIntentDTO])
+def list_tasks(
+    status: str | None = Query(default=None),
+    owner_id: UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None),
+    limit: int = Query(default=25, ge=1, le=100),
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> PageResponse[TaskIntentDTO]:
+    require_capability(principal, "task.read", "audit.read")
+    filters: dict[str, Any] = {}
+    clauses = ["workspace_id = :ws"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
+    if status is not None:
+        if status not in ("draft", "clarifying", "planning", "planned", "archived"):
+            raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid status", detail="Unsupported task status filter.")
+        filters["status"] = status
+        clauses.append("status = :st")
+        params["st"] = status
+    if owner_id is not None:
+        filters["owner_id"] = str(owner_id)
+        clauses.append("owner_id = :oid")
+        params["oid"] = str(owner_id)
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /tasks",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        rows = conn.execute(
+            text(
+                f"SELECT id, created_at FROM zo.tasks WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
+            ),
+            params,
+        ).mappings().all()
+        has_more = len(rows) > limit
+        page_rows = rows[:limit]
+        items = [_load_task_dto(conn, principal.workspace_id, r["id"]) for r in page_rows]
+
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /tasks",
+            filters=filters,
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
+
+    return PageResponse[TaskIntentDTO](items=items, next_cursor=next_cursor, has_more=has_more)
+
+
+@router.post("/tasks", status_code=201, response_model=TaskIntentDTO)
+def create_task(
+    payload: TaskCreateRequest,
+    request: Request,
+    response: Response,
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> TaskIntentDTO | JSONResponse:
+    require_capability(principal, "task.write")
+    canonical_req = payload.model_dump(mode="json")
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        idem_key, req_digest, cached = check_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route="POST /tasks",
+            raw_idem_key=idempotency_key,
+            canonical_payload=canonical_req,
+        )
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+
+        # Validate referenced site_ids belong to this workspace and are enabled
+        if payload.site_ids:
+            valid_sites = conn.execute(
+                text(
+                    "SELECT id FROM zo.site_scopes "
+                    "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
+                ),
+                {"ws": str(principal.workspace_id), "sids": [str(s) for s in payload.site_ids]},
+            ).scalars().all()
+            if len(valid_sites) != len(set(payload.site_ids)):
+                raise ApiProblem(
+                    status=422,
+                    code="VALIDATION_FAILED",
+                    title="Invalid site scope",
+                    detail="All task site_ids must reference enabled site scopes in this workspace.",
+                )
+
+        trow = conn.execute(
+            text(
+                "INSERT INTO zo.tasks "
+                "(workspace_id, owner_id, title, goal, locale, privacy, browser_mode, inference_mode, "
+                "status, output_spec, limits, revision) "
+                "VALUES (:ws, :own, :title, :goal, :loc, CAST(:priv AS zo.privacy_class), "
+                "CAST(:bm AS zo.browser_mode), CAST(:im AS zo.inference_mode), 'draft', "
+                "CAST(:os AS jsonb), CAST(:lim AS jsonb), 1) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "own": str(principal.member_id),
+                "title": payload.title.strip(),
+                "goal": payload.goal.strip(),
+                "loc": payload.locale,
+                "priv": payload.privacy,
+                "bm": payload.browser_mode,
+                "im": payload.inference_mode,
+                "os": json.dumps(payload.output_spec.model_dump(mode="json")),
+                "lim": json.dumps(payload.limits.model_dump(mode="json")),
+            },
+        ).mappings().one()
+        task_id: UUID = trow["id"]
+
+        for sid in dict.fromkeys(payload.site_ids):
+            conn.execute(
+                text("INSERT INTO zo.task_sites (workspace_id, task_id, site_id) VALUES (:ws, :tid, :sid)"),
+                {"ws": str(principal.workspace_id), "tid": str(task_id), "sid": str(sid)},
+            )
+
+        for inp in payload.inputs:
+            conn.execute(
+                text(
+                    "INSERT INTO zo.task_inputs "
+                    "(workspace_id, task_id, name, kind, value, artifact_id, credential_id, privacy) "
+                    "VALUES (:ws, :tid, :nm, :kd, CAST(:val AS jsonb), :aid, :cid, CAST(:priv AS zo.privacy_class))"
+                ),
+                {
+                    "ws": str(principal.workspace_id),
+                    "tid": str(task_id),
+                    "nm": inp.name,
+                    "kd": inp.kind,
+                    "val": json.dumps(inp.value) if inp.kind == "value" else None,
+                    "aid": str(inp.artifact_id) if inp.artifact_id else None,
+                    "cid": str(inp.credential_id) if inp.credential_id else None,
+                    "priv": inp.privacy,
+                },
+            )
+
+        record_audit_event(
+            conn,
+            workspace_id=principal.workspace_id,
+            actor_id=principal.member_id,
+            operation="task.create",
+            resource_kind="task",
+            resource_id=task_id,
+            outcome="success",
+            request_id=_req_id(request),
+        )
+        dto = _load_task_dto(conn, principal.workspace_id, task_id)
+        save_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route="POST /tasks",
+            idem_key=idem_key,
+            request_digest=req_digest,
+            status_code=201,
+            response_body=dto.model_dump(mode="json"),
+        )
+
+    response.headers["ETag"] = f'"{dto.revision}"'
+    response.headers["Location"] = f"/api/v1/workspaces/{principal.workspace_id}/tasks/{dto.id}"
+    return dto
+
+
+@router.get("/tasks/{task_id}", response_model=TaskIntentDTO)
+def get_task(
+    task_id: UUID,
+    response: Response,
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> TaskIntentDTO:
+    require_capability(principal, "task.read", "audit.read")
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        dto = _load_task_dto(conn, principal.workspace_id, task_id)
+    response.headers["ETag"] = f'"{dto.revision}"'
+    return dto
+
+
+@router.patch("/tasks/{task_id}", response_model=TaskIntentDTO)
+def patch_task(
+    task_id: UUID,
+    payload: TaskPatchRequest,
+    request: Request,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> TaskIntentDTO:
+    require_capability(principal, "task.write")
+    expected_rev = parse_if_match(if_match)
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        cur = conn.execute(
+            text("SELECT id, status, revision FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if cur is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="Task not found.")
+        if int(cur["revision"]) != expected_rev:
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Resource changed",
+                detail="Refresh the task before updating.",
+                current_revision=str(cur["revision"]),
+                current_status=str(cur["status"]),
+            )
+        if cur["status"] == "archived":
+            raise ApiProblem(status=409, code="INVALID_STATE", title="Task archived", detail="Archived tasks cannot be edited.")
+
+        conn.execute(
+            text(
+                "UPDATE zo.tasks SET "
+                "title = COALESCE(:title, title), "
+                "goal = COALESCE(:goal, goal), "
+                "locale = COALESCE(:loc, locale), "
+                "privacy = COALESCE(CAST(:priv AS zo.privacy_class), privacy), "
+                "browser_mode = COALESCE(CAST(:bm AS zo.browser_mode), browser_mode), "
+                "inference_mode = COALESCE(CAST(:im AS zo.inference_mode), inference_mode), "
+                "output_spec = COALESCE(CAST(:os AS jsonb), output_spec), "
+                "limits = COALESCE(CAST(:lim AS jsonb), limits), "
+                "status = 'draft', "
+                "revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :tid"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "tid": str(task_id),
+                "title": payload.title.strip() if payload.title is not None else None,
+                "goal": payload.goal.strip() if payload.goal is not None else None,
+                "loc": payload.locale,
+                "priv": payload.privacy,
+                "bm": payload.browser_mode,
+                "im": payload.inference_mode,
+                "os": json.dumps(payload.output_spec.model_dump(mode="json")) if payload.output_spec is not None else None,
+                "lim": json.dumps(payload.limits.model_dump(mode="json")) if payload.limits is not None else None,
+            },
+        )
+        if payload.site_ids is not None:
+            conn.execute(
+                text("DELETE FROM zo.task_sites WHERE workspace_id = :ws AND task_id = :tid"),
+                {"ws": str(principal.workspace_id), "tid": str(task_id)},
+            )
+            for sid in dict.fromkeys(payload.site_ids):
+                conn.execute(
+                    text("INSERT INTO zo.task_sites (workspace_id, task_id, site_id) VALUES (:ws, :tid, :sid)"),
+                    {"ws": str(principal.workspace_id), "tid": str(task_id), "sid": str(sid)},
+                )
+
+        record_audit_event(
+            conn,
+            workspace_id=principal.workspace_id,
+            actor_id=principal.member_id,
+            operation="task.update",
+            resource_kind="task",
+            resource_id=task_id,
+            outcome="success",
+            request_id=_req_id(request),
+        )
+        dto = _load_task_dto(conn, principal.workspace_id, task_id)
+
+    response.headers["ETag"] = f'"{dto.revision}"'
+    return dto
+
+
+@router.delete("/tasks/{task_id}", status_code=204)
+def delete_task(
+    task_id: UUID,
+    request: Request,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> Response:
+    require_capability(principal, "task.write")
+    expected_rev = parse_if_match(if_match)
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        cur = conn.execute(
+            text("SELECT id, status, revision FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if cur is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="Task not found.")
+        if int(cur["revision"]) != expected_rev:
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Resource changed",
+                detail="Refresh the task before archiving.",
+                current_revision=str(cur["revision"]),
+                current_status=str(cur["status"]),
+            )
+        conn.execute(
+            text("UPDATE zo.tasks SET status = 'archived', revision = revision + 1 WHERE workspace_id = :ws AND id = :tid"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        )
+        record_audit_event(
+            conn,
+            workspace_id=principal.workspace_id,
+            actor_id=principal.member_id,
+            operation="task.archive",
+            resource_kind="task",
+            resource_id=task_id,
+            outcome="success",
+            request_id=_req_id(request),
+        )
+    return Response(status_code=204)
+
+
+# --- Clarifications ---
+
+@router.get("/tasks/{task_id}/clarifications", response_model=PageResponse[ClarificationDTO])
+def list_clarifications(
+    task_id: UUID,
+    limit: int = Query(default=25, ge=1, le=100),
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> PageResponse[ClarificationDTO]:
+    require_capability(principal, "task.read", "audit.read")
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        _load_task_dto(conn, principal.workspace_id, task_id)
+        rows = conn.execute(
+            text(
+                "SELECT id, workspace_id, created_at, task_id, question, required, answer, answered_at "
+                "FROM zo.clarifications WHERE workspace_id = :ws AND task_id = :tid "
+                "ORDER BY created_at ASC LIMIT :lim"
+            ),
+            {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1},
+        ).mappings().all()
+
+    has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    return PageResponse[ClarificationDTO](
+        items=[
+            ClarificationDTO(
+                id=r["id"],
+                workspace_id=r["workspace_id"],
+                created_at=r["created_at"],
+                task_id=r["task_id"],
+                question=str(r["question"]),
+                required=bool(r["required"]),
+                answer=r["answer"],
+                answered_at=r["answered_at"],
+            )
+            for r in page_rows
+        ],
+        next_cursor=None,
+        has_more=has_more,
+    )
+
+
+@router.post("/tasks/{task_id}/clarifications/{clarification_id}/answer", response_model=TaskIntentDTO)
+def answer_clarification(
+    task_id: UUID,
+    clarification_id: UUID,
+    payload: ClarificationAnswerRequest,
+    request: Request,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> TaskIntentDTO | JSONResponse:
+    require_capability(principal, "task.write")
+    expected_rev = parse_if_match(if_match)
+    canonical_req = {"task_id": str(task_id), "clarification_id": str(clarification_id), "answer": payload.answer}
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        idem_key, req_digest, cached = check_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/clarifications/{clarification_id}/answer",
+            raw_idem_key=idempotency_key,
+            canonical_payload=canonical_req,
+        )
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+
+        cur = conn.execute(
+            text("SELECT id, status, revision FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if cur is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="Task not found.")
+        if int(cur["revision"]) != expected_rev:
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Resource changed",
+                detail="Refresh the task before answering clarification.",
+                current_revision=str(cur["revision"]),
+                current_status=str(cur["status"]),
+            )
+
+        updated = conn.execute(
+            text(
+                "UPDATE zo.clarifications SET answer = CAST(:ans AS jsonb), "
+                "answered_by = :by, answered_at = now() "
+                "WHERE workspace_id = :ws AND task_id = :tid AND id = :qid RETURNING id"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "tid": str(task_id),
+                "qid": str(clarification_id),
+                "ans": json.dumps(payload.answer),
+                "by": str(principal.member_id),
+            },
+        ).first()
+        if updated is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Clarification not found", detail="Clarification question not found.")
+
+        conn.execute(
+            text("UPDATE zo.tasks SET status = 'draft', revision = revision + 1 WHERE workspace_id = :ws AND id = :tid"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        )
+        dto = _load_task_dto(conn, principal.workspace_id, task_id)
+        save_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/clarifications/{clarification_id}/answer",
+            idem_key=idem_key,
+            request_digest=req_digest,
+            status_code=200,
+            response_body=dto.model_dump(mode="json"),
+        )
+
+    response.headers["ETag"] = f'"{dto.revision}"'
+    return dto
+
+
+# --- Plans ---
+
+@router.post("/tasks/{task_id}/plan", status_code=202, response_model=AcceptedOperationDTO)
+def request_plan(
+    task_id: UUID,
+    payload: PlanRequest,
+    request: Request,
+    response: Response,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> AcceptedOperationDTO | JSONResponse:
+    require_capability(principal, "task.write")
+    expected_rev = parse_if_match(if_match)
+    canonical_req = payload.model_dump(mode="json")
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        idem_key, req_digest, cached = check_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/plan",
+            raw_idem_key=idempotency_key,
+            canonical_payload=canonical_req,
+        )
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+
+        cur = conn.execute(
+            text("SELECT id, status, revision FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if cur is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="Task not found.")
+        if int(cur["revision"]) != expected_rev or str(cur["revision"]) != payload.expected_intent_revision:
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Resource changed",
+                detail="Refresh the task before requesting a plan.",
+                current_revision=str(cur["revision"]),
+                current_status=str(cur["status"]),
+            )
+
+        conn.execute(
+            text("UPDATE zo.tasks SET status = 'planning' WHERE workspace_id = :ws AND id = :tid"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        )
+        jrow = conn.execute(
+            text(
+                "INSERT INTO zo.jobs "
+                "(workspace_id, kind, payload, status, attempts, max_attempts, fence, due_at, deadline, dedupe_key) "
+                "VALUES (:ws, 'plan.compile', CAST(:pl AS jsonb), 'queued', 0, 3, 0, now(), now() + interval '15 minutes', :dk) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "pl": json.dumps(
+                    {
+                        "task_id": str(task_id),
+                        "workflow_version_id": (
+                            str(payload.workflow_version_id) if payload.workflow_version_id else None
+                        ),
+                    }
+                ),
+                "dk": f"plan.compile:{task_id}:{idem_key}",
+            },
+        ).mappings().one()
+        op_id: UUID = jrow["id"]
+
+        dto = AcceptedOperationDTO(
+            operation_id=op_id,
+            state="queued",
+            resource_id=task_id,
+            status_url=f"/api/v1/workspaces/{principal.workspace_id}/operations/{op_id}",
+        )
+        save_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/plan",
+            idem_key=idem_key,
+            request_digest=req_digest,
+            status_code=202,
+            response_body=dto.model_dump(mode="json"),
+        )
+
+    response.headers["Location"] = dto.status_url or ""
+    return dto
+
+
+@router.get("/tasks/{task_id}/plans", response_model=PageResponse[PlanVersionDTO])
+def list_plans(
+    task_id: UUID,
+    limit: int = Query(default=25, ge=1, le=100),
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> PageResponse[PlanVersionDTO]:
+    require_capability(principal, "task.read", "audit.read")
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        _load_task_dto(conn, principal.workspace_id, task_id)
+        rows = conn.execute(
+            text(
+                "SELECT id FROM zo.plan_versions WHERE workspace_id = :ws AND task_id = :tid "
+                "ORDER BY version DESC LIMIT :lim"
+            ),
+            {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1},
+        ).scalars().all()
+        has_more = len(rows) > limit
+        items = [_load_plan_dto(conn, principal.workspace_id, pid) for pid in rows[:limit]]
+
+    return PageResponse[PlanVersionDTO](items=items, next_cursor=None, has_more=has_more)
+
+
+@router.get("/tasks/{task_id}/plans/{plan_id}", response_model=PlanVersionDTO)
+def get_plan(
+    task_id: UUID,
+    plan_id: UUID,
+    principal: WorkspacePrincipal = Depends(require_workspace_member),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> PlanVersionDTO:
+    require_capability(principal, "task.read", "audit.read")
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        dto = _load_plan_dto(conn, principal.workspace_id, plan_id)
+        if dto.task_id != task_id:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Plan not found", detail="Plan does not belong to this task.")
+    return dto
+
+
+@router.post("/tasks/{task_id}/plans/{plan_id}/confirm", status_code=201, response_model=PlanConfirmationDTO)
+def confirm_plan(
+    task_id: UUID,
+    plan_id: UUID,
+    payload: PlanConfirmRequest,
+    request: Request,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
+    principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> PlanConfirmationDTO | JSONResponse:
+    require_capability(principal, "plan.confirm")
+    expected_rev = parse_if_match(if_match)
+    canonical_req = payload.model_dump(mode="json")
+
+    with db.tenant_tx(
+        workspace_id=principal.workspace_id,
+        member_id=principal.member_id,
+        user_id=principal.session.user_id,
+    ) as conn:
+        idem_key, req_digest, cached = check_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/plans/{plan_id}/confirm",
+            raw_idem_key=idempotency_key,
+            canonical_payload=canonical_req,
+        )
+        if cached is not None:
+            return JSONResponse(status_code=cached[0], content=cached[1])
+
+        trow = conn.execute(
+            text("SELECT id, status, revision FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"),
+            {"ws": str(principal.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if trow is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Task not found", detail="Task not found.")
+        if int(trow["revision"]) != expected_rev:
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Resource changed",
+                detail="Task intent changed; regenerate and review plan before confirming.",
+                current_revision=str(trow["revision"]),
+                current_status=str(trow["status"]),
+            )
+
+        pv = conn.execute(
+            text(
+                "SELECT id, intent_revision, digest FROM zo.plan_versions "
+                "WHERE workspace_id = :ws AND task_id = :tid AND id = :pid"
+            ),
+            {"ws": str(principal.workspace_id), "tid": str(task_id), "pid": str(plan_id)},
+        ).mappings().first()
+        if pv is None:
+            raise ApiProblem(status=404, code="NOT_FOUND", title="Plan not found", detail="Plan version not found.")
+
+        if int(pv["intent_revision"]) != int(trow["revision"]):
+            raise ApiProblem(
+                status=409,
+                code="STALE_REVISION",
+                title="Plan outdated",
+                detail="Plan version was compiled for an older task intent revision.",
+                current_revision=str(trow["revision"]),
+            )
+
+        actual_hex = bytes(pv["digest"]).hex()
+        if actual_hex != payload.digest:
+            raise ApiProblem(
+                status=409,
+                code="APPROVAL_DIGEST_MISMATCH",
+                title="Plan digest mismatch",
+                detail="Provided digest does not match the exact compiled plan digest.",
+            )
+
+        crow = conn.execute(
+            text(
+                "INSERT INTO zo.plan_confirmations "
+                "(workspace_id, plan_id, member_id, digest, decision, expires_at) "
+                "VALUES (:ws, :pid, :mid, :dig, :dec, now() + interval '24 hours') "
+                "RETURNING id, workspace_id, created_at, plan_id, member_id, digest, decision, expires_at"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "pid": str(plan_id),
+                "mid": str(principal.member_id),
+                "dig": bytes.fromhex(payload.digest),
+                "dec": payload.decision,
+            },
+        ).mappings().one()
+
+        record_audit_event(
+            conn,
+            workspace_id=principal.workspace_id,
+            actor_id=principal.member_id,
+            operation="plan.confirm",
+            resource_kind="plan_version",
+            resource_id=plan_id,
+            outcome="success",
+            request_id=_req_id(request),
+            details={"decision": payload.decision},
+        )
+        dto = PlanConfirmationDTO(
+            id=crow["id"],
+            workspace_id=crow["workspace_id"],
+            created_at=crow["created_at"],
+            plan_id=crow["plan_id"],
+            member_id=crow["member_id"],
+            digest=bytes(crow["digest"]).hex(),
+            decision=crow["decision"],
+            expires_at=crow["expires_at"],
+        )
+        save_idempotency(
+            conn,
+            workspace_id=principal.workspace_id,
+            principal_key=f"member:{principal.member_id}",
+            route=f"POST /tasks/{task_id}/plans/{plan_id}/confirm",
+            idem_key=idem_key,
+            request_digest=req_digest,
+            status_code=201,
+            response_body=dto.model_dump(mode="json"),
+        )
+
+    return dto

@@ -18,6 +18,7 @@ dependencies = [
     "argon2-cffi>=23.1.0,<24.0.0",
     "cryptography>=44.0.0,<45.0.0",
     "python-multipart>=0.0.17,<0.1.0",
+    "openpyxl>=3.1.5,<3.2.0",
 ]
 
 [dependency-groups]
@@ -54,7 +55,7 @@ disallow_untyped_defs = true
 exclude = ["migrations/"]
 
 [[tool.mypy.overrides]]
-module = ["argon2", "argon2.*"]
+module = ["argon2", "argon2.*", "openpyxl", "openpyxl.*"]
 ignore_missing_imports = true
 
 [tool.pytest.ini_options]

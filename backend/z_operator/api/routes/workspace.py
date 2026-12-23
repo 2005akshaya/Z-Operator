@@ -1290,15 +1290,14 @@ def put_member_roles(
                 detail="Cannot remove the owner role from the last active workspace owner.",
             )
 
-        conn.execute(
-            text("DELETE FROM zo.member_roles WHERE workspace_id = :ws AND member_id = :mid"),
-            {"ws": str(principal.workspace_id), "mid": str(member_id)},
-        )
+        # Insert new roles BEFORE deleting removed roles so self-role updates never
+        # transiently strip members.manage mid-transaction under FORCE RLS.
         for rid in unique_role_ids:
             conn.execute(
                 text(
                     "INSERT INTO zo.member_roles (workspace_id, member_id, role_id, assigned_by) "
-                    "VALUES (:ws, :mid, :rid, :by)"
+                    "VALUES (:ws, :mid, :rid, :by) "
+                    "ON CONFLICT (workspace_id, member_id, role_id) DO NOTHING"
                 ),
                 {
                     "ws": str(principal.workspace_id),
@@ -1307,6 +1306,17 @@ def put_member_roles(
                     "by": str(principal.member_id),
                 },
             )
+        conn.execute(
+            text(
+                "DELETE FROM zo.member_roles "
+                "WHERE workspace_id = :ws AND member_id = :mid AND NOT (role_id = ANY(:rids))"
+            ),
+            {
+                "ws": str(principal.workspace_id),
+                "mid": str(member_id),
+                "rids": [str(r) for r in unique_role_ids],
+            },
+        )
         conn.execute(
             text("UPDATE zo.memberships SET revision = revision + 1 WHERE workspace_id = :ws AND id = :mid"),
             {"ws": str(principal.workspace_id), "mid": str(member_id)},
@@ -2093,7 +2103,7 @@ def get_operation(
         user_id=principal.session.user_id,
     ) as conn:
         jrow = conn.execute(
-            text("SELECT id, kind, status, run_id FROM zo.jobs WHERE workspace_id = :ws AND id = :oid"),
+            text("SELECT id, kind, status, run_id, payload FROM zo.jobs WHERE workspace_id = :ws AND id = :oid"),
             {"ws": str(principal.workspace_id), "oid": str(operation_id)},
         ).mappings().first()
         if jrow is not None:
@@ -2104,11 +2114,20 @@ def get_operation(
                 "dead": "failed",
                 "cancelled": "cancelled",
             }
+            payload_dict = dict(jrow["payload"]) if isinstance(jrow["payload"], dict) else {}
+            res_id = payload_dict.get("result_resource_id")
+            result_uuid = UUID(str(res_id)) if res_id else jrow["run_id"]
+            err_dict = (
+                {"code": "INTERNAL_ERROR", "detail": str(payload_dict["last_error"])}
+                if jrow["status"] == "dead" and "last_error" in payload_dict
+                else None
+            )
             return OperationDTO(
                 id=jrow["id"],
                 kind=str(jrow["kind"]),
                 status=status_map.get(str(jrow["status"]), "queued"),  # type: ignore[arg-type]
-                result_resource_id=jrow["run_id"],
+                result_resource_id=result_uuid,
+                error=err_dict,
             )
 
         drow = conn.execute(

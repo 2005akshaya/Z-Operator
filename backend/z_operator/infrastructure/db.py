@@ -21,15 +21,37 @@ class DatabaseRegistry:
         }
         self.auth_engine: Engine = create_engine(settings.zo_db_auth_url, **pool_kwargs)
         self.api_engine: Engine = create_engine(settings.zo_db_api_url, **pool_kwargs)
+        self.worker_engine: Engine = create_engine(settings.zo_db_worker_url, **pool_kwargs)
 
     def dispose(self) -> None:
         self.auth_engine.dispose()
         self.api_engine.dispose()
+        self.worker_engine.dispose()
 
     @contextmanager
     def auth_tx(self) -> Generator[Connection, None, None]:
         """Transaction using narrow zo_auth role (SECURITY DEFINER auth/bootstrap functions only)."""
         with self.auth_engine.begin() as conn:
+            yield conn
+
+    @contextmanager
+    def worker_claim_tx(self) -> Generator[Connection, None, None]:
+        """Transaction using zo_worker for narrow SKIP LOCKED job claim/reclaim functions."""
+        with self.worker_engine.begin() as conn:
+            yield conn
+
+    @contextmanager
+    def worker_tx(self, *, workspace_id: UUID) -> Generator[Connection, None, None]:
+        """Transaction using zo_worker (NOBYPASSRLS) with transaction-local tenant worker context."""
+        with self.worker_engine.begin() as conn:
+            conn.execute(
+                text(
+                    "SELECT "
+                    "set_config('zo.workspace_id', :ws, true), "
+                    "set_config('zo.principal_kind', 'worker', true)"
+                ),
+                {"ws": str(workspace_id)},
+            )
             yield conn
 
     @contextmanager

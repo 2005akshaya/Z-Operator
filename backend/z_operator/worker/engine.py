@@ -1,0 +1,968 @@
+"""Durable PostgreSQL SKIP LOCKED worker with lease fencing, checkpoints, and synthetic CRM adapter."""
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import Connection, text
+
+from z_operator.api.security import canonical_json_sha256, sha256_bytes
+from z_operator.application.events import emit_run_event
+from z_operator.application.reports import generate_report_bytes
+from z_operator.infrastructure.db import DatabaseRegistry
+from z_operator.infrastructure.storage import LocalArtifactStore, get_artifact_store
+from z_operator.worker.synthetic_crm import (
+    ADAPTER_ID,
+    build_source_ref,
+    extract_synthetic_crm_records,
+)
+
+
+@dataclass(frozen=True)
+class ClaimedJob:
+    workspace_id: UUID
+    id: UUID
+    kind: str
+    run_id: UUID | None
+    item_id: UUID | None
+    payload: dict[str, Any]
+    fence: int
+    attempts: int
+    max_attempts: int
+    dedupe_key: str
+
+
+class WorkerEngine:
+    def __init__(
+        self,
+        db: DatabaseRegistry,
+        *,
+        artifact_store: LocalArtifactStore | None = None,
+        worker_id: UUID | None = None,
+    ) -> None:
+        self.db = db
+        self.artifact_store = artifact_store or get_artifact_store()
+        self.worker_id = worker_id or uuid4()
+
+    def reclaim_expired(self) -> int:
+        with self.db.worker_claim_tx() as conn:
+            val = conn.execute(text("SELECT zo.worker_reclaim_expired_leases()")).scalar_one()
+            return int(val)
+
+    def claim_next(self, *, lease_seconds: int = 45) -> ClaimedJob | None:
+        with self.db.worker_claim_tx() as conn:
+            row = conn.execute(
+                text("SELECT * FROM zo.worker_claim_next_job(:wid, :lease)"),
+                {"wid": str(self.worker_id), "lease": lease_seconds},
+            ).mappings().first()
+        if row is None:
+            return None
+        return ClaimedJob(
+            workspace_id=row["workspace_id"],
+            id=row["id"],
+            kind=str(row["kind"]),
+            run_id=row["run_id"],
+            item_id=row["item_id"],
+            payload=dict(row["payload"]) if isinstance(row["payload"], dict) else {},
+            fence=int(row["fence"]),
+            attempts=int(row["attempts"]),
+            max_attempts=int(row["max_attempts"]),
+            dedupe_key=str(row["dedupe_key"]),
+        )
+
+    def _check_fence(self, conn: Connection, job: ClaimedJob) -> bool:
+        """Verify this worker still holds the active fence on the job (prevents stale overwrite)."""
+        row = conn.execute(
+            text(
+                "SELECT status, fence FROM zo.jobs "
+                "WHERE workspace_id = :ws AND id = :jid FOR UPDATE"
+            ),
+            {"ws": str(job.workspace_id), "jid": str(job.id)},
+        ).mappings().first()
+        return row is not None and row["status"] == "leased" and int(row["fence"]) == job.fence
+
+    def _mark_job_done(self, conn: Connection, job: ClaimedJob) -> bool:
+        updated = conn.execute(
+            text(
+                "UPDATE zo.jobs SET status = 'done', lease_until = NULL "
+                "WHERE workspace_id = :ws AND id = :jid AND status = 'leased' AND fence = :f "
+                "RETURNING id"
+            ),
+            {"ws": str(job.workspace_id), "jid": str(job.id), "f": job.fence},
+        ).first()
+        return updated is not None
+
+    def _mark_job_failed(self, conn: Connection, job: ClaimedJob, reason: str) -> None:
+        next_status = "dead" if job.attempts >= job.max_attempts else "queued"
+        conn.execute(
+            text(
+                "UPDATE zo.jobs SET status = :st, lease_until = NULL, worker_id = NULL, "
+                "payload = payload || CAST(:err AS jsonb) "
+                "WHERE workspace_id = :ws AND id = :jid AND fence = :f"
+            ),
+            {
+                "ws": str(job.workspace_id),
+                "jid": str(job.id),
+                "f": job.fence,
+                "st": next_status,
+                "err": json.dumps({"last_error": reason[:300]}),
+            },
+        )
+
+    def execute_claimed(self, job: ClaimedJob) -> bool:
+        """Execute a previously claimed job under its tenant worker_tx. Returns True if committed."""
+        try:
+            with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
+                if not self._check_fence(conn, job):
+                    return False
+
+                if job.kind == "plan.compile":
+                    self._handle_plan_compile(conn, job)
+                elif job.kind == "run.execute":
+                    self._handle_run_execute(conn, job)
+                elif job.kind == "report.generate":
+                    self._handle_report_generate(conn, job)
+                elif job.kind == "verification.recheck":
+                    self._handle_verification_recheck(conn, job)
+                else:
+                    raise ValueError(f"Unsupported B2 job kind: {job.kind}")
+
+                return self._mark_job_done(conn, job)
+        except Exception as exc:
+            with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
+                self._mark_job_failed(conn, job, str(exc))
+            return False
+
+    def process_one(self, *, lease_seconds: int = 45) -> UUID | None:
+        job = self.claim_next(lease_seconds=lease_seconds)
+        if job is None:
+            return None
+        self.execute_claimed(job)
+        return job.id
+
+    def drain(self, *, max_jobs: int = 50, lease_seconds: int = 45) -> int:
+        processed = 0
+        for _ in range(max_jobs):
+            jid = self.process_one(lease_seconds=lease_seconds)
+            if jid is None:
+                break
+            processed += 1
+        return processed
+
+    # --- Job Handlers ---
+
+    def _handle_plan_compile(self, conn: Connection, job: ClaimedJob) -> None:
+        task_id = UUID(str(job.payload["task_id"]))
+        trow = conn.execute(
+            text(
+                "SELECT id, owner_id, title, goal, output_spec, limits, revision "
+                "FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"
+            ),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        ).mappings().first()
+        if trow is None:
+            return
+
+        # Check for required clarification trigger (explicitly requested or unanswered required clarification)
+        unanswered_req = conn.execute(
+            text(
+                "SELECT COUNT(*) FROM zo.clarifications "
+                "WHERE workspace_id = :ws AND task_id = :tid AND required = true AND answered_at IS NULL"
+            ),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        ).scalar_one()
+
+        goal_lower = str(trow["goal"]).lower()
+        if int(unanswered_req) == 0 and ("clarify" in goal_lower or "ambiguous" in goal_lower):
+            already_answered = conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM zo.clarifications "
+                    "WHERE workspace_id = :ws AND task_id = :tid AND answered_at IS NOT NULL"
+                ),
+                {"ws": str(job.workspace_id), "tid": str(task_id)},
+            ).scalar_one()
+            if int(already_answered) == 0:
+                conn.execute(
+                    text(
+                        "INSERT INTO zo.clarifications (workspace_id, task_id, question, required) "
+                        "VALUES (:ws, :tid, :q, true)"
+                    ),
+                    {
+                        "ws": str(job.workspace_id),
+                        "tid": str(task_id),
+                        "q": "Which enquiry status filter should be applied (e.g. pending or all)?",
+                    },
+                )
+                conn.execute(
+                    text(
+                        "UPDATE zo.tasks SET status = 'clarifying', revision = revision + 1 "
+                        "WHERE workspace_id = :ws AND id = :tid"
+                    ),
+                    {"ws": str(job.workspace_id), "tid": str(task_id)},
+                )
+                return
+
+        if int(unanswered_req) > 0:
+            conn.execute(
+                text(
+                    "UPDATE zo.tasks SET status = 'clarifying' "
+                    "WHERE workspace_id = :ws AND id = :tid"
+                ),
+                {"ws": str(job.workspace_id), "tid": str(task_id)},
+            )
+            return
+
+        site_ids = conn.execute(
+            text("SELECT site_id FROM zo.task_sites WHERE workspace_id = :ws AND task_id = :tid"),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        ).scalars().all()
+        first_site = str(site_ids[0]) if site_ids else None
+
+        policy_id = conn.execute(
+            text("SELECT policy_id FROM zo.workspace_settings WHERE workspace_id = :ws"),
+            {"ws": str(job.workspace_id)},
+        ).scalar_one()
+
+        max_ver = conn.execute(
+            text(
+                "SELECT COALESCE(MAX(version), 0) FROM zo.plan_versions "
+                "WHERE workspace_id = :ws AND task_id = :tid"
+            ),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        ).scalar_one()
+
+        graph = {
+            "schema_version": 1,
+            "nodes": [
+                {
+                    "key": "observe_crm",
+                    "kind": "observe",
+                    "depends_on": [],
+                    "title": "Observe permitted CRM origin (read-only)",
+                    "site_id": first_site,
+                    "arguments": {"adapter": ADAPTER_ID},
+                    "expected": {
+                        "kind": "element_present",
+                        "field": "enquiries_table",
+                        "expected": True,
+                        "timeout_ms": 5000,
+                    },
+                    "risk_hint": "read",
+                },
+                {
+                    "key": "extract_enquiries",
+                    "kind": "extract",
+                    "depends_on": ["observe_crm"],
+                    "title": "Extract matching enquiry records into dataset",
+                    "site_id": first_site,
+                    "arguments": {"adapter": ADAPTER_ID},
+                    "expected": {
+                        "kind": "record_count",
+                        "field": "rows",
+                        "expected": 1,
+                        "timeout_ms": 5000,
+                    },
+                    "risk_hint": "read",
+                },
+                {
+                    "key": "verify_dataset",
+                    "kind": "verify",
+                    "depends_on": ["extract_enquiries"],
+                    "title": "Independently verify extracted rows and coverage",
+                    "site_id": first_site,
+                    "arguments": {"method": "independent_schema_and_source_check"},
+                    "expected": {
+                        "kind": "no_external_effect",
+                        "field": "external_writes",
+                        "expected": 0,
+                        "timeout_ms": 5000,
+                    },
+                    "risk_hint": "read",
+                },
+            ],
+        }
+
+        expected_output = dict(trow["output_spec"]) if isinstance(trow["output_spec"], dict) else {"fields": []}
+        digest = canonical_json_sha256(
+            {
+                "task_id": str(task_id),
+                "intent_revision": int(trow["revision"]),
+                "policy_id": str(policy_id),
+                "graph": graph,
+                "expected_output": expected_output,
+            }
+        )
+
+        pv = conn.execute(
+            text(
+                "INSERT INTO zo.plan_versions "
+                "(workspace_id, task_id, version, intent_revision, policy_id, graph, expected_output, digest, authored_by) "
+                "VALUES (:ws, :tid, :ver, :irev, :pid, CAST(:g AS jsonb), CAST(:eo AS jsonb), :dig, :auth) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(job.workspace_id),
+                "tid": str(task_id),
+                "ver": int(max_ver) + 1,
+                "irev": int(trow["revision"]),
+                "pid": str(policy_id),
+                "g": json.dumps(graph),
+                "eo": json.dumps(expected_output),
+                "dig": digest,
+                "auth": str(trow["owner_id"]),
+            },
+        ).mappings().one()
+
+        conn.execute(
+            text(
+                "UPDATE zo.tasks SET status = 'planned' "
+                "WHERE workspace_id = :ws AND id = :tid"
+            ),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        )
+        # Store resulting plan_id in job payload so GET /operations/{id} can return result_resource_id
+        conn.execute(
+            text(
+                "UPDATE zo.jobs SET payload = payload || CAST(:res AS jsonb) "
+                "WHERE workspace_id = :ws AND id = :jid"
+            ),
+            {
+                "ws": str(job.workspace_id),
+                "jid": str(job.id),
+                "res": json.dumps({"result_resource_id": str(pv["id"])}),
+            },
+        )
+
+    def _check_and_apply_cancel_command(
+        self, conn: Connection, workspace_id: UUID, run_id: UUID
+    ) -> bool:
+        cmd = conn.execute(
+            text(
+                "SELECT id, command, expected_epoch FROM zo.control_commands "
+                "WHERE workspace_id = :ws AND run_id = :rid AND status = 'pending' AND command = 'cancel' "
+                "ORDER BY created_at ASC LIMIT 1 FOR UPDATE"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id)},
+        ).mappings().first()
+        if cmd is None:
+            return False
+
+        run_row = conn.execute(
+            text(
+                "UPDATE zo.runs SET status = 'cancelled'::zo.run_state, "
+                "control_epoch = control_epoch + 1, "
+                "cancel_requested_at = COALESCE(cancel_requested_at, now()), "
+                "ended_at = now() "
+                "WHERE workspace_id = :ws AND id = :rid "
+                "RETURNING control_epoch, verification"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id)},
+        ).mappings().one()
+
+        conn.execute(
+            text(
+                "UPDATE zo.control_commands SET status = 'applied', applied_at = now(), "
+                "result = '{\"code\": \"CANCELLED_AT_SAFE_BOUNDARY\"}'::jsonb "
+                "WHERE workspace_id = :ws AND id = :cid"
+            ),
+            {"ws": str(workspace_id), "cid": str(cmd["id"])},
+        )
+        emit_run_event(
+            conn,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            event_type="command.changed",
+            payload={
+                "command_id": str(cmd["id"]),
+                "status": "applied",
+                "control_epoch": str(run_row["control_epoch"]),
+            },
+            bump_revision=False,
+        )
+        emit_run_event(
+            conn,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            event_type="run.finished",
+            payload={
+                "status": "cancelled",
+                "verification": str(run_row["verification"]),
+                "reason_code": "USER_CANCELLED_SAFE_BOUNDARY",
+            },
+            bump_revision=True,
+        )
+        return True
+
+    def _handle_run_execute(self, conn: Connection, job: ClaimedJob) -> None:
+        assert job.run_id is not None
+        run_id = job.run_id
+        ws_id = job.workspace_id
+
+        rrow = conn.execute(
+            text(
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq "
+                "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
+            ),
+            {"ws": str(ws_id), "rid": str(run_id)},
+        ).mappings().first()
+        if rrow is None:
+            return
+        if rrow["status"] in ("completed", "partial", "failed", "blocked", "cancelled", "expired"):
+            return
+
+        # Safe cancellation check before starting
+        if self._check_and_apply_cancel_command(conn, ws_id, run_id):
+            return
+
+        # Transition queued -> running
+        if rrow["status"] == "queued":
+            conn.execute(
+                text(
+                    "UPDATE zo.runs SET status = 'running'::zo.run_state, started_at = COALESCE(started_at, now()) "
+                    "WHERE workspace_id = :ws AND id = :rid"
+                ),
+                {"ws": str(ws_id), "rid": str(run_id)},
+            )
+            emit_run_event(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                event_type="run.started",
+                payload={"status": "running", "previous": "queued", "verification": "unknown"},
+                bump_revision=True,
+            )
+
+        trow = conn.execute(
+            text("SELECT title, goal, output_spec, limits FROM zo.tasks WHERE workspace_id = :ws AND id = :tid"),
+            {"ws": str(ws_id), "tid": str(rrow["task_id"])},
+        ).mappings().one()
+
+        origin_row = conn.execute(
+            text(
+                "SELECT s.origin FROM zo.task_sites ts "
+                "JOIN zo.site_scopes s ON s.workspace_id = ts.workspace_id AND s.id = ts.site_id "
+                "WHERE ts.workspace_id = :ws AND ts.task_id = :tid LIMIT 1"
+            ),
+            {"ws": str(ws_id), "tid": str(rrow["task_id"])},
+        ).first()
+        origin = str(origin_row[0]) if origin_row else "http://127.0.0.1:4173"
+
+        steps = conn.execute(
+            text(
+                "SELECT id, node_key, ordinal, status FROM zo.run_steps "
+                "WHERE workspace_id = :ws AND run_id = :rid ORDER BY ordinal ASC"
+            ),
+            {"ws": str(ws_id), "rid": str(run_id)},
+        ).mappings().all()
+
+        output_spec = dict(trow["output_spec"]) if isinstance(trow["output_spec"], dict) else {}
+        limits = dict(trow["limits"]) if isinstance(trow["limits"], dict) else {}
+        max_items = int(limits.get("max_items", 500))
+
+        # Step 1: observe
+        if steps:
+            s_obs = steps[0]
+            if s_obs["status"] != "completed":
+                conn.execute(
+                    text(
+                        "UPDATE zo.run_steps SET status = 'completed', attempt_count = attempt_count + 1, "
+                        "started_at = COALESCE(started_at, now()), ended_at = now(), revision = revision + 1 "
+                        "WHERE workspace_id = :ws AND id = :sid"
+                    ),
+                    {"ws": str(ws_id), "sid": str(s_obs["id"])},
+                )
+                _, seq, _ = emit_run_event(
+                    conn,
+                    workspace_id=ws_id,
+                    run_id=run_id,
+                    event_type="step.changed",
+                    payload={"step_id": str(s_obs["id"]), "status": "completed", "ordinal": int(s_obs["ordinal"])},
+                )
+                self._write_checkpoint(conn, ws_id, run_id, seq, {"step": s_obs["node_key"], "adapter": ADAPTER_ID})
+
+        # Safe cancellation boundary between steps
+        if self._check_and_apply_cancel_command(conn, ws_id, run_id):
+            return
+
+        # Step 2: extract synthetic CRM records (read-only, idempotent upsert on worker restart)
+        extract_step_id = steps[1]["id"] if len(steps) > 1 else (steps[0]["id"] if steps else None)
+        records, expected_count, limitations = extract_synthetic_crm_records(
+            origin=origin,
+            goal=str(trow["goal"]),
+            output_spec=output_spec,
+            max_items=max_items,
+        )
+
+        field_schema = output_spec.get("fields") or [
+            {"key": "enquiry_id", "label": "Enquiry ID", "type": "string", "required": True},
+            {"key": "customer", "label": "Customer", "type": "string", "required": True},
+            {"key": "status", "label": "Status", "type": "string", "required": True},
+            {"key": "amount", "label": "Amount", "type": "integer", "required": False},
+        ]
+
+        # Ensure single dataset per run (idempotent on worker restart)
+        ds_row = conn.execute(
+            text("SELECT id FROM zo.datasets WHERE workspace_id = :ws AND run_id = :rid LIMIT 1"),
+            {"ws": str(ws_id), "rid": str(run_id)},
+        ).mappings().first()
+        if ds_row is None:
+            ds_row = conn.execute(
+                text(
+                    "INSERT INTO zo.datasets "
+                    "(workspace_id, run_id, name, schema_version, field_schema, coverage, verification, status, revision) "
+                    "VALUES (:ws, :rid, :nm, 1, CAST(:fs AS jsonb), CAST(:cov AS jsonb), 'unknown'::zo.verification_state, 'building', 1) "
+                    "RETURNING id"
+                ),
+                {
+                    "ws": str(ws_id),
+                    "rid": str(run_id),
+                    "nm": f"{trow['title']} Dataset",
+                    "fs": json.dumps(field_schema),
+                    "cov": json.dumps(
+                        {
+                            "observed_count": 0,
+                            "verified_count": 0,
+                            "failed_count": 0,
+                            "unknown_count": 0,
+                            "missing_fields": [],
+                            "limitations": limitations,
+                        }
+                    ),
+                },
+            ).mappings().one()
+        dataset_id: UUID = ds_row["id"]
+
+        verified_count = 0
+        failed_count = 0
+        unknown_count = 0
+        all_missing: set[str] = set()
+
+        for rec in records:
+            src_ref = build_source_ref(origin, rec)
+            item_state = "unknown" if rec.verification == "unknown" else "done"
+            item_row = conn.execute(
+                text(
+                    "INSERT INTO zo.run_items "
+                    "(workspace_id, run_id, step_id, item_key, source_ref, state, verification, attempt_count, revision) "
+                    "VALUES (:ws, :rid, :sid, :ik, CAST(:sr AS jsonb), :st, CAST(:vf AS zo.verification_state), 1, 1) "
+                    "ON CONFLICT (workspace_id, run_id, item_key) DO UPDATE "
+                    "SET state = EXCLUDED.state, verification = EXCLUDED.verification, "
+                    "    source_ref = EXCLUDED.source_ref, revision = zo.run_items.revision + 1 "
+                    "RETURNING id"
+                ),
+                {
+                    "ws": str(ws_id),
+                    "rid": str(run_id),
+                    "sid": str(extract_step_id) if extract_step_id else None,
+                    "ik": rec.item_key,
+                    "sr": json.dumps(src_ref),
+                    "st": item_state,
+                    "vf": rec.verification,
+                },
+            ).mappings().one()
+            item_id: UUID = item_row["id"]
+
+            conn.execute(
+                text(
+                    "INSERT INTO zo.dataset_rows "
+                    "(workspace_id, dataset_id, run_id, item_id, source_key, values_json, missing_fields, source_ref, verification, revision) "
+                    "VALUES (:ws, :dsid, :rid, :iid, :sk, CAST(:vj AS jsonb), "
+                    "CAST(:mf AS jsonb), CAST(:sr AS jsonb), CAST(:vf AS zo.verification_state), 1) "
+                    "ON CONFLICT (workspace_id, dataset_id, source_key) DO UPDATE "
+                    "SET values_json = EXCLUDED.values_json, missing_fields = EXCLUDED.missing_fields, "
+                    "    verification = EXCLUDED.verification, revision = zo.dataset_rows.revision + 1"
+                ),
+                {
+                    "ws": str(ws_id),
+                    "dsid": str(dataset_id),
+                    "rid": str(run_id),
+                    "iid": str(item_id),
+                    "sk": rec.item_key,
+                    "vj": json.dumps(rec.values),
+                    "mf": json.dumps(rec.missing_fields),
+                    "sr": json.dumps(src_ref),
+                    "vf": rec.verification,
+                },
+            )
+
+            ev_digest = sha256_bytes(json.dumps({"item_key": rec.item_key, "values": rec.values}, sort_keys=True))
+            ev_row = conn.execute(
+                text(
+                    "INSERT INTO zo.evidence "
+                    "(workspace_id, run_id, item_id, kind, source_ref, digest, captured_at) "
+                    "VALUES (:ws, :rid, :iid, 'synthetic_dom_extract', CAST(:sr AS jsonb), :dig, now()) "
+                    "RETURNING id"
+                ),
+                {
+                    "ws": str(ws_id),
+                    "rid": str(run_id),
+                    "iid": str(item_id),
+                    "sr": json.dumps(src_ref),
+                    "dig": ev_digest,
+                },
+            ).mappings().one()
+
+            if rec.verification == "pass":
+                verified_count += 1
+            elif rec.verification == "fail":
+                failed_count += 1
+            else:
+                unknown_count += 1
+            all_missing.update(rec.missing_fields)
+
+            emit_run_event(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                event_type="item.changed",
+                payload={"item_id": str(item_id), "state": item_state, "verification": rec.verification},
+            )
+            emit_run_event(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                event_type="evidence.added",
+                payload={"evidence_id": str(ev_row["id"]), "item_id": str(item_id)},
+            )
+
+        if len(steps) > 1 and steps[1]["status"] != "completed":
+            conn.execute(
+                text(
+                    "UPDATE zo.run_steps SET status = 'completed', attempt_count = attempt_count + 1, "
+                    "started_at = COALESCE(started_at, now()), ended_at = now(), revision = revision + 1 "
+                    "WHERE workspace_id = :ws AND id = :sid"
+                ),
+                {"ws": str(ws_id), "sid": str(steps[1]["id"])},
+            )
+            _, seq, _ = emit_run_event(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                event_type="step.changed",
+                payload={"step_id": str(steps[1]["id"]), "status": "completed", "ordinal": int(steps[1]["ordinal"])},
+            )
+            self._write_checkpoint(conn, ws_id, run_id, seq, {"step": steps[1]["node_key"], "observed": len(records)})
+
+        # Safe cancellation boundary before verification
+        if self._check_and_apply_cancel_command(conn, ws_id, run_id):
+            return
+
+        # Step 3: independent verification & terminal status
+        conn.execute(
+            text("UPDATE zo.runs SET status = 'verifying'::zo.run_state WHERE workspace_id = :ws AND id = :rid"),
+            {"ws": str(ws_id), "rid": str(run_id)},
+        )
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="run.state_changed",
+            payload={"status": "verifying", "previous": "running", "verification": "unknown"},
+            bump_revision=True,
+        )
+
+        coverage = {
+            "expected_count": expected_count,
+            "observed_count": len(records),
+            "verified_count": verified_count,
+            "failed_count": failed_count,
+            "unknown_count": unknown_count,
+            "missing_fields": sorted(all_missing),
+            "limitations": limitations,
+        }
+
+        if failed_count > 0:
+            final_verif = "fail"
+            final_status = "partial" if verified_count > 0 else "failed"
+            ds_status = "partial"
+        elif unknown_count > 0 or len(all_missing) > 0:
+            final_verif = "unknown"
+            final_status = "partial"
+            ds_status = "partial"
+        else:
+            final_verif = "pass"
+            final_status = "completed"
+            ds_status = "ready"
+
+        conn.execute(
+            text(
+                "UPDATE zo.datasets SET coverage = CAST(:cov AS jsonb), "
+                "verification = CAST(:vf AS zo.verification_state), status = :ds, revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :dsid"
+            ),
+            {
+                "ws": str(ws_id),
+                "dsid": str(dataset_id),
+                "cov": json.dumps(coverage),
+                "vf": final_verif,
+                "ds": ds_status,
+            },
+        )
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="dataset.changed",
+            payload={"dataset_id": str(dataset_id), "status": ds_status, "coverage": coverage},
+        )
+
+        vc_row = conn.execute(
+            text(
+                "INSERT INTO zo.verification_checks "
+                "(workspace_id, run_id, method, expected, observed, outcome, coverage, verifier, checked_at) "
+                "VALUES (:ws, :rid, 'independent_schema_and_source_check', CAST(:exp AS jsonb), "
+                "CAST(:obs AS jsonb), CAST(:out AS zo.verification_state), CAST(:cov AS jsonb), :verif, now()) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(ws_id),
+                "rid": str(run_id),
+                "exp": json.dumps({"expected_count": expected_count, "missing_fields": []}),
+                "obs": json.dumps({"verified_count": verified_count, "unknown_count": unknown_count}),
+                "out": final_verif,
+                "cov": json.dumps(coverage),
+                "verif": "z_operator_verifier_v1",
+            },
+        ).mappings().one()
+
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="verification.changed",
+            payload={"check_id": str(vc_row["id"]), "outcome": final_verif, "coverage": coverage},
+        )
+
+        if len(steps) > 2 and steps[2]["status"] != "completed":
+            conn.execute(
+                text(
+                    "UPDATE zo.run_steps SET status = 'completed', attempt_count = attempt_count + 1, "
+                    "started_at = COALESCE(started_at, now()), ended_at = now(), revision = revision + 1 "
+                    "WHERE workspace_id = :ws AND id = :sid"
+                ),
+                {"ws": str(ws_id), "sid": str(steps[2]["id"])},
+            )
+            emit_run_event(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                event_type="step.changed",
+                payload={"step_id": str(steps[2]["id"]), "status": "completed", "ordinal": int(steps[2]["ordinal"])},
+            )
+
+        conn.execute(
+            text(
+                "UPDATE zo.runs SET status = CAST(:st AS zo.run_state), "
+                "verification = CAST(:vf AS zo.verification_state), "
+                "result_summary = CAST(:cov AS jsonb), ended_at = now() "
+                "WHERE workspace_id = :ws AND id = :rid"
+            ),
+            {
+                "ws": str(ws_id),
+                "rid": str(run_id),
+                "st": final_status,
+                "vf": final_verif,
+                "cov": json.dumps(coverage),
+            },
+        )
+        _, seq, _ = emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="run.finished",
+            payload={"status": final_status, "previous": "verifying", "verification": final_verif},
+            bump_revision=True,
+        )
+        self._write_checkpoint(conn, ws_id, run_id, seq, {"terminal": final_status, "verification": final_verif})
+
+    def _write_checkpoint(
+        self, conn: Connection, workspace_id: UUID, run_id: UUID, seq: int, state: dict[str, Any]
+    ) -> None:
+        digest = canonical_json_sha256(state)
+        conn.execute(
+            text(
+                "INSERT INTO zo.run_checkpoints (workspace_id, run_id, seq, state, digest) "
+                "VALUES (:ws, :rid, :seq, CAST(:st AS jsonb), :dig) "
+                "ON CONFLICT (workspace_id, run_id, seq) DO NOTHING"
+            ),
+            {
+                "ws": str(workspace_id),
+                "rid": str(run_id),
+                "seq": seq,
+                "st": json.dumps(state, default=str),
+                "dig": digest,
+            },
+        )
+
+    def _handle_report_generate(self, conn: Connection, job: ClaimedJob) -> None:
+        report_id = UUID(str(job.payload["report_id"]))
+        ws_id = job.workspace_id
+
+        rep = conn.execute(
+            text(
+                "SELECT id, run_id, dataset_id, format, parameters "
+                "FROM zo.reports WHERE workspace_id = :ws AND id = :repid FOR UPDATE"
+            ),
+            {"ws": str(ws_id), "repid": str(report_id)},
+        ).mappings().first()
+        if rep is None:
+            return
+
+        run_id: UUID = rep["run_id"]
+        ds_id: UUID | None = rep["dataset_id"]
+        if ds_id is None:
+            ds_lookup = conn.execute(
+                text(
+                    "SELECT id, name, field_schema, coverage, verification "
+                    "FROM zo.datasets WHERE workspace_id = :ws AND run_id = :rid "
+                    "ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"ws": str(ws_id), "rid": str(run_id)},
+            ).mappings().first()
+        else:
+            ds_lookup = conn.execute(
+                text(
+                    "SELECT id, name, field_schema, coverage, verification "
+                    "FROM zo.datasets WHERE workspace_id = :ws AND id = :dsid"
+                ),
+                {"ws": str(ws_id), "dsid": str(ds_id)},
+            ).mappings().first()
+
+        if ds_lookup is not None:
+            ds_id = ds_lookup["id"]
+            title = str(ds_lookup["name"])
+            fields = list(ds_lookup["field_schema"]) if isinstance(ds_lookup["field_schema"], list) else []
+            coverage = dict(ds_lookup["coverage"]) if isinstance(ds_lookup["coverage"], dict) else {}
+            verification = str(ds_lookup["verification"])
+            rows_raw = conn.execute(
+                text(
+                    "SELECT source_key, values_json, missing_fields, source_ref, verification "
+                    "FROM zo.dataset_rows WHERE workspace_id = :ws AND dataset_id = :dsid "
+                    "ORDER BY created_at ASC, id ASC"
+                ),
+                {"ws": str(ws_id), "dsid": str(ds_id)},
+            ).mappings().all()
+            rows = [
+                {
+                    "source_key": str(r["source_key"]),
+                    "values": dict(r["values_json"]) if isinstance(r["values_json"], dict) else {},
+                    "missing_fields": list(r["missing_fields"]) if isinstance(r["missing_fields"], list) else [],
+                    "source_ref": dict(r["source_ref"]) if isinstance(r["source_ref"], dict) else {},
+                    "verification": str(r["verification"]),
+                }
+                for r in rows_raw
+            ]
+        else:
+            title = f"Run {run_id} Report"
+            fields = []
+            coverage = {
+                "observed_count": 0,
+                "verified_count": 0,
+                "failed_count": 0,
+                "unknown_count": 0,
+                "missing_fields": [],
+                "limitations": ["No dataset present for run."],
+            }
+            verification = "unknown"
+            rows = []
+
+        blob, media_type, ext = generate_report_bytes(
+            fmt=str(rep["format"]),
+            title=title,
+            fields=fields,
+            rows=rows,
+            coverage=coverage,
+            verification=verification,
+        )
+        obj_key, nbytes, digest = self.artifact_store.put_bytes(ws_id, blob, ext=ext)
+
+        art_row = conn.execute(
+            text(
+                "INSERT INTO zo.artifacts "
+                "(workspace_id, kind, storage_backend, object_key, media_type, bytes, digest, privacy, status) "
+                "VALUES (:ws, 'report', 'local_fs', :ok, :mt, :sz, :dig, 'internal'::zo.privacy_class, 'ready') "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(ws_id),
+                "ok": obj_key,
+                "mt": media_type,
+                "sz": nbytes,
+                "dig": digest,
+            },
+        ).mappings().one()
+        artifact_id: UUID = art_row["id"]
+
+        conn.execute(
+            text(
+                "UPDATE zo.reports SET dataset_id = :dsid, artifact_id = :aid, status = 'ready', "
+                "verification = CAST(:vf AS zo.verification_state), coverage = CAST(:cov AS jsonb) "
+                "WHERE workspace_id = :ws AND id = :repid"
+            ),
+            {
+                "ws": str(ws_id),
+                "repid": str(report_id),
+                "dsid": str(ds_id) if ds_id else None,
+                "aid": str(artifact_id),
+                "vf": verification,
+                "cov": json.dumps(coverage),
+            },
+        )
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="report.changed",
+            payload={"report_id": str(report_id), "status": "ready", "artifact_id": str(artifact_id)},
+        )
+
+    def _handle_verification_recheck(self, conn: Connection, job: ClaimedJob) -> None:
+        assert job.run_id is not None
+        ws_id = job.workspace_id
+        run_id = job.run_id
+        items = conn.execute(
+            text(
+                "SELECT id, verification FROM zo.run_items WHERE workspace_id = :ws AND run_id = :rid"
+            ),
+            {"ws": str(ws_id), "rid": str(run_id)},
+        ).mappings().all()
+
+        verified = sum(1 for i in items if i["verification"] == "pass")
+        failed = sum(1 for i in items if i["verification"] == "fail")
+        unknown = sum(1 for i in items if i["verification"] == "unknown")
+        outcome = "fail" if failed > 0 else ("unknown" if unknown > 0 else "pass")
+        coverage = {
+            "expected_count": len(items),
+            "observed_count": len(items),
+            "verified_count": verified,
+            "failed_count": failed,
+            "unknown_count": unknown,
+            "missing_fields": [],
+            "limitations": ["Read-only verification recheck completed without mutating original state."],
+        }
+        vc_row = conn.execute(
+            text(
+                "INSERT INTO zo.verification_checks "
+                "(workspace_id, run_id, method, expected, observed, outcome, coverage, verifier, checked_at) "
+                "VALUES (:ws, :rid, 'read_only_recheck', CAST(:exp AS jsonb), CAST(:obs AS jsonb), "
+                "CAST(:out AS zo.verification_state), CAST(:cov AS jsonb), 'z_operator_verifier_v1', now()) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(ws_id),
+                "rid": str(run_id),
+                "exp": json.dumps({"method": "read_only_recheck"}),
+                "obs": json.dumps({"verified": verified, "failed": failed, "unknown": unknown}),
+                "out": outcome,
+                "cov": json.dumps(coverage),
+            },
+        ).mappings().one()
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            event_type="verification.changed",
+            payload={"check_id": str(vc_row["id"]), "outcome": outcome, "coverage": coverage},
+        )

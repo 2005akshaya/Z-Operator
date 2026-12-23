@@ -692,11 +692,31 @@ export class HttpApiClient implements ApiClient {
     workspaceId: string,
     operationId: string,
     opts?: RequestOptions,
-    maxAttempts = 20,
-    intervalMs = 50,
+    maxAttempts = 60,
+    initialIntervalMs = 50,
+    maxIntervalMs = 2000,
+    deadlineMs = 60_000,
   ): Promise<Operation> {
+    const startedAt = Date.now();
+    let delayMs = initialIntervalMs;
+    let lastStatus: Operation['status'] = 'queued';
+
     for (let i = 0; i < maxAttempts; i++) {
+      if (opts?.signal?.aborted) {
+        throw new ApiError({
+          type: 'https://z-operator.invalid/problems/operation-aborted',
+          title: 'Operation polling aborted',
+          status: 499,
+          detail: `Polling for operation ${operationId} was aborted while in state "${lastStatus}".`,
+          instance: this.wsPath(workspaceId, `/operations/${encodeURIComponent(operationId)}`),
+          code: 'CONFLICT',
+          correlation_id: operationId,
+          current_status: lastStatus,
+        });
+      }
+
       const op = await this.getOperation(workspaceId, operationId, opts);
+      lastStatus = op.status;
       if (op.status === 'complete') {
         return op;
       }
@@ -704,27 +724,50 @@ export class HttpApiClient implements ApiClient {
         throw new ApiError(
           op.error ?? {
             type: `https://z-operator.invalid/problems/operation-${op.status}`,
-            title: `Operation ${op.status}`,
+            title:
+              op.status === 'blocked'
+                ? 'Operation blocked'
+                : op.status === 'cancelled'
+                  ? 'Operation cancelled'
+                  : 'Operation failed',
             status: op.status === 'blocked' ? 403 : 409,
             detail: `Asynchronous operation ${op.id} ended in state "${op.status}".`,
             instance: this.wsPath(workspaceId, `/operations/${encodeURIComponent(operationId)}`),
             code: op.status === 'blocked' ? 'POLICY_DENIED' : 'CONFLICT',
             correlation_id: op.id,
+            current_status: op.status,
           },
         );
       }
-      if (intervalMs > 0) {
-        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+      if (Date.now() - startedAt >= deadlineMs) {
+        break;
+      }
+      if (delayMs > 0) {
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delayMs);
+          if (opts?.signal) {
+            opts.signal.addEventListener(
+              'abort',
+              () => {
+                clearTimeout(timer);
+                resolve();
+              },
+              { once: true },
+            );
+          }
+        });
+        delayMs = Math.min(maxIntervalMs, Math.round(delayMs * 1.5));
       }
     }
     throw new ApiError({
-      type: 'https://z-operator.invalid/problems/operation-timeout',
+      type: 'https://z-operator.invalid/problems/operation-pending',
       title: 'Operation still pending',
       status: 503,
-      detail: `Operation ${operationId} did not complete within the polling window.`,
+      detail: `Operation ${operationId} was accepted and remains "${lastStatus}"; check status again shortly.`,
       instance: this.wsPath(workspaceId, `/operations/${encodeURIComponent(operationId)}`),
       code: 'PROVIDER_UNAVAILABLE',
       correlation_id: operationId,
+      current_status: lastStatus,
     });
   }
 

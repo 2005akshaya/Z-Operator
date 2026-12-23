@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from z_operator.api.errors import register_exception_handlers
-from z_operator.api.routes import auth, health, workspace
+from z_operator.api.routes import auth, health, outputs, runs, streams, tasks, workspace
 from z_operator.config import Settings, get_settings
 
 
@@ -17,7 +17,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Z-Operator Control Plane API",
-        version="1.1.0-b1",
+        version="1.1.0-b2",
         openapi_url="/api/v1/openapi.json",
         docs_url="/api/v1/docs" if cfg.zo_env != "production" else None,
         redoc_url=None,
@@ -56,6 +56,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(health.router)
     app.include_router(auth.router)
     app.include_router(workspace.router)
+    app.include_router(tasks.router)
+    app.include_router(runs.router)
+    app.include_router(outputs.router)
+    app.include_router(streams.router)
 
     return app
 
