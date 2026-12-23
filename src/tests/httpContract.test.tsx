@@ -845,4 +845,191 @@ describe('Z-Operator HTTP Contract Alignment — Document 05 Successful Paths', 
       expect(screen.getByRole('heading', { name: 'Permission required' })).toBeInTheDocument();
     });
   });
+
+  it('validates actual backend-serialized B3 ModelPreferenceDTO, ProviderDTO, RouteRecordDTO, and async 202 verifyProvider', async () => {
+    const MODEL_ID = '00000000-0000-4000-8000-000000001101';
+    const PROV_ID = '00000000-0000-4000-8000-000000001201';
+    const ROUTE_ID = '00000000-0000-4000-8000-000000001301';
+    let verifyPollCount = 0;
+    let capturedPrefPut: Record<string, unknown> | null = null;
+    let providerVerified = false;
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+
+      if (method === 'GET' && url.includes(`/api/v1/workspaces/${WS_ID}/models/preferences`)) {
+        // Exact backend ModelPreferenceDTO serialization
+        return jsonResponse({
+          id: '00000000-0000-4000-8000-000000001001',
+          workspace_id: WS_ID,
+          created_at: '2026-12-23T12:00:00Z',
+          updated_at: '2026-12-23T12:00:00Z',
+          revision: '1',
+          member_id: null,
+          preference: 'auto',
+          model_id: null,
+          inference_mode: 'local',
+          allowed_providers: ['ollama'],
+          limits: {
+            max_steps: 40,
+            max_pages: 10,
+            max_items: 500,
+            timeout_seconds: 600,
+            max_model_calls: 20,
+            max_browser_seconds: 480,
+          },
+        });
+      }
+
+      if (method === 'PUT' && url.endsWith(`/api/v1/workspaces/${WS_ID}/models/preferences`)) {
+        capturedPrefPut = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({
+          id: '00000000-0000-4000-8000-000000001001',
+          workspace_id: WS_ID,
+          created_at: '2026-12-23T12:00:00Z',
+          updated_at: '2026-12-23T12:01:00Z',
+          revision: '2',
+          member_id: null,
+          preference: 'explicit',
+          model_id: MODEL_ID,
+          inference_mode: 'auto',
+          allowed_providers: ['ollama', 'gemini'],
+          limits: capturedPrefPut.limits,
+        });
+      }
+
+      if (method === 'GET' && url.endsWith(`/api/v1/workspaces/${WS_ID}/providers`)) {
+        // Exact backend PageResponse[ProviderDTO] serialization
+        return jsonResponse({
+          items: [
+            {
+              id: PROV_ID,
+              workspace_id: WS_ID,
+              created_at: '2026-12-23T12:00:00Z',
+              updated_at: '2026-12-23T12:02:00Z',
+              revision: providerVerified ? '2' : '1',
+              provider: 'gemini',
+              status: providerVerified ? 'ready' : 'disabled',
+              allowed_classes: ['public'],
+              verified_at: providerVerified ? '2026-12-23T12:02:00Z' : null,
+              quota_config: { daily_requests: '50.000000' },
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+      }
+
+      if (method === 'POST' && url.endsWith(`/api/v1/workspaces/${WS_ID}/providers/gemini/verify`)) {
+        // Exact backend 202 AcceptedOperationDTO
+        return jsonResponse(
+          {
+            operation_id: OP_ID,
+            state: 'queued',
+            resource_id: PROV_ID,
+            status_url: `/api/v1/workspaces/${WS_ID}/operations/${OP_ID}`,
+          },
+          202,
+        );
+      }
+
+      if (method === 'GET' && url.endsWith(`/api/v1/workspaces/${WS_ID}/operations/${OP_ID}`)) {
+        verifyPollCount += 1;
+        if (verifyPollCount >= 2) {
+          providerVerified = true;
+        }
+        return jsonResponse({
+          id: OP_ID,
+          kind: 'provider.verify',
+          status: verifyPollCount >= 2 ? 'complete' : 'running',
+          result_resource_id: verifyPollCount >= 2 ? PROV_ID : null,
+          error: null,
+        });
+      }
+
+      if (method === 'GET' && url.endsWith(`/api/v1/workspaces/${WS_ID}/runs/${RUN_ID}/model-routes`)) {
+        // Exact backend PageResponse[RouteRecordDTO] serialization
+        return jsonResponse({
+          items: [
+            {
+              id: ROUTE_ID,
+              workspace_id: WS_ID,
+              created_at: '2026-12-23T12:03:00Z',
+              run_id: RUN_ID,
+              task_id: TASK_ID,
+              agent_id: null,
+              model_id: MODEL_ID,
+              modality: 'plan',
+              privacy: 'internal',
+              route_reason: 'privacy_local_first:synthetic_ollama_local_v1',
+              input_tokens: '120',
+              output_tokens: '85',
+              latency_ms: 42,
+              status: 'ok',
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+      }
+
+      throw new Error(`Unexpected B3 request: ${method} ${url}`);
+    });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const client = new HttpApiClient('https://api.example.test');
+    client.setCsrfToken('csrf-b3');
+
+    // 1. ModelPreferenceDTO -> ModelPreferenceSchema normalization
+    const pref = await client.getModelPreferences(WS_ID, { scope: 'workspace' });
+    expect(pref.preference).toBe('intelligent_auto');
+    expect(pref.inference_mode).toBe('local');
+    expect(pref.free_only).toBe(true);
+    expect(pref.allowed_providers).toEqual(['ollama']);
+
+    // 2. PUT /models/preferences sends Document 05 wire enums & required limits
+    const updatedPref = await client.updateModelPreferences(
+      WS_ID,
+      {
+        preference: 'explicit_model',
+        model_id: MODEL_ID,
+        inference_mode: 'auto',
+        allowed_providers: ['local-ollama', 'gemini'],
+        scope: 'workspace',
+      },
+      { ifMatch: '1' },
+    );
+    expect(capturedPrefPut).toMatchObject({
+      preference: 'explicit',
+      model_id: MODEL_ID,
+      inference_mode: 'auto',
+      allowed_providers: ['ollama', 'gemini'],
+      scope: 'workspace',
+      limits: { max_steps: 40, max_model_calls: 20 },
+    });
+    expect(updatedPref.preference).toBe('explicit_model');
+    expect(updatedPref.revision).toBe('2');
+
+    // 3. ProviderDTO -> ProviderConnectionSchema normalization
+    const provs = await client.listProviders(WS_ID);
+    expect(provs.items).toHaveLength(1);
+    expect(provs.items[0].provider).toBe('gemini');
+    expect(provs.items[0].verification_status).toBe('unverified');
+
+    // 4. Async 202 verifyProvider polls operation & refreshes provider state
+    const verifiedProv = await client.verifyProvider(WS_ID, 'gemini');
+    expect(verifyPollCount).toBe(2);
+    expect(verifiedProv.verification_status).toBe('ready');
+    expect(verifiedProv.enabled).toBe(true);
+    expect(verifiedProv.last_verified_at).toBe('2026-12-23T12:02:00Z');
+
+    // 5. RouteRecordDTO -> ModelRouteRecordSchema normalization
+    const routes = await client.listRunModelRoutes(WS_ID, RUN_ID);
+    expect(routes).toHaveLength(1);
+    expect(routes[0].step_title).toBe('plan');
+    expect(routes[0].model_key).toBe(MODEL_ID);
+    expect(routes[0].location).toBe('local');
+    expect(routes[0].reason).toContain('privacy_local_first');
+  });
 });

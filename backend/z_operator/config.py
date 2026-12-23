@@ -42,6 +42,10 @@ class Settings(BaseSettings):
 
     zo_allow_self_registration: bool = True
     zo_free_only: bool = True
+    # Strict synthetic/provider boundary: disabled by default in normal HTTP operation;
+    # enable explicitly only in isolated test or teaching mode.
+    zo_allow_synthetic_adapters: bool = False
+    zo_allow_live_providers: bool = False
 
     @field_validator("zo_free_only")
     @classmethod

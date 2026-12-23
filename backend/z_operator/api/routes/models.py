@@ -24,6 +24,7 @@ from z_operator.api.errors import ApiProblem
 from z_operator.api.security import parse_if_match
 from z_operator.application.model_router import SUPPORTED_PROVIDERS, ModelRouter
 from z_operator.application.quotas import ensure_default_quota_window
+from z_operator.config import get_settings
 from z_operator.contracts.b1 import LimitsDTO, PageResponse
 from z_operator.contracts.b2 import AcceptedOperationDTO
 from z_operator.contracts.b3 import (
@@ -66,6 +67,7 @@ def list_model_catalog(
             )
         ).mappings().all()
 
+    settings = get_settings()
     items: list[ModelDTO] = []
     for r in rows:
         prov = str(r["provider"])
@@ -83,7 +85,7 @@ def list_model_catalog(
                 free_eligible=bool(r["free_eligible"]),
                 enabled=bool(r["enabled"]),
                 checked_at=r["checked_at"],
-                availability="ready" if prov == "ollama" else "unknown",
+                availability="ready" if (settings.zo_allow_synthetic_adapters and prov == "ollama") else "unknown",
             )
         )
     return PageResponse[ModelDTO](items=items, next_cursor=None, has_more=False)
@@ -101,7 +103,8 @@ def list_model_availability(
     if privacy is not None and privacy not in ("public", "internal", "confidential", "restricted"):
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid privacy", detail="Unsupported privacy class.")
 
-    router = ModelRouter()
+    settings = get_settings()
+    router = ModelRouter(allow_synthetic_adapters=settings.zo_allow_synthetic_adapters)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -113,6 +116,7 @@ def list_model_availability(
             modality=modality,
             privacy=privacy,
             inference_mode="auto",
+            member_id=principal.member_id,
         )
         checked_rows = conn.execute(
             text("SELECT id, checked_at FROM zo.model_catalog")
@@ -333,8 +337,9 @@ def put_model_preferences(
 
 
 def _ensure_workspace_providers(conn: Any, workspace_id: UUID, owner_id: UUID) -> None:
+    allow_synth = get_settings().zo_allow_synthetic_adapters
     for prov in SUPPORTED_PROVIDERS:
-        default_status = "ready" if prov == "ollama" else "disabled"
+        default_status = "ready" if (allow_synth and prov == "ollama") else "disabled"
         default_classes = (
             '["public", "internal", "confidential", "restricted"]'
             if prov == "ollama"

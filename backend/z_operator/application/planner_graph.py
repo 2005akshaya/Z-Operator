@@ -53,8 +53,10 @@ class PlannerState(TypedDict, total=False):
     deny_action_kinds: list[str]
     frozen_site_ids: list[str]
     frozen_origins: dict[str, str]
+    site_capabilities: dict[str, list[str]]
     frozen_inputs: list[dict[str, Any]]
     frozen_limits: dict[str, Any]
+    task_max_model_calls: int | None
     expected_output: dict[str, Any]
     unanswered_required_clarifications: int
     already_answered_clarifications: int
@@ -71,6 +73,36 @@ class PlannerState(TypedDict, total=False):
 
 def detect_prompt_injection(text_input: str) -> bool:
     return any(pat.search(text_input) for pat in _INJECTION_PATTERNS)
+
+
+def _has_cycle(dep_map: dict[str, list[str]]) -> bool:
+    """Return True if the proposed step dependency graph contains a cycle."""
+    # 0=unvisited, 1=visiting, 2=visited
+    state_map: dict[str, int] = {k: 0 for k in dep_map}
+
+    def dfs(node: str) -> bool:
+        state_map[node] = 1
+        for dep in dep_map.get(node, []):
+            st = state_map.get(dep, 0)
+            if st == 1:
+                return True
+            if st == 0 and dfs(dep):
+                return True
+        state_map[node] = 2
+        return False
+
+    for k in dep_map:
+        if state_map[k] == 0 and dfs(k):
+            return True
+    return False
+
+
+def _required_capability_for_kind(kind: str) -> str | None:
+    if kind in ("navigate", "observe", "scroll", "read", "wait"):
+        return "read"
+    if kind == "extract":
+        return "extract"
+    return None
 
 
 def run_langgraph_planner(
@@ -90,6 +122,13 @@ def run_langgraph_planner(
             f"ALLOWED_SITES: {len(state['frozen_site_ids'])}\n"
             "Return strict JSON with keys: needs_clarification, clarification_question, steps."
         )
+        owner_uuid: UUID | None = None
+        if state.get("owner_id"):
+            try:
+                owner_uuid = UUID(str(state["owner_id"]))
+            except ValueError:
+                owner_uuid = None
+
         res = router.invoke_routed(
             conn,
             workspace_id=state["workspace_id"],
@@ -98,6 +137,8 @@ def run_langgraph_planner(
             inference_mode=state["inference_mode"],
             prompt=safe_prompt,
             task_id=state["task_id"],
+            member_id=owner_uuid,
+            task_max_model_calls=state.get("task_max_model_calls"),
             dedupe_prefix=f"plan:{state['task_id']}:rev{state['intent_revision']}",
         )
         return {
@@ -127,15 +168,28 @@ def run_langgraph_planner(
             }
 
         raw_steps = parsed.get("steps")
-        if not isinstance(raw_steps, list) or len(raw_steps) == 0 or len(raw_steps) > MAX_PLAN_NODES:
+        frozen_limits = state.get("frozen_limits") or {}
+        try:
+            task_max_steps = min(MAX_PLAN_NODES, max(1, int(frozen_limits.get("max_steps", MAX_PLAN_NODES))))
+        except Exception:
+            task_max_steps = MAX_PLAN_NODES
+
+        if not isinstance(raw_steps, list) or len(raw_steps) == 0 or len(raw_steps) > task_max_steps:
             return {
                 "proposal_valid": False,
-                "validation_errors": errors + ["Model proposal steps missing or exceeds bounded node limit."],
+                "validation_errors": errors + [
+                    f"Model proposal steps missing or exceeds task step limit ({task_max_steps})."
+                ],
             }
 
         denied = set(state.get("deny_action_kinds") or [])
+        site_caps_map = state.get("site_capabilities") or {}
+        first_site = state["frozen_site_ids"][0] if state.get("frozen_site_ids") else ""
+        first_site_caps = set(site_caps_map.get(first_site, [])) if first_site in site_caps_map else None
+
         validated_steps: list[dict[str, Any]] = []
         seen_keys: set[str] = set()
+        dep_map: dict[str, list[str]] = {}
         for idx, step in enumerate(raw_steps):
             if not isinstance(step, dict):
                 return {"proposal_valid": False, "validation_errors": errors + [f"Step {idx} is not an object."]}
@@ -151,16 +205,42 @@ def run_langgraph_planner(
                     "proposal_valid": False,
                     "validation_errors": errors + [f"Action kind '{kind}' is denied by workspace policy."],
                 }
+            req_cap = _required_capability_for_kind(kind)
+            if req_cap is not None and first_site_caps is not None and req_cap not in first_site_caps:
+                return {
+                    "proposal_valid": False,
+                    "validation_errors": errors + [
+                        f"Site scope lacks required capability '{req_cap}' for step kind '{kind}'."
+                    ],
+                }
             if key in seen_keys:
                 return {"proposal_valid": False, "validation_errors": errors + [f"Duplicate node key '{key}'."]}
             seen_keys.add(key)
+
+            raw_deps = step.get("depends_on")
+            deps: list[str] = []
+            if isinstance(raw_deps, list):
+                deps = [str(d) for d in raw_deps]
+            dep_map[key] = deps
+
             validated_steps.append(
                 {
                     "key": key,
                     "kind": kind,
                     "title": str(step.get("title", f"Step {idx + 1}"))[:200],
+                    "depends_on": deps,
                 }
             )
+
+        # Validate DAG dependency integrity and acyclicity
+        for k, deps in dep_map.items():
+            for d in deps:
+                if d == k:
+                    return {"proposal_valid": False, "validation_errors": errors + [f"Self-dependency on node '{k}'."]}
+                if d not in seen_keys:
+                    return {"proposal_valid": False, "validation_errors": errors + [f"Unknown dependency '{d}' on node '{k}'."]}
+        if _has_cycle(dep_map):
+            return {"proposal_valid": False, "validation_errors": errors + ["Proposed plan graph contains a cycle."]}
 
         needs_clar = bool(parsed.get("needs_clarification", False))
         clar_q = parsed.get("clarification_question")

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+from datetime import UTC, datetime
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
@@ -23,6 +24,7 @@ from z_operator.application.voice import SUPPORTED_LOCALES
 from z_operator.contracts.b2 import AcceptedOperationDTO
 from z_operator.contracts.b3 import VoiceDTO, VoicePatchRequest, VoiceTranscriptionCreateRequest
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
+from z_operator.infrastructure.storage import get_artifact_store
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}/voice", tags=["voice"])
 
@@ -83,7 +85,8 @@ def create_voice_transcription(
         if cached is not None:
             return JSONResponse(status_code=cached[0], content=cached[1])
 
-        # Verify explicit active voice consent owned by caller (and not subsequently withdrawn)
+        # Verify explicit active, unexpired voice consent owned by caller (and not subsequently withdrawn)
+        now_utc = datetime.now(UTC)
         consent = conn.execute(
             text(
                 "SELECT id, decision, created_at, expires_at FROM zo.consents "
@@ -98,37 +101,90 @@ def create_voice_transcription(
                 title="Voice consent required",
                 detail="An explicit active voice consent grant belonging to the caller is required.",
             )
+        if consent["expires_at"] is not None and consent["expires_at"] <= now_utc:
+            raise ApiProblem(
+                status=403,
+                code="POLICY_DENIED",
+                title="Voice consent expired",
+                detail="Referenced voice consent grant has expired; renew consent before transcribing.",
+            )
 
         latest_voice_consent = conn.execute(
             text(
-                "SELECT decision FROM zo.consents "
+                "SELECT decision, expires_at FROM zo.consents "
                 "WHERE workspace_id = :ws AND member_id = :mid AND kind = 'voice' "
                 "ORDER BY created_at DESC LIMIT 1"
             ),
             {"ws": str(principal.workspace_id), "mid": str(principal.member_id)},
-        ).scalar_one_or_none()
-        if latest_voice_consent != "grant":
+        ).mappings().first()
+        if (
+            latest_voice_consent is None
+            or latest_voice_consent["decision"] != "grant"
+            or (latest_voice_consent["expires_at"] is not None and latest_voice_consent["expires_at"] <= now_utc)
+        ):
             raise ApiProblem(
                 status=403,
                 code="POLICY_DENIED",
-                title="Voice consent withdrawn",
-                detail="Voice transcription is blocked because voice consent was withdrawn.",
+                title="Voice consent withdrawn or expired",
+                detail="Voice transcription is blocked because voice consent was withdrawn or expired.",
             )
 
-        # Verify audio artifact belongs to workspace and is ready
+        # Verify audio artifact ownership, kind, audio/* media type, status, integrity, and expiration
         art = conn.execute(
             text(
-                "SELECT id FROM zo.artifacts "
-                "WHERE workspace_id = :ws AND id = :aid AND status = 'ready'"
+                "SELECT id, owner_id, kind, media_type, status, bytes, digest, expires_at "
+                "FROM zo.artifacts WHERE workspace_id = :ws AND id = :aid"
             ),
             {"ws": str(principal.workspace_id), "aid": str(payload.audio_artifact_id)},
-        ).first()
-        if art is None:
+        ).mappings().first()
+        if art is None or art["status"] == "deleted":
             raise ApiProblem(
                 status=404,
                 code="NOT_FOUND",
                 title="Audio artifact not found",
-                detail="Referenced audio artifact does not exist or is not ready.",
+                detail="Referenced audio artifact does not exist.",
+            )
+        if art["owner_id"] is not None and str(art["owner_id"]) != str(principal.member_id):
+            raise ApiProblem(
+                status=403,
+                code="FORBIDDEN",
+                title="Audio artifact ownership mismatch",
+                detail="Voice transcription can only bind audio artifacts owned by the requesting member.",
+            )
+        if art["status"] != "ready":
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Audio artifact not ready",
+                detail="Audio artifact must be in 'ready' status before transcription.",
+            )
+        if str(art["kind"]) not in ("audio", "voice_audio"):
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid audio artifact kind",
+                detail=f"Artifact kind '{art['kind']}' is not a valid voice audio artifact.",
+            )
+        if not str(art["media_type"] or "").lower().startswith("audio/"):
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Unsupported audio media type",
+                detail=f"Artifact media type '{art['media_type']}' must be an audio/* media type.",
+            )
+        if int(art["bytes"] or 0) <= 0 or art["digest"] is None:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Empty or unverified audio artifact",
+                detail="Audio artifact must contain non-empty bytes with a verified digest.",
+            )
+        if art["expires_at"] is not None and art["expires_at"] <= now_utc:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Audio artifact expired",
+                detail="Referenced audio artifact has expired and cannot be transcribed.",
             )
 
         vt = conn.execute(
@@ -344,14 +400,33 @@ def delete_voice_transcription(
             ),
             {"ws": str(principal.workspace_id), "vid": str(voice_id)},
         )
+        deleted_audio_key: str | None = None
+        if cur["audio_id"] is not None:
+            art_del = conn.execute(
+                text(
+                    "UPDATE zo.artifacts SET status = 'deleted', deleted_at = now() "
+                    "WHERE workspace_id = :ws AND id = :aid AND status <> 'deleted' "
+                    "RETURNING object_key"
+                ),
+                {"ws": str(principal.workspace_id), "aid": str(cur["audio_id"])},
+            ).mappings().first()
+            if art_del is not None and art_del["object_key"]:
+                deleted_audio_key = str(art_del["object_key"])
+
         dj = conn.execute(
             text(
                 "INSERT INTO zo.deletion_jobs "
                 "(workspace_id, requester_id, resource_kind, resource_id, reason, state, progress) "
-                "VALUES (:ws, :req, 'voice_transcript', :vid, 'user_erasure', 'completed', '{\"removed\": 1, \"pending\": 0}'::jsonb) "
+                "VALUES (:ws, :req, 'voice_transcript', :vid, 'user_erasure', 'completed', "
+                "CAST(:prog AS jsonb)) "
                 "RETURNING id"
             ),
-            {"ws": str(principal.workspace_id), "req": str(principal.member_id), "vid": str(voice_id)},
+            {
+                "ws": str(principal.workspace_id),
+                "req": str(principal.member_id),
+                "vid": str(voice_id),
+                "prog": json.dumps({"removed": 2 if deleted_audio_key else 1, "pending": 0}),
+            },
         ).mappings().one()
 
         record_audit_event(
@@ -363,10 +438,13 @@ def delete_voice_transcription(
             resource_id=voice_id,
             outcome="success",
             request_id=_req_id(request),
+            details={"audio_erased": deleted_audio_key is not None},
         )
-        return AcceptedOperationDTO(
-            operation_id=dj["id"],
-            state="accepted",
-            resource_id=voice_id,
-            status_url=f"/api/v1/workspaces/{principal.workspace_id}/operations/{dj['id']}",
-        )
+    if deleted_audio_key is not None:
+        get_artifact_store().delete_object(deleted_audio_key)
+    return AcceptedOperationDTO(
+        operation_id=dj["id"],
+        state="accepted",
+        resource_id=voice_id,
+        status_url=f"/api/v1/workspaces/{principal.workspace_id}/operations/{dj['id']}",
+    )

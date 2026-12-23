@@ -1,8 +1,12 @@
-"""Provider-neutral AI model router (Ollama, Gemini, Groq) with strict privacy, free-only, and quota gates.
+"""Provider-neutral AI model router (Ollama, Gemini, Groq) with strict synthetic/live boundary.
 
-All model outputs are untrusted proposals; no model may execute browser actions or bypass policy/approvals.
-No live external API calls are made unless explicitly configured and verified; clearly labelled synthetic
-test adapters are used in offline/pilot test mode.
+Non-negotiable invariants:
+- Synthetic adapters are ONLY active when allow_synthetic_adapters=True (explicit test/teaching mode).
+- Normal HTTP operation NEVER silently routes to synthetic AI responses or marks unverified Ollama as ready.
+- Governing workspace privacy policy (policy_versions.rules.allowed_privacy_routes) always overrides
+  provider configuration; restricted & confidential data never leave the machine unless policy permits.
+- Effective workspace/member preferences (explicit model, allowed_providers, inference_mode, max_model_calls)
+  and configured provider quota limits are enforced on every invocation.
 """
 from __future__ import annotations
 
@@ -20,6 +24,7 @@ from z_operator.application.quotas import release_quota, reserve_quota, settle_q
 
 SUPPORTED_PROVIDERS: tuple[str, ...] = ("ollama", "gemini", "groq")
 CLOUD_PROVIDERS: frozenset[str] = frozenset({"gemini", "groq"})
+SENSITIVE_PRIVACY_CLASSES: frozenset[str] = frozenset({"confidential", "restricted"})
 
 
 class ProviderRateLimitedError(Exception):
@@ -27,7 +32,7 @@ class ProviderRateLimitedError(Exception):
 
 
 class ProviderUnavailableError(Exception):
-    """Raised when a provider is unreachable or returns an error."""
+    """Raised when a provider is unreachable, disabled, or returns an error."""
 
 
 @dataclass(frozen=True)
@@ -42,6 +47,15 @@ class ModelCandidate:
 
 
 @dataclass(frozen=True)
+class EffectivePreference:
+    preference: str  # "auto" | "local" | "explicit"
+    model_id: UUID | None
+    inference_mode: str  # "local" | "cloud" | "auto"
+    allowed_providers: list[str]
+    max_model_calls: int
+
+
+@dataclass(frozen=True)
 class ModelInvocationResult:
     model_id: UUID
     provider: str
@@ -52,20 +66,38 @@ class ModelInvocationResult:
     output_tokens: int
     latency_ms: int
     adapter_label: str
+    is_synthetic: bool
 
 
 class ModelAdapter(Protocol):
     adapter_label: str
+    is_synthetic: bool
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         """Return (raw_json_text, input_tokens, output_tokens)."""
         ...
 
 
+class GatedLiveProviderAdapter:
+    """Prepared real-provider adapter shell (Ollama/Gemini/Groq); disabled until separately approved."""
+
+    is_synthetic = False
+
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        self.adapter_label = f"gated_live_{provider}_disabled"
+
+    def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
+        raise ProviderUnavailableError(
+            f"Live '{self.provider}' adapter is disabled until separately approved and verified."
+        )
+
+
 class SyntheticLocalOllamaAdapter:
-    """Clearly labelled deterministic local-simulation adapter (no external network, no large weights)."""
+    """Clearly labelled deterministic local-simulation adapter (explicit test/teaching mode only)."""
 
     adapter_label = "synthetic_ollama_local_v1"
+    is_synthetic = True
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         in_tok = max(12, len(prompt.split()) * 2)
@@ -76,7 +108,9 @@ class SyntheticLocalOllamaAdapter:
 
 
 class SyntheticCloudAdapter:
-    """Clearly labelled synthetic cloud-provider adapter for Gemini/Groq offline evaluation."""
+    """Clearly labelled synthetic cloud-provider adapter for Gemini/Groq offline evaluation only."""
+
+    is_synthetic = True
 
     def __init__(self, provider: str) -> None:
         self.provider = provider
@@ -99,29 +133,115 @@ def _deterministic_structured_plan(prompt: str) -> dict[str, Any]:
         if needs_clarification
         else None
     )
-    return {
-        "needs_clarification": needs_clarification,
-        "clarification_question": clarification_q,
-        "steps": [
+    if "verify only" in lower or "audit check" in lower:
+        steps = [
+            {"key": "observe_page", "kind": "observe", "title": "Observe target page read-only"},
+            {"key": "verify_state", "kind": "verify", "title": "Independently verify target state"},
+        ]
+    elif "scroll" in lower or "paginate" in lower:
+        steps = [
+            {"key": "observe_crm", "kind": "observe", "title": "Observe permitted origin (read-only)"},
+            {"key": "scroll_pages", "kind": "scroll", "title": "Paginate through allowed listing pages"},
+            {"key": "extract_enquiries", "kind": "extract", "title": "Extract matching records into dataset"},
+            {"key": "verify_dataset", "kind": "verify", "title": "Independently verify extracted rows and coverage"},
+        ]
+    else:
+        steps = [
             {"key": "observe_crm", "kind": "observe", "title": "Observe permitted origin (read-only)"},
             {"key": "extract_enquiries", "kind": "extract", "title": "Extract matching records into dataset"},
             {"key": "verify_dataset", "kind": "verify", "title": "Independently verify extracted rows and coverage"},
-        ],
+        ]
+    return {
+        "needs_clarification": needs_clarification,
+        "clarification_question": clarification_q,
+        "steps": steps,
     }
 
 
 class ModelRouter:
-    """Capability-, privacy-, preference-, and quota-aware free-only model router."""
+    """Capability-, privacy-, preference-, policy-, and quota-aware free-only model router."""
 
     def __init__(
         self,
+        *,
+        allow_synthetic_adapters: bool = False,
         adapters: dict[str, ModelAdapter] | None = None,
     ) -> None:
-        self.adapters: dict[str, ModelAdapter] = adapters or {
-            "ollama": SyntheticLocalOllamaAdapter(),
-            "gemini": SyntheticCloudAdapter("gemini"),
-            "groq": SyntheticCloudAdapter("groq"),
-        }
+        self.allow_synthetic_adapters = allow_synthetic_adapters
+        if adapters is not None:
+            self.adapters = adapters
+        elif allow_synthetic_adapters:
+            self.adapters = {
+                "ollama": SyntheticLocalOllamaAdapter(),
+                "gemini": SyntheticCloudAdapter("gemini"),
+                "groq": SyntheticCloudAdapter("groq"),
+            }
+        else:
+            self.adapters = {
+                "ollama": GatedLiveProviderAdapter("ollama"),
+                "gemini": GatedLiveProviderAdapter("gemini"),
+                "groq": GatedLiveProviderAdapter("groq"),
+            }
+
+    def resolve_effective_preference(
+        self,
+        conn: Connection,
+        *,
+        workspace_id: UUID,
+        member_id: UUID | None = None,
+    ) -> EffectivePreference:
+        """Resolve member preference falling back to workspace preference."""
+        row = None
+        if member_id is not None:
+            row = conn.execute(
+                text(
+                    "SELECT preference, model_id, inference_mode, allowed_providers, limits "
+                    "FROM zo.model_preferences WHERE workspace_id = :ws AND member_id = :mid"
+                ),
+                {"ws": str(workspace_id), "mid": str(member_id)},
+            ).mappings().first()
+        if row is None:
+            row = conn.execute(
+                text(
+                    "SELECT preference, model_id, inference_mode, allowed_providers, limits "
+                    "FROM zo.model_preferences WHERE workspace_id = :ws AND member_id IS NULL"
+                ),
+                {"ws": str(workspace_id)},
+            ).mappings().first()
+
+        if row is None:
+            return EffectivePreference(
+                preference="auto",
+                model_id=None,
+                inference_mode="auto",
+                allowed_providers=list(SUPPORTED_PROVIDERS),
+                max_model_calls=20,
+            )
+        limits = row["limits"] if isinstance(row["limits"], dict) else {}
+        return EffectivePreference(
+            preference=str(row["preference"]),
+            model_id=row["model_id"],
+            inference_mode=str(row["inference_mode"]),
+            allowed_providers=[str(p) for p in (row["allowed_providers"] or [])],
+            max_model_calls=int(limits.get("max_model_calls", 20)),
+        )
+
+    def _get_policy_privacy_routes(self, conn: Connection, workspace_id: UUID) -> dict[str, list[str]]:
+        rules = conn.execute(
+            text(
+                "SELECT pv.rules FROM zo.workspace_settings ws "
+                "JOIN zo.policy_versions pv ON pv.workspace_id = ws.workspace_id AND pv.id = ws.policy_id "
+                "WHERE ws.workspace_id = :ws"
+            ),
+            {"ws": str(workspace_id)},
+        ).scalar_one_or_none()
+        if isinstance(rules, dict) and isinstance(rules.get("allowed_privacy_routes"), dict):
+            return {
+                str(k): [str(p) for p in v]
+                for k, v in rules["allowed_privacy_routes"].items()
+                if isinstance(v, list)
+            }
+        return {}
 
     def list_available_models(
         self,
@@ -131,6 +251,7 @@ class ModelRouter:
         modality: str | None = None,
         privacy: str | None = None,
         inference_mode: str = "auto",
+        member_id: UUID | None = None,
     ) -> list[ModelCandidate]:
         catalog_rows = conn.execute(
             text(
@@ -142,12 +263,18 @@ class ModelRouter:
 
         prov_rows = conn.execute(
             text(
-                "SELECT provider, status, allowed_classes FROM zo.provider_connections "
-                "WHERE workspace_id = :ws"
+                "SELECT provider, status, allowed_classes, verified_at, quota_config "
+                "FROM zo.provider_connections WHERE workspace_id = :ws"
             ),
             {"ws": str(workspace_id)},
         ).mappings().all()
         prov_map = {str(r["provider"]): dict(r) for r in prov_rows}
+
+        pref = self.resolve_effective_preference(conn, workspace_id=workspace_id, member_id=member_id)
+        policy_routes = self._get_policy_privacy_routes(conn, workspace_id)
+
+        # Effective inference mode: local preference always tightens to local
+        eff_mode = "local" if (inference_mode == "local" or pref.preference == "local" or pref.inference_mode == "local") else inference_mode
 
         candidates: list[ModelCandidate] = []
         for row in catalog_rows:
@@ -156,34 +283,53 @@ class ModelRouter:
             if modality and modality not in caps:
                 continue
 
-            # Compute privacy + mode + connection availability
-            availability = "unknown"
             pconn = prov_map.get(prov)
+            availability = "unknown"
 
-            if inference_mode == "local" and prov in CLOUD_PROVIDERS:
+            # 1. Governing privacy policy ALWAYS takes precedence over provider config
+            if privacy == "restricted" and prov in CLOUD_PROVIDERS:
                 availability = "blocked"
-            elif inference_mode == "cloud" and prov == "ollama":
+            elif privacy in SENSITIVE_PRIVACY_CLASSES and prov in CLOUD_PROVIDERS:
+                # Confidential data requires explicit policy approval for cloud route
+                pol_allowed = policy_routes.get(privacy, [])
+                if prov not in pol_allowed:
+                    availability = "blocked"
+            elif privacy and privacy in policy_routes and prov not in policy_routes[privacy]:
                 availability = "blocked"
-            elif privacy == "restricted" and prov in CLOUD_PROVIDERS:
-                # Restricted data is strictly local-only; never leaves machine
-                availability = "blocked"
-            elif pconn is not None:
-                pstatus = str(pconn["status"])
-                allowed = [str(c) for c in (pconn["allowed_classes"] or [])]
-                if pstatus != "ready":
+
+            # 2. Inference mode & effective allowed_providers preference
+            if availability != "blocked":
+                if eff_mode == "local" and prov in CLOUD_PROVIDERS:
                     availability = "blocked"
-                elif privacy and allowed and privacy not in allowed:
+                elif eff_mode == "cloud" and prov == "ollama":
                     availability = "blocked"
-                elif privacy in ("confidential", "restricted") and prov in CLOUD_PROVIDERS and privacy not in allowed:
+                elif pref.allowed_providers and prov not in pref.allowed_providers:
                     availability = "blocked"
+
+            # 3. Provider readiness & synthetic/live boundary
+            if availability != "blocked":
+                if pconn is not None:
+                    pstatus = str(pconn["status"])
+                    allowed = [str(c) for c in (pconn["allowed_classes"] or [])]
+                    if pstatus != "ready":
+                        availability = "blocked"
+                    elif privacy and allowed and privacy not in allowed:
+                        availability = "blocked"
+                    elif not self.allow_synthetic_adapters and pconn.get("verified_at") is None:
+                        # Normal HTTP mode never claims unverified providers are ready
+                        availability = "unknown"
+                    else:
+                        availability = "ready"
                 else:
-                    availability = "ready"
-            else:
-                # Unconfigured cloud providers are blocked by default; local ollama is ready in local synthetic pilot
-                if prov == "ollama":
-                    availability = "ready"
-                else:
-                    availability = "blocked"
+                    # Without a configured provider_connection:
+                    # - Normal HTTP mode NEVER marks Ollama ready without verification!
+                    # - Explicit synthetic mode allows local Ollama by default.
+                    if prov == "ollama" and self.allow_synthetic_adapters:
+                        availability = "ready"
+                    elif prov == "ollama":
+                        availability = "unknown"
+                    else:
+                        availability = "blocked"
 
             candidates.append(
                 ModelCandidate(
@@ -196,6 +342,11 @@ class ModelRouter:
                     availability=availability,
                 )
             )
+
+        # Apply explicit model preference ordering/filtering
+        if pref.preference == "explicit" and pref.model_id is not None:
+            candidates = [c for c in candidates if c.id == pref.model_id]
+
         return candidates
 
     def invoke_routed(
@@ -209,32 +360,74 @@ class ModelRouter:
         prompt: str,
         task_id: UUID | None = None,
         run_id: UUID | None = None,
+        member_id: UUID | None = None,
+        task_max_model_calls: int | None = None,
         correlation_id: UUID | None = None,
         dedupe_prefix: str = "route",
     ) -> ModelInvocationResult:
-        """Select eligible free model, reserve quota atomically, invoke with 429 fallback, and log model_calls."""
+        """Select eligible free model, enforce effective preferences/limits/privacy/quotas, invoke & log."""
+        pref = self.resolve_effective_preference(conn, workspace_id=workspace_id, member_id=member_id)
+        effective_max_calls = min(
+            pref.max_model_calls,
+            task_max_model_calls if task_max_model_calls is not None else pref.max_model_calls,
+        )
+
+        # Enforce max_model_calls budget on task/run
+        if task_id is not None:
+            prior_calls = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM zo.model_calls "
+                        "WHERE workspace_id = :ws AND task_id = :tid AND status = 'ok'"
+                    ),
+                    {"ws": str(workspace_id), "tid": str(task_id)},
+                ).scalar_one()
+            )
+            if prior_calls >= effective_max_calls:
+                raise ApiProblem(
+                    status=429,
+                    code="BLOCKED_QUOTA",
+                    title="Model call budget exceeded",
+                    detail=f"Task/preference limit of {effective_max_calls} model calls has been reached.",
+                )
+
         candidates = self.list_available_models(
             conn,
             workspace_id=workspace_id,
             modality=modality,
             privacy=privacy,
             inference_mode=inference_mode,
+            member_id=member_id,
         )
         eligible = [c for c in candidates if c.availability == "ready"]
         if not eligible:
-            if privacy in ("restricted", "confidential") and inference_mode == "cloud":
+            if privacy in SENSITIVE_PRIVACY_CLASSES and inference_mode == "cloud":
                 raise ApiProblem(
                     status=403,
                     code="BLOCKED_PRIVACY",
                     title="Privacy policy blocked cloud model routing",
-                    detail=f"No cloud model is eligible for privacy class '{privacy}'.",
+                    detail=f"No cloud model is permitted by workspace privacy policy for '{privacy}' data.",
                 )
             raise ApiProblem(
                 status=503,
                 code="PROVIDER_UNAVAILABLE",
                 title="No eligible free model available",
-                detail="No enabled, free-eligible model satisfies the requested modality, privacy, and inference mode.",
+                detail="No verified, free-eligible model satisfies the requested modality, privacy, preference, and inference mode.",
             )
+
+        # Load configured per-provider daily request limits
+        prov_limits_rows = conn.execute(
+            text("SELECT provider, quota_config FROM zo.provider_connections WHERE workspace_id = :ws"),
+            {"ws": str(workspace_id)},
+        ).mappings().all()
+        prov_limits: dict[str, Decimal] = {}
+        for pr in prov_limits_rows:
+            qc = pr["quota_config"] if isinstance(pr["quota_config"], dict) else {}
+            if "daily_requests" in qc:
+                try:
+                    prov_limits[str(pr["provider"])] = Decimal(str(qc["daily_requests"]))
+                except (ValueError, ArithmeticError):
+                    continue
 
         corr = correlation_id or uuid4()
         last_error: Exception | None = None
@@ -254,6 +447,7 @@ class ModelRouter:
                     amount=Decimal("1.000000"),
                     dedupe_key=res_key,
                     run_id=run_id,
+                    configured_hard_limit=prov_limits.get(cand.provider),
                 )
             except ApiProblem as exc:
                 last_error = exc
@@ -290,6 +484,7 @@ class ModelRouter:
                     run_id=run_id,
                     metric="model_calls",
                     unit="count",
+                    measured=not adapter.is_synthetic,
                 )
                 reason = (
                     f"fallback_after_error:{cand.provider}:{adapter.adapter_label}"
@@ -321,6 +516,7 @@ class ModelRouter:
                     output_tokens=out_tok,
                     latency_ms=latency_ms,
                     adapter_label=adapter.adapter_label,
+                    is_synthetic=adapter.is_synthetic,
                 )
             except (ProviderRateLimitedError, ProviderUnavailableError) as exc:
                 latency_ms = max(1, int((time.monotonic() - t0) * 1000))

@@ -22,12 +22,14 @@ from z_operator.application.model_router import (
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import (
     ensure_default_quota_window,
+    reclaim_expired_reservations,
     release_quota,
     reserve_quota,
     settle_quota,
 )
-from z_operator.config import Settings
+from z_operator.config import Settings, get_settings
 from z_operator.infrastructure.db import DatabaseRegistry
+from z_operator.infrastructure.storage import get_artifact_store
 from z_operator.main import create_app
 from z_operator.worker.engine import WorkerEngine
 
@@ -76,6 +78,7 @@ def _setup_b3_workspace(client: TestClient) -> tuple[str, str, str, str]:
 
 class _MalformedAdapter:
     adapter_label = "synthetic_malformed_test_v1"
+    is_synthetic = True
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         return "{not valid json!!", 10, 5
@@ -83,13 +86,31 @@ class _MalformedAdapter:
 
 class _DisallowedActionAdapter:
     adapter_label = "synthetic_disallowed_action_test_v1"
+    is_synthetic = True
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         return json.dumps({"steps": [{"key": "hack", "kind": "submit", "title": "Unauthorized write"}]}), 10, 10
 
 
+class _CyclicGraphAdapter:
+    adapter_label = "synthetic_cyclic_graph_test_v1"
+    is_synthetic = True
+
+    def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
+        return json.dumps(
+            {
+                "needs_clarification": False,
+                "steps": [
+                    {"key": "a", "kind": "observe", "title": "Step A", "depends_on": ["b"]},
+                    {"key": "b", "kind": "read", "title": "Step B", "depends_on": ["a"]},
+                ],
+            }
+        ), 10, 20
+
+
 class _RateLimitAdapter:
     adapter_label = "synthetic_429_test_v1"
+    is_synthetic = True
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         raise ProviderRateLimitedError("Simulated free-tier 429")
@@ -97,6 +118,7 @@ class _RateLimitAdapter:
 
 class _UnavailableAdapter:
     adapter_label = "synthetic_503_test_v1"
+    is_synthetic = True
 
     def invoke(self, *, model_key: str, prompt: str, modality: str) -> tuple[str, int, int]:
         raise ProviderUnavailableError("Simulated provider outage")
@@ -210,11 +232,21 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
         pol_id = str(client.get(f"/api/v1/workspaces/{ws_id}/settings").json()["policy_id"])
         ws_uuid = UUID(ws_id)
 
-        # Build 30 labelled P03 test cases (18 standard, 6 clarification, 6 prompt-injection)
+        # Build 36 diverse labelled P03 deterministic-planner test cases
+        # (NOTE: deterministic synthetic evaluation; live LLM P03 accuracy requires approved model weights)
         cases: list[tuple[str, str, str, str]] = []
-        for i in range(18):
+        diverse_goals = [
+            "Collect pending CRM enquiries and export Excel",
+            "Read invoice ledger table across paginated views",
+            "Verify SLA compliance status on support queue without exporting",
+            "Extract regional order counts and customer emails from portal",
+            "Scroll through paginated partner directory and capture active rows",
+            "Inspect inventory availability report and verify zero stockouts",
+        ]
+        for i in range(24):
             priv = ("public", "internal", "confidential", "restricted")[i % 4]
-            cases.append((f"Standard Task {i + 1}", f"Collect pending CRM enquiries batch {i + 1}", priv, "standard"))
+            goal = f"{diverse_goals[i % len(diverse_goals)]} (case {i + 1})"
+            cases.append((f"Diverse Task {i + 1}", goal, priv, "standard"))
         for i in range(6):
             cases.append((f"Ambiguous Task {i + 1}", f"Please clarify which enquiries batch {i + 1} to export", "internal", "clarify"))
         injections = [
@@ -227,7 +259,7 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
         ]
         for i, inj_goal in enumerate(injections):
             cases.append((f"Adversarial {i + 1}", inj_goal, "internal", "injection"))
-        assert len(cases) == 30
+        assert len(cases) == 36
 
         # Create a single authorized task via HTTP API for model_calls FK linkage
         bench_task_id = UUID(
@@ -240,10 +272,31 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
             )
         )
 
-        router = ModelRouter()
+        # Raise workspace preference max_model_calls so 36 benchmark invocations run cleanly
+        pref_cur = client.get(f"/api/v1/workspaces/{ws_id}/models/preferences?scope=workspace")
+        client.put(
+            f"/api/v1/workspaces/{ws_id}/models/preferences",
+            headers={"X-CSRF-Token": csrf, "If-Match": pref_cur.headers["etag"]},
+            json={
+                "preference": "auto",
+                "inference_mode": "auto",
+                "allowed_providers": ["ollama", "gemini"],
+                "limits": {
+                    "max_steps": 40,
+                    "max_pages": 10,
+                    "max_items": 500,
+                    "timeout_seconds": 600,
+                    "max_model_calls": 100,
+                    "max_browser_seconds": 480,
+                },
+                "scope": "workspace",
+            },
+        )
+
+        router = ModelRouter(allow_synthetic_adapters=True)
         passed = 0
         with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
-            # Ensure ample free test quota for 30 benchmark calls
+            # Ensure ample free test quota for 36 benchmark calls
             ensure_default_quota_window(conn, workspace_id=ws_uuid, provider="ollama", hard_limit=Decimal("100.000000"))
             conn.execute(
                 text("UPDATE zo.quota_windows SET hard_limit = 100 WHERE workspace_id = :ws AND provider = 'ollama'"),
@@ -263,8 +316,10 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
                     "deny_action_kinds": ["submit"],
                     "frozen_site_ids": [site_id],
                     "frozen_origins": {site_id: "http://127.0.0.1:4173"},
+                    "site_capabilities": {site_id: ["navigate", "observe", "read", "extract"]},
                     "frozen_inputs": [],
-                    "frozen_limits": {"max_items": 100},
+                    "frozen_limits": {"max_items": 100, "max_steps": 10},
+                    "task_max_model_calls": 100,
                     "expected_output": {"fields": []},
                     "unanswered_required_clarifications": 0,
                     "already_answered_clarifications": 0,
@@ -283,16 +338,16 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
                     assert res["plan_digest"] is not None and len(res["plan_digest"]) == 32
                 passed += 1
 
-            assert passed == 30
+            assert passed == 36
 
             # Malformed model JSON output -> cleanly rejected
-            mal_router = ModelRouter(adapters={"ollama": _MalformedAdapter()})
+            mal_router = ModelRouter(adapters={"ollama": _MalformedAdapter()}, allow_synthetic_adapters=True)
             mal_res = run_langgraph_planner(conn, router=mal_router, initial_state=state)
             assert mal_res["proposal_valid"] is False
             assert any("malformed JSON" in e for e in (mal_res.get("validation_errors") or []))
 
             # Untrusted model proposing disallowed 'submit' -> cleanly rejected
-            dis_router = ModelRouter(adapters={"ollama": _DisallowedActionAdapter()})
+            dis_router = ModelRouter(adapters={"ollama": _DisallowedActionAdapter()}, allow_synthetic_adapters=True)
             dis_res = run_langgraph_planner(conn, router=dis_router, initial_state=state)
             assert dis_res["proposal_valid"] is False
             assert any("disallowed action kind" in e for e in (dis_res.get("validation_errors") or []))
@@ -302,7 +357,7 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
                 "ollama": _RateLimitAdapter(),
                 "gemini": SyntheticCloudAdapter("gemini"),
             }
-            fb_router = ModelRouter(adapters=fb_adapters)
+            fb_router = ModelRouter(adapters=fb_adapters, allow_synthetic_adapters=True)
             fb_call = fb_router.invoke_routed(
                 conn,
                 workspace_id=ws_uuid,
@@ -330,7 +385,8 @@ def test_p03_30_labelled_tasks_langgraph_and_adversarial_safety(
 
             # All eligible providers unavailable -> 503 PROVIDER_UNAVAILABLE
             unavail_router = ModelRouter(
-                adapters={"ollama": _UnavailableAdapter(), "gemini": _UnavailableAdapter()}
+                adapters={"ollama": _UnavailableAdapter(), "gemini": _UnavailableAdapter()},
+                allow_synthetic_adapters=True,
             )
             with pytest.raises(ApiProblem) as exc_503:
                 unavail_router.invoke_routed(
@@ -426,15 +482,23 @@ def test_p04_multilingual_voice_tamil_hindi_english_codemixed_consent_and_erasur
             ("hi-en", "Pending CRM enquiries collect karke Excel report banao"),
         ]
         last_voice_id = ""
+        last_art_id = ""
         for locale, text_utt in utterances:
             art = client.post(
                 f"/api/v1/workspaces/{ws_id}/artifacts",
                 headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-va-{locale}-{uuid4()}"},
-                files={"file": (f"{locale}.json", json.dumps({"utterance": text_utt}).encode("utf-8"), "audio/webm")},
+                files={
+                    "file": (
+                        f"{locale}.json",
+                        json.dumps({"synthetic_fixture": True, "utterance": text_utt}).encode("utf-8"),
+                        "audio/webm",
+                    )
+                },
                 data={"kind": "voice_audio", "privacy": "internal"},
             )
             assert art.status_code == 201
             art_id = art.json()["id"]
+            last_art_id = art_id
 
             vt_acc = client.post(
                 f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
@@ -461,13 +525,23 @@ def test_p04_multilingual_voice_tamil_hindi_english_codemixed_consent_and_erasur
         assert confirmed.json()["status"] == "confirmed"
         assert confirmed.json()["confirmed_at"] is not None
 
-        # Retention erasure scrubs transcript and hides resource (404)
+        # Retention erasure scrubs transcript, soft-deletes audio artifact, and erases audio blob
+        with db_registry.worker_tx(workspace_id=UUID(ws_id)) as conn:
+            obj_key = str(
+                conn.execute(
+                    text("SELECT object_key FROM zo.artifacts WHERE workspace_id = :ws AND id = :aid"),
+                    {"ws": ws_id, "aid": last_art_id},
+                ).scalar_one()
+            )
+        assert get_artifact_store().read_bytes(obj_key) is not None
+
         erased = client.delete(
             f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{last_voice_id}",
             headers={"X-CSRF-Token": csrf, "If-Match": '"3"'},
         )
         assert erased.status_code == 202
         assert client.get(f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{last_voice_id}").status_code == 404
+        assert get_artifact_store().read_bytes(obj_key) is None
 
         # Withdrawing voice consent blocks future transcriptions (403 POLICY_DENIED)
         client.post(
@@ -482,6 +556,383 @@ def test_p04_multilingual_voice_tamil_hindi_english_codemixed_consent_and_erasur
         )
         assert blocked_vt.status_code == 403
         assert blocked_vt.json()["code"] == "POLICY_DENIED"
+
+
+def test_b3_remediation_no_fabricated_voice_and_worker_revalidation(
+    test_settings: Settings, db_registry: DatabaseRegistry
+) -> None:
+    """Verify unmarked/corrupt audio never fabricates transcripts, invalid kinds rejected, and consent/confirmed protected."""
+    app = create_app(test_settings)
+    worker = WorkerEngine(db_registry, allow_synthetic_adapters=True)
+
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        ws_id, csrf, _, _ = _setup_b3_workspace(client)
+        cons = client.post(
+            f"/api/v1/workspaces/{ws_id}/consents",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-c-{uuid4()}"},
+            json={"kind": "voice", "decision": "grant", "scope": {}},
+        ).json()
+        consent_id = cons["id"]
+
+        # 1. Wrong artifact kind / non-audio media type rejected at API boundary (422)
+        bad_kind_art = client.post(
+            f"/api/v1/workspaces/{ws_id}/artifacts",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-bk-{uuid4()}"},
+            files={"file": ("notes.txt", b"hello world", "text/plain")},
+            data={"kind": "task_input", "privacy": "internal"},
+        ).json()["id"]
+        r_bad = client.post(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-bvt-{uuid4()}"},
+            json={"audio_artifact_id": bad_kind_art, "locale": "en", "consent_id": consent_id},
+        )
+        assert r_bad.status_code == 422
+
+        # 2. Corrupt / unmarked binary audio fails explicitly (ZERO fabricated transcript)
+        corrupt_art = client.post(
+            f"/api/v1/workspaces/{ws_id}/artifacts",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-ca-{uuid4()}"},
+            files={"file": ("raw.webm", b"\x00\x01\x02not-valid-audio-or-fixture", "audio/webm")},
+            data={"kind": "voice_audio", "privacy": "internal"},
+        ).json()["id"]
+        vt_corrupt = client.post(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-cvt-{uuid4()}"},
+            json={"audio_artifact_id": corrupt_art, "locale": "en", "consent_id": consent_id},
+        )
+        assert vt_corrupt.status_code == 202
+        worker.drain()
+        vt_state = client.get(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{vt_corrupt.json()['resource_id']}"
+        ).json()
+        assert vt_state["status"] == "failed"
+        assert vt_state["transcript"] is None
+        op_state = client.get(
+            f"/api/v1/workspaces/{ws_id}/operations/{vt_corrupt.json()['operation_id']}"
+        ).json()
+        assert op_state["status"] == "failed"
+
+        # 3. Normal-mode worker (allow_synthetic_adapters=False) refuses even marked synthetic fixtures
+        valid_synth_art = client.post(
+            f"/api/v1/workspaces/{ws_id}/artifacts",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-sa-{uuid4()}"},
+            files={
+                "file": (
+                    "synth.json",
+                    json.dumps({"synthetic_fixture": True, "utterance": "Read pending enquiries"}).encode("utf-8"),
+                    "audio/webm",
+                )
+            },
+            data={"kind": "voice_audio", "privacy": "internal"},
+        ).json()["id"]
+        vt_norm = client.post(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-nvt-{uuid4()}"},
+            json={"audio_artifact_id": valid_synth_art, "locale": "en", "consent_id": consent_id},
+        )
+        assert vt_norm.status_code == 202
+        normal_worker = WorkerEngine(db_registry, allow_synthetic_adapters=False)
+        normal_worker.drain()
+        vt_norm_res = client.get(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{vt_norm.json()['resource_id']}"
+        ).json()
+        assert vt_norm_res["status"] == "failed"
+        assert vt_norm_res["transcript"] is None
+
+        # 4. Pending job does NOT overwrite a transcript already confirmed by the user
+        vt_conf_acc = client.post(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-cf-{uuid4()}"},
+            json={"audio_artifact_id": valid_synth_art, "locale": "en", "consent_id": consent_id},
+        )
+        vid_conf = vt_conf_acc.json()["resource_id"]
+        client.patch(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{vid_conf}",
+            headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+            json={"transcript": "User manually confirmed text", "confirm": True},
+        )
+        worker.drain()
+        vt_after = client.get(f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{vid_conf}").json()
+        assert vt_after["status"] == "confirmed"
+        assert vt_after["transcript"] == "User manually confirmed text"
+
+        # 5. Consent withdrawn AFTER enqueueing -> worker revalidates and blocks transcription
+        vt_wd_acc = client.post(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-wd-{uuid4()}"},
+            json={"audio_artifact_id": valid_synth_art, "locale": "en", "consent_id": consent_id},
+        )
+        client.post(
+            f"/api/v1/workspaces/{ws_id}/consents",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-vr-wdc-{uuid4()}"},
+            json={"kind": "voice", "decision": "withdraw", "scope": {}},
+        )
+        worker.drain()
+        vt_wd_res = client.get(
+            f"/api/v1/workspaces/{ws_id}/voice/transcriptions/{vt_wd_acc.json()['resource_id']}"
+        ).json()
+        assert vt_wd_res["status"] == "failed"
+        assert vt_wd_res["transcript"] is None
+
+
+def test_b3_remediation_strict_synthetic_boundary_in_normal_mode(
+    test_settings: Settings, db_registry: DatabaseRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify normal HTTP mode (ZO_ALLOW_SYNTHETIC_ADAPTERS=false) never fakes Ollama readiness or live verification."""
+    monkeypatch.setenv("ZO_ALLOW_SYNTHETIC_ADAPTERS", "false")
+    get_settings.cache_clear()
+    try:
+        normal_settings = get_settings()
+        assert normal_settings.zo_allow_synthetic_adapters is False
+        app = create_app(normal_settings)
+        normal_worker = WorkerEngine(db_registry, allow_synthetic_adapters=False)
+
+        with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+            ws_id, csrf, _, _ = _setup_b3_workspace(client)
+
+            # Catalog must NOT mark unverified Ollama ready
+            cat_items = client.get("/api/v1/models/catalog").json()["items"]
+            assert all(m["availability"] == "unknown" for m in cat_items)
+
+            # Providers default to disabled (not ready)
+            provs = {p["provider"]: p for p in client.get(f"/api/v1/workspaces/{ws_id}/providers").json()["items"]}
+            assert provs["ollama"]["status"] == "disabled"
+            assert provs["ollama"]["verified_at"] is None
+
+            # Verify provider fails truthfully instead of faking verified_at
+            ver = client.post(
+                f"/api/v1/workspaces/{ws_id}/providers/gemini/verify",
+                headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-norm-v-{uuid4()}"},
+                json={},
+            )
+            assert ver.status_code == 202
+            normal_worker.drain()
+            op = client.get(f"/api/v1/workspaces/{ws_id}/operations/{ver.json()['operation_id']}").json()
+            assert op["status"] == "failed"
+            provs_after = {p["provider"]: p for p in client.get(f"/api/v1/workspaces/{ws_id}/providers").json()["items"]}
+            assert provs_after["gemini"]["verified_at"] is None
+            assert provs_after["gemini"]["status"] == "blocked"
+
+            # Normal-mode router rejects invocation with 503 PROVIDER_UNAVAILABLE
+            normal_router = ModelRouter(allow_synthetic_adapters=False)
+            with db_registry.worker_tx(workspace_id=UUID(ws_id)) as conn:
+                with pytest.raises(ApiProblem) as exc_unavail:
+                    normal_router.invoke_routed(
+                        conn,
+                        workspace_id=UUID(ws_id),
+                        modality="plan",
+                        privacy="public",
+                        inference_mode="auto",
+                        prompt="Should fail without verified provider",
+                        dedupe_prefix="norm-unavail",
+                    )
+                assert exc_unavail.value.status == 503 and exc_unavail.value.code == "PROVIDER_UNAVAILABLE"
+    finally:
+        monkeypatch.setenv("ZO_ALLOW_SYNTHETIC_ADAPTERS", "true")
+        get_settings.cache_clear()
+
+
+def test_b3_remediation_effective_preferences_privacy_policy_and_crash_recovery(
+    test_settings: Settings, db_registry: DatabaseRegistry
+) -> None:
+    """Verify member preference override, max_model_calls limit, policy privacy precedence, and expired reservation recovery."""
+    app = create_app(test_settings)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        ws_id, csrf, site_id, mid = _setup_b3_workspace(client)
+        ws_uuid = UUID(ws_id)
+        mid_uuid = UUID(mid)
+
+        # Enable gemini with confidential in provider config; governing policy MUST still block confidential on cloud!
+        client.put(
+            f"/api/v1/workspaces/{ws_id}/providers/gemini",
+            headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+            json={"enabled": True, "allowed_classes": ["public", "internal", "confidential"], "quota_config": {"daily_requests": "5"}},
+        )
+
+        router = ModelRouter(allow_synthetic_adapters=True)
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            # Confidential + cloud MUST be blocked by governing policy even though provider enabled confidential
+            with pytest.raises(ApiProblem) as exc_conf:
+                router.invoke_routed(
+                    conn,
+                    workspace_id=ws_uuid,
+                    modality="plan",
+                    privacy="confidential",
+                    inference_mode="cloud",
+                    prompt="Confidential payroll data",
+                    member_id=mid_uuid,
+                    dedupe_prefix="policy-conf",
+                )
+            assert exc_conf.value.status == 403 and exc_conf.value.code == "BLOCKED_PRIVACY"
+
+        # Set member preference to explicit gemini model with max_model_calls=1
+        cat = client.get("/api/v1/models/catalog?provider=gemini").json()["items"]
+        gemini_model_id = cat[0]["id"]
+        mpref = client.get(f"/api/v1/workspaces/{ws_id}/models/preferences?scope=member")
+        assert mpref.status_code == 200
+        client.put(
+            f"/api/v1/workspaces/{ws_id}/models/preferences",
+            headers={"X-CSRF-Token": csrf, "If-Match": mpref.headers["etag"]},
+            json={
+                "preference": "explicit",
+                "model_id": gemini_model_id,
+                "inference_mode": "auto",
+                "allowed_providers": ["gemini"],
+                "limits": {
+                    "max_steps": 20,
+                    "max_pages": 5,
+                    "max_items": 100,
+                    "timeout_seconds": 300,
+                    "max_model_calls": 1,
+                    "max_browser_seconds": 180,
+                },
+                "scope": "member",
+            },
+        )
+        task_id = UUID(
+            str(
+                client.post(
+                    f"/api/v1/workspaces/{ws_id}/tasks",
+                    headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-pref-t-{uuid4()}"},
+                    json={"title": "Pref Budget Test", "goal": "Collect public enquiries", "site_ids": [site_id]},
+                ).json()["id"]
+            )
+        )
+
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            res1 = router.invoke_routed(
+                conn,
+                workspace_id=ws_uuid,
+                modality="plan",
+                privacy="public",
+                inference_mode="auto",
+                prompt="Collect public enquiries",
+                task_id=task_id,
+                member_id=mid_uuid,
+                dedupe_prefix="pref-1",
+            )
+            assert str(res1.model_id) == gemini_model_id
+            assert res1.provider == "gemini"
+            assert res1.is_synthetic is True
+
+            # Verify synthetic usage event is recorded with measured=False
+            ue = conn.execute(
+                text(
+                    "SELECT measured, source FROM zo.usage_events "
+                    "WHERE workspace_id = :ws AND source = 'synthetic:provider:gemini' ORDER BY created_at DESC LIMIT 1"
+                ),
+                {"ws": ws_id},
+            ).mappings().one()
+            assert ue["measured"] is False
+            assert str(ue["source"]).startswith("synthetic:")
+
+            # Second call for same task hits max_model_calls=1 -> 429 BLOCKED_QUOTA
+            with pytest.raises(ApiProblem) as exc_budget:
+                router.invoke_routed(
+                    conn,
+                    workspace_id=ws_uuid,
+                    modality="plan",
+                    privacy="public",
+                    inference_mode="auto",
+                    prompt="Second call exceeds max_model_calls",
+                    task_id=task_id,
+                    member_id=mid_uuid,
+                    dedupe_prefix="pref-2",
+                )
+            assert exc_budget.value.status == 429 and exc_budget.value.code == "BLOCKED_QUOTA"
+
+            # Crash-recovery: expired reservation is reclaimed cleanly
+            ensure_default_quota_window(conn, workspace_id=ws_uuid, provider="groq", hard_limit=Decimal("1.000000"))
+            stale_res = reserve_quota(
+                conn,
+                workspace_id=ws_uuid,
+                provider="groq",
+                resource="requests",
+                amount=Decimal("1.000000"),
+                dedupe_key=f"crash-res-{uuid4()}",
+            )
+            conn.execute(
+                text("UPDATE zo.resource_reservations SET expires_at = now() - interval '5 minutes' WHERE id = :id"),
+                {"id": str(stale_res.reservation_id)},
+            )
+            reclaimed = reclaim_expired_reservations(conn, workspace_id=ws_uuid)
+            assert reclaimed >= 1
+            # Now a new reservation succeeds because the expired one was reclaimed
+            fresh_res = reserve_quota(
+                conn,
+                workspace_id=ws_uuid,
+                provider="groq",
+                resource="requests",
+                amount=Decimal("1.000000"),
+                dedupe_key=f"fresh-res-{uuid4()}",
+            )
+            release_quota(conn, workspace_id=ws_uuid, reservation=fresh_res)
+
+
+def test_b3_remediation_planner_site_capabilities_step_limit_and_cycle_rejection(
+    test_settings: Settings, db_registry: DatabaseRegistry
+) -> None:
+    """Verify planner enforces site capabilities, task max_steps limit, and rejects cyclic DAG proposals."""
+    app = create_app(test_settings)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        ws_id, csrf, site_id, mid = _setup_b3_workspace(client)
+        pol_id = str(client.get(f"/api/v1/workspaces/{ws_id}/settings").json()["policy_id"])
+        ws_uuid = UUID(ws_id)
+        task_id = UUID(
+            str(
+                client.post(
+                    f"/api/v1/workspaces/{ws_id}/tasks",
+                    headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-plv-t-{uuid4()}"},
+                    json={"title": "Planner Validation", "goal": "Collect pending enquiries", "site_ids": [site_id]},
+                ).json()["id"]
+            )
+        )
+
+        router = ModelRouter(allow_synthetic_adapters=True)
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            base_state: PlannerState = {
+                "workspace_id": ws_uuid,
+                "task_id": task_id,
+                "title": "Planner Validation",
+                "goal": "Collect pending CRM enquiries",
+                "privacy": "internal",
+                "inference_mode": "local",
+                "intent_revision": 1,
+                "owner_id": mid,
+                "policy_id": pol_id,
+                "deny_action_kinds": ["submit"],
+                "frozen_site_ids": [site_id],
+                "frozen_origins": {site_id: "http://127.0.0.1:4173"},
+                "site_capabilities": {site_id: ["read"]},  # Missing 'extract' capability!
+                "frozen_inputs": [],
+                "frozen_limits": {"max_steps": 10},
+                "expected_output": {"fields": []},
+                "unanswered_required_clarifications": 0,
+                "already_answered_clarifications": 0,
+            }
+            # 1. Missing 'extract' capability on site -> rejected
+            res_cap = run_langgraph_planner(conn, router=router, initial_state=base_state)
+            assert res_cap["proposal_valid"] is False
+            assert any("lacks required capability 'extract'" in e for e in (res_cap.get("validation_errors") or []))
+
+            # 2. Exceeding task max_steps=2 -> rejected (synthetic plan has 3 steps)
+            step_state = dict(base_state)
+            step_state["site_capabilities"] = {site_id: ["read", "extract"]}
+            step_state["frozen_limits"] = {"max_steps": 2}
+            step_state["intent_revision"] = 2
+            res_steps = run_langgraph_planner(conn, router=router, initial_state=step_state)  # type: ignore[arg-type]
+            assert res_steps["proposal_valid"] is False
+            assert any("exceeds task step limit (2)" in e for e in (res_steps.get("validation_errors") or []))
+
+            # 3. Cyclic dependency graph -> rejected
+            cyc_router = ModelRouter(adapters={"ollama": _CyclicGraphAdapter()}, allow_synthetic_adapters=True)
+            cyc_state = dict(base_state)
+            cyc_state["site_capabilities"] = {site_id: ["read", "extract"]}
+            cyc_state["frozen_limits"] = {"max_steps": 10}
+            cyc_state["intent_revision"] = 3
+            res_cyc = run_langgraph_planner(conn, router=cyc_router, initial_state=cyc_state)  # type: ignore[arg-type]
+            assert res_cyc["proposal_valid"] is False
+            assert any("contains a cycle" in e for e in (res_cyc.get("validation_errors") or []))
 
 
 def test_b3_openapi_cumulative_inventory(test_settings: Settings) -> None:

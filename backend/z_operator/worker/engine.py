@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,7 +15,8 @@ from z_operator.application.model_router import ModelRouter
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import ensure_default_quota_window
 from z_operator.application.reports import generate_report_bytes
-from z_operator.application.voice import transcribe_audio_bytes
+from z_operator.application.voice import VoiceTranscriptionError, transcribe_audio_bytes
+from z_operator.config import get_settings
 from z_operator.infrastructure.db import DatabaseRegistry
 from z_operator.infrastructure.storage import LocalArtifactStore, get_artifact_store
 from z_operator.worker.synthetic_crm import (
@@ -38,6 +40,10 @@ class ClaimedJob:
     dedupe_key: str
 
 
+class PermanentJobError(Exception):
+    """Raised when a job fails due to policy, consent, or validation error that must not retry."""
+
+
 class WorkerEngine:
     def __init__(
         self,
@@ -46,11 +52,19 @@ class WorkerEngine:
         artifact_store: LocalArtifactStore | None = None,
         worker_id: UUID | None = None,
         model_router: ModelRouter | None = None,
+        allow_synthetic_adapters: bool | None = None,
     ) -> None:
         self.db = db
         self.artifact_store = artifact_store or get_artifact_store()
         self.worker_id = worker_id or uuid4()
-        self.model_router = model_router or ModelRouter()
+        self.allow_synthetic_adapters = (
+            get_settings().zo_allow_synthetic_adapters
+            if allow_synthetic_adapters is None
+            else allow_synthetic_adapters
+        )
+        self.model_router = model_router or ModelRouter(
+            allow_synthetic_adapters=self.allow_synthetic_adapters
+        )
 
     def reclaim_expired(self) -> int:
         with self.db.worker_claim_tx() as conn:
@@ -100,8 +114,8 @@ class WorkerEngine:
         ).first()
         return updated is not None
 
-    def _mark_job_failed(self, conn: Connection, job: ClaimedJob, reason: str) -> None:
-        next_status = "dead" if job.attempts >= job.max_attempts else "queued"
+    def _mark_job_failed(self, conn: Connection, job: ClaimedJob, reason: str, *, permanent: bool = False) -> None:
+        next_status = "dead" if (permanent or job.attempts >= job.max_attempts) else "queued"
         conn.execute(
             text(
                 "UPDATE zo.jobs SET status = :st, lease_until = NULL, worker_id = NULL, "
@@ -116,6 +130,16 @@ class WorkerEngine:
                 "err": json.dumps({"last_error": reason[:300]}),
             },
         )
+        if job.kind == "voice.transcribe" and "voice_id" in job.payload:
+            self._mark_voice_failed(conn, job.workspace_id, UUID(str(job.payload["voice_id"])))
+        elif job.kind == "provider.verify" and "provider" in job.payload and not self.allow_synthetic_adapters:
+            conn.execute(
+                text(
+                    "UPDATE zo.provider_connections SET status = 'blocked', revision = revision + 1 "
+                    "WHERE workspace_id = :ws AND provider = :prov"
+                ),
+                {"ws": str(job.workspace_id), "prov": str(job.payload["provider"])},
+            )
 
     def execute_claimed(self, job: ClaimedJob) -> bool:
         """Execute a previously claimed job under its tenant worker_tx. Returns True if committed."""
@@ -140,9 +164,13 @@ class WorkerEngine:
                     raise ValueError(f"Unsupported job kind: {job.kind}")
 
                 return self._mark_job_done(conn, job)
+        except PermanentJobError as exc:
+            with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
+                self._mark_job_failed(conn, job, str(exc), permanent=True)
+            return False
         except Exception as exc:
             with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
-                self._mark_job_failed(conn, job, str(exc))
+                self._mark_job_failed(conn, job, str(exc), permanent=False)
             return False
 
     def process_one(self, *, lease_seconds: int = 45) -> UUID | None:
@@ -196,7 +224,7 @@ class WorkerEngine:
 
         site_rows = conn.execute(
             text(
-                "SELECT s.id, s.origin FROM zo.task_sites ts "
+                "SELECT s.id, s.origin, s.capabilities FROM zo.task_sites ts "
                 "JOIN zo.site_scopes s ON s.workspace_id = ts.workspace_id AND s.id = ts.site_id "
                 "WHERE ts.workspace_id = :ws AND ts.task_id = :tid AND s.enabled = true "
                 "ORDER BY ts.created_at ASC"
@@ -207,6 +235,10 @@ class WorkerEngine:
             raise ValueError("Task has no enabled site scopes; refusing to compile plan without permitted origin.")
         frozen_site_ids = [str(sr["id"]) for sr in site_rows]
         frozen_origins = {str(sr["id"]): str(sr["origin"]) for sr in site_rows}
+        site_capabilities = {
+            str(sr["id"]): [str(c) for c in (sr["capabilities"] or [])]
+            for sr in site_rows
+        }
 
         input_rows = conn.execute(
             text(
@@ -242,6 +274,8 @@ class WorkerEngine:
         deny_kinds = [str(k) for k in (pol_rules.get("deny_action_kinds") or [])]
 
         # Run bounded LangGraph planning pipeline (treats model output as untrusted proposal)
+        task_max_calls_raw = frozen_limits.get("max_model_calls")
+        task_max_calls = int(task_max_calls_raw) if task_max_calls_raw is not None else None
         init_state: PlannerState = {
             "workspace_id": job.workspace_id,
             "task_id": task_id,
@@ -255,8 +289,10 @@ class WorkerEngine:
             "deny_action_kinds": deny_kinds,
             "frozen_site_ids": frozen_site_ids,
             "frozen_origins": frozen_origins,
+            "site_capabilities": site_capabilities,
             "frozen_inputs": frozen_inputs,
             "frozen_limits": frozen_limits,
+            "task_max_model_calls": task_max_calls,
             "expected_output": expected_output,
             "unanswered_required_clarifications": unanswered_req,
             "already_answered_clarifications": already_answered,
@@ -996,7 +1032,7 @@ class WorkerEngine:
                 text(
                     "SELECT source_key, values_json, missing_fields, source_ref, verification "
                     "FROM zo.dataset_rows WHERE workspace_id = :ws AND dataset_id = :dsid "
-                    "ORDER BY created_at ASC, id ASC"
+                    "ORDER BY source_key ASC, created_at ASC, id ASC"
                 ),
                 {"ws": str(ws_id), "dsid": str(ds_id)},
             ).mappings().all()
@@ -1123,32 +1159,101 @@ class WorkerEngine:
             payload={"check_id": str(vc_row["id"]), "outcome": outcome, "coverage": coverage},
         )
 
+    def _mark_voice_failed(self, conn: Connection, ws_id: UUID, voice_id: UUID) -> None:
+        conn.execute(
+            text(
+                "UPDATE zo.voice_transcripts SET transcript = NULL, status = 'failed', revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :vid AND status NOT IN ('deleted', 'confirmed')"
+            ),
+            {"ws": str(ws_id), "vid": str(voice_id)},
+        )
+
     def _handle_voice_transcribe(self, conn: Connection, job: ClaimedJob) -> None:
         voice_id = UUID(str(job.payload["voice_id"]))
         ws_id = job.workspace_id
+        now_utc = datetime.now(UTC)
 
         vrow = conn.execute(
             text(
-                "SELECT id, audio_id, locale, status FROM zo.voice_transcripts "
+                "SELECT id, owner_id, audio_id, locale, status FROM zo.voice_transcripts "
                 "WHERE workspace_id = :ws AND id = :vid FOR UPDATE"
             ),
             {"ws": str(ws_id), "vid": str(voice_id)},
         ).mappings().first()
-        if vrow is None or vrow["status"] == "deleted":
+        # Never overwrite deleted or already-confirmed transcripts
+        if vrow is None or vrow["status"] in ("deleted", "confirmed"):
             return
 
-        audio_bytes = b""
-        if vrow["audio_id"] is not None:
-            arow = conn.execute(
-                text("SELECT object_key FROM zo.artifacts WHERE workspace_id = :ws AND id = :aid"),
-                {"ws": str(ws_id), "aid": str(vrow["audio_id"])},
-            ).mappings().first()
-            if arow is not None:
-                loaded = self.artifact_store.read_bytes(str(arow["object_key"]))
-                if loaded is not None:
-                    audio_bytes = loaded
+        owner_id = vrow["owner_id"]
+        # 1. Revalidate active membership and task.write capability immediately before processing
+        member_ok = conn.execute(
+            text(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM zo.memberships m "
+                "  JOIN zo.member_roles mr ON mr.workspace_id = m.workspace_id AND mr.member_id = m.id "
+                "  JOIN zo.role_permissions rp ON rp.workspace_id = mr.workspace_id AND rp.role_id = mr.role_id "
+                "  JOIN zo.permissions p ON p.id = rp.permission_id "
+                "  WHERE m.workspace_id = :ws AND m.id = :own AND m.status = 'active' AND p.code = 'task.write'"
+                ")"
+            ),
+            {"ws": str(ws_id), "own": str(owner_id)},
+        ).scalar_one()
+        if not member_ok:
+            raise PermanentJobError("Voice transcription blocked: member authorization revoked.")
 
-        result = transcribe_audio_bytes(audio_bytes=audio_bytes, locale=str(vrow["locale"]))
+        # 2. Revalidate current voice consent (must be latest 'grant' and unexpired)
+        latest_consent = conn.execute(
+            text(
+                "SELECT decision, expires_at FROM zo.consents "
+                "WHERE workspace_id = :ws AND member_id = :own AND kind = 'voice' "
+                "ORDER BY created_at DESC LIMIT 1"
+            ),
+            {"ws": str(ws_id), "own": str(owner_id)},
+        ).mappings().first()
+        if (
+            latest_consent is None
+            or latest_consent["decision"] != "grant"
+            or (latest_consent["expires_at"] is not None and latest_consent["expires_at"] <= now_utc)
+        ):
+            raise PermanentJobError("Voice transcription blocked: voice consent withdrawn or expired.")
+
+        # 3. Revalidate bound audio artifact ownership, kind, media_type, status, expiry & SHA-256 integrity
+        if vrow["audio_id"] is None:
+            raise PermanentJobError("Voice transcription failed: missing audio artifact binding.")
+
+        arow = conn.execute(
+            text(
+                "SELECT owner_id, kind, media_type, status, bytes, digest, expires_at, object_key "
+                "FROM zo.artifacts WHERE workspace_id = :ws AND id = :aid"
+            ),
+            {"ws": str(ws_id), "aid": str(vrow["audio_id"])},
+        ).mappings().first()
+        if (
+            arow is None
+            or arow["status"] != "ready"
+            or (arow["owner_id"] is not None and str(arow["owner_id"]) != str(owner_id))
+            or str(arow["kind"]) not in ("audio", "voice_audio")
+            or not str(arow["media_type"] or "").lower().startswith("audio/")
+            or int(arow["bytes"] or 0) <= 0
+            or arow["digest"] is None
+            or (arow["expires_at"] is not None and arow["expires_at"] <= now_utc)
+        ):
+            raise PermanentJobError("Voice transcription failed: audio artifact invalid, unauthorized, deleted, or expired.")
+
+        audio_bytes = self.artifact_store.read_bytes(str(arow["object_key"]))
+        if not audio_bytes or sha256_bytes(audio_bytes) != bytes(arow["digest"]):
+            raise PermanentJobError("Voice transcription failed: audio bytes missing or digest mismatch.")
+
+        # 4. Run ASR strictly without fabricated fallbacks
+        try:
+            result = transcribe_audio_bytes(
+                audio_bytes=audio_bytes,
+                locale=str(vrow["locale"]),
+                allow_synthetic_asr=self.allow_synthetic_adapters,
+            )
+        except VoiceTranscriptionError as exc:
+            raise PermanentJobError(f"Voice transcription failed: {exc}") from exc
+
         asr_model_id = conn.execute(
             text(
                 "SELECT id FROM zo.model_catalog "
@@ -1160,7 +1265,7 @@ class WorkerEngine:
             text(
                 "UPDATE zo.voice_transcripts SET "
                 "transcript = :tr, status = 'ready', model_id = :mid, revision = revision + 1 "
-                "WHERE workspace_id = :ws AND id = :vid"
+                "WHERE workspace_id = :ws AND id = :vid AND status NOT IN ('deleted', 'confirmed')"
             ),
             {
                 "ws": str(ws_id),
@@ -1173,6 +1278,11 @@ class WorkerEngine:
     def _handle_provider_verify(self, conn: Connection, job: ClaimedJob) -> None:
         provider = str(job.payload["provider"])
         ws_id = job.workspace_id
+        if not self.allow_synthetic_adapters:
+            # Normal HTTP mode NEVER claims live verification without actual external verification
+            raise PermanentJobError(
+                f"Live provider verification for '{provider}' is disabled until separately approved."
+            )
         ensure_default_quota_window(conn, workspace_id=ws_id, provider=provider)
         conn.execute(
             text(

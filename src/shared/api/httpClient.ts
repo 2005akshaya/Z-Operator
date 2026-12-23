@@ -302,6 +302,130 @@ function triggerBrowserBlobDownload(blob: Blob, filename: string): void {
   }
 }
 
+const WireLimitsSchema = z.object({
+  max_steps: z.number(),
+  max_pages: z.number(),
+  max_items: z.number(),
+  timeout_seconds: z.number(),
+  max_model_calls: z.number(),
+  max_browser_seconds: z.number(),
+});
+
+const WireModelPreferenceSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  revision: z.string(),
+  member_id: z.string().nullable(),
+  preference: z.enum(['auto', 'local', 'explicit']),
+  model_id: z.string().nullable(),
+  inference_mode: z.enum(['local', 'cloud', 'auto']),
+  allowed_providers: z.array(z.string()),
+  limits: WireLimitsSchema,
+});
+
+const WireProviderSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  created_at: z.string(),
+  updated_at: z.string(),
+  revision: z.string(),
+  provider: z.string(),
+  status: z.enum(['disabled', 'ready', 'blocked', 'expired']),
+  allowed_classes: z.array(z.enum(['public', 'internal', 'confidential', 'restricted'])),
+  verified_at: z.string().nullable(),
+  quota_config: z.record(z.string(), z.string()),
+});
+
+const WireRouteRecordSchema = z.object({
+  id: z.string(),
+  workspace_id: z.string(),
+  created_at: z.string(),
+  run_id: z.string().nullable(),
+  task_id: z.string().nullable(),
+  agent_id: z.string().nullable(),
+  model_id: z.string(),
+  modality: z.string(),
+  privacy: z.enum(['public', 'internal', 'confidential', 'restricted']),
+  route_reason: z.string(),
+  input_tokens: z.string(),
+  output_tokens: z.string(),
+  latency_ms: z.number(),
+  status: z.string(),
+});
+
+function normalizeWireModelPreference(raw: z.infer<typeof WireModelPreferenceSchema>): ModelPreference {
+  const prefMap: Record<'auto' | 'local' | 'explicit', ModelPreference['preference']> = {
+    auto: 'intelligent_auto',
+    local: 'local_inference',
+    explicit: 'explicit_model',
+  };
+  return ModelPreferenceSchema.parse({
+    scope: raw.member_id ? 'member' : 'workspace',
+    preference: prefMap[raw.preference],
+    model_id: raw.model_id,
+    inference_mode: raw.inference_mode,
+    allowed_providers: raw.allowed_providers,
+    free_only: true,
+    revision: raw.revision,
+    updated_at: raw.updated_at,
+  });
+}
+
+function normalizeWireProvider(raw: z.infer<typeof WireProviderSchema>): ProviderConnection {
+  const labelMap: Record<string, string> = {
+    ollama: 'Ollama (Local)',
+    gemini: 'Google Gemini (Free Tier)',
+    groq: 'Groq (Free Tier)',
+  };
+  const verificationStatus: ProviderConnection['verification_status'] =
+    raw.status === 'blocked' || raw.status === 'expired'
+      ? 'policy_blocked'
+      : raw.status === 'ready' && raw.verified_at
+        ? 'ready'
+        : 'unverified';
+  const quotaEntries = Object.entries(raw.quota_config);
+  const quotaSummary =
+    quotaEntries.length > 0
+      ? quotaEntries.map(([k, v]) => `${k}: ${v}`).join(', ')
+      : 'Free-only quota active';
+
+  return ProviderConnectionSchema.parse({
+    provider: raw.provider,
+    label: labelMap[raw.provider] ?? raw.provider,
+    locality: raw.provider === 'ollama' ? 'local' : 'cloud',
+    enabled: raw.status === 'ready',
+    verification_status: verificationStatus,
+    allowed_classes: raw.allowed_classes,
+    quota_summary: quotaSummary,
+    last_verified_at: raw.verified_at,
+    revision: raw.revision,
+  });
+}
+
+function normalizeWireRouteRecord(
+  raw: z.infer<typeof WireRouteRecordSchema>,
+  fallbackRunId: string,
+): ModelRouteRecord {
+  const isLocal = raw.route_reason.includes('ollama') || raw.privacy === 'restricted';
+  const provider = raw.route_reason.includes('gemini')
+    ? 'gemini'
+    : raw.route_reason.includes('groq')
+      ? 'groq'
+      : 'ollama';
+  return ModelRouteRecordSchema.parse({
+    id: raw.id,
+    run_id: raw.run_id ?? fallbackRunId,
+    step_title: raw.modality,
+    provider,
+    model_key: raw.model_id,
+    location: isLocal ? 'local' : 'cloud',
+    reason: raw.route_reason,
+    occurred_at: raw.created_at,
+  });
+}
+
 function mapUiFieldTypeToWire(type: 'text' | 'number' | 'date' | 'boolean'): 'string' | 'decimal' | 'date' | 'boolean' {
   if (type === 'text') return 'string';
   if (type === 'number') return 'decimal';
@@ -1727,12 +1851,19 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public listRunModelRoutes(workspaceId: string, runId: string, opts?: RequestOptions): Promise<ModelRouteRecord[]> {
-    return this.request(
+  public async listRunModelRoutes(
+    workspaceId: string,
+    runId: string,
+    opts?: RequestOptions,
+  ): Promise<ModelRouteRecord[]> {
+    const raw = await this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/model-routes`),
-      createArrayOrPageSchema(ModelRouteRecordSchema),
+      createArrayOrPageSchema(z.union([ModelRouteRecordSchema, WireRouteRecordSchema])),
       { opts },
+    );
+    return raw.map((item) =>
+      'route_reason' in item ? normalizeWireRouteRecord(item, runId) : item,
     );
   }
 
@@ -2831,59 +2962,125 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public getModelPreferences(
+  public async getModelPreferences(
     workspaceId: string,
     params?: { scope?: 'member' | 'workspace' },
     opts?: RequestOptions,
   ): Promise<ModelPreference> {
-    return this.request('GET', this.wsPath(workspaceId, '/models/preferences'), ModelPreferenceSchema, {
-      query: params,
-      opts,
-    });
+    const raw = await this.request(
+      'GET',
+      this.wsPath(workspaceId, '/models/preferences'),
+      z.union([ModelPreferenceSchema, WireModelPreferenceSchema]),
+      {
+        query: params,
+        opts,
+      },
+    );
+    return 'member_id' in raw ? normalizeWireModelPreference(raw) : raw;
   }
 
-  public updateModelPreferences(
+  public async updateModelPreferences(
     workspaceId: string,
     payload: UpdateModelPreferencePayload,
     opts?: RequestOptions,
   ): Promise<ModelPreference> {
-    return this.request('PUT', this.wsPath(workspaceId, '/models/preferences'), ModelPreferenceSchema, {
-      body: payload,
-      opts,
-    });
+    const prefToWire: Record<string, 'auto' | 'local' | 'explicit'> = {
+      intelligent_auto: 'auto',
+      local_inference: 'local',
+      explicit_model: 'explicit',
+      auto: 'auto',
+      local: 'local',
+      explicit: 'explicit',
+    };
+    const wireBody = {
+      scope: payload.scope,
+      preference: prefToWire[payload.preference] ?? 'auto',
+      model_id: payload.model_id ?? null,
+      inference_mode: payload.inference_mode,
+      allowed_providers: payload.allowed_providers.map((p) => (p === 'local-ollama' ? 'ollama' : p)),
+      limits: {
+        max_steps: 40,
+        max_pages: 10,
+        max_items: 500,
+        timeout_seconds: 600,
+        max_model_calls: 20,
+        max_browser_seconds: 480,
+      },
+    };
+    const raw = await this.request(
+      'PUT',
+      this.wsPath(workspaceId, '/models/preferences'),
+      z.union([ModelPreferenceSchema, WireModelPreferenceSchema]),
+      {
+        body: wireBody,
+        opts,
+      },
+    );
+    return 'member_id' in raw ? normalizeWireModelPreference(raw) : raw;
   }
 
-  public listProviders(workspaceId: string, opts?: RequestOptions): Promise<Page<ProviderConnection>> {
-    return this.request('GET', this.wsPath(workspaceId, '/providers'), createPageSchema(ProviderConnectionSchema), {
-      opts,
-    });
+  public async listProviders(workspaceId: string, opts?: RequestOptions): Promise<Page<ProviderConnection>> {
+    const raw = await this.request(
+      'GET',
+      this.wsPath(workspaceId, '/providers'),
+      createPageSchema(z.union([ProviderConnectionSchema, WireProviderSchema])),
+      { opts },
+    );
+    return {
+      ...raw,
+      items: raw.items.map((item) => ('status' in item ? normalizeWireProvider(item) : item)),
+    };
   }
 
-  public updateProvider(
+  public async updateProvider(
     workspaceId: string,
     provider: string,
     payload: UpdateProviderPayload,
     opts?: RequestOptions,
   ): Promise<ProviderConnection> {
-    return this.request(
+    const wireBody = {
+      enabled: payload.enabled,
+      allowed_classes: payload.allowed_classes,
+      quota_config: {},
+    };
+    const raw = await this.request(
       'PUT',
       this.wsPath(workspaceId, `/providers/${encodeURIComponent(provider)}`),
-      ProviderConnectionSchema,
-      { body: payload, opts },
+      z.union([ProviderConnectionSchema, WireProviderSchema]),
+      { body: wireBody, opts },
     );
+    return 'status' in raw ? normalizeWireProvider(raw) : raw;
   }
 
-  public verifyProvider(
+  public async verifyProvider(
     workspaceId: string,
     provider: string,
     opts?: RequestOptions,
   ): Promise<ProviderConnection> {
-    return this.request(
+    const res = await this.request(
       'POST',
       this.wsPath(workspaceId, `/providers/${encodeURIComponent(provider)}/verify`),
-      ProviderConnectionSchema,
+      z.union([AcceptedOperationSchema, ProviderConnectionSchema, WireProviderSchema]),
       { body: {}, requireIdempotency: true, opts },
     );
+    if ('operation_id' in res) {
+      await this.pollOperation(workspaceId, res.operation_id, opts);
+      const page = await this.listProviders(workspaceId, opts);
+      const found = page.items.find((p) => p.provider === provider);
+      if (!found) {
+        throw new ApiError({
+          type: 'https://z-operator.invalid/problems/not-found',
+          title: 'Provider not found',
+          status: 404,
+          detail: `Provider "${provider}" was not found after verification completed.`,
+          instance: this.wsPath(workspaceId, `/providers/${encodeURIComponent(provider)}`),
+          code: 'NOT_FOUND',
+          correlation_id: res.operation_id,
+        });
+      }
+      return found;
+    }
+    return 'status' in res ? normalizeWireProvider(res) : res;
   }
 
   public listCredentials(

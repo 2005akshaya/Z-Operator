@@ -4,8 +4,8 @@
 **Product:** Autonomous browser automation platform with policy-governed execution, scoped human approvals, evidence-based verification, and guarded recovery.
 
 > **Current Verified Baseline:**
-> - **Frontend (`src/`):** Milestones 1–5 + Hardening verified (`49` screen groups, `71` routes, `30` feature mappings, `61/61` passing Vitest tests, Playwright responsive/a11y/E2E).
-> - **Backend (`backend/`):** Phase 6 **B1 + B2** + Audit Remediation verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, `80/203` mounted REST endpoints, authenticated `/ws/events`, durable `SKIP LOCKED` operational worker, and synthetic read-only CRM execution adapter). Live external browser automation (`R0–R4`) and AI/voice providers (`B3`) remain gated until approved.
+> - **Frontend (`src/`):** Milestones 1–5 + Hardening + B3 Wire Contract Alignment verified (`49` screen groups, `71` routes, `30` feature mappings, `62/62` passing Vitest tests, Playwright responsive/a11y/E2E).
+> - **Backend (`backend/`):** Phase 6 **B1 + B2 + B3** + Audit Remediations verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, `94/203` mounted REST endpoints, authenticated `/ws/events`, durable `SKIP LOCKED` operational worker, LangGraph planner, provider-neutral router with strict `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` default, atomic crash-safe quotas, and hardened voice transcription pipeline). Live external AI/ASR providers, B4+ milestones, and browser runner (`R0–R4`) remain gated until approved.
 
 ---
 
@@ -88,6 +88,8 @@ npm run dev
 
 **Security & Zero-Cost Rules:**
 - `ZO_FREE_ONLY=true` is immutable; no paid APIs, paid fallback models, or unapproved cloud deployments are enabled.
+- `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` is the default in normal HTTP operation: unverified local Ollama models are never claimed `ready`, live provider verification is never faked, and synthetic AI/ASR fixtures are strictly isolated to explicit test/teaching mode.
+- `ZO_ALLOW_LIVE_PROVIDERS=false` keeps gated Gemini/Groq/Ollama/ASR adapters disabled until separately approved.
 - Never store API keys, provider secrets, or credentials in `VITE_*` variables, `localStorage`, or Git.
 - Web authentication uses `HttpOnly` SameSite cookies (`credentials: 'include'`) and a session-bound in-memory `X-CSRF-Token` restored read-only via `GET /api/v1/auth/session` and rotated via CSRF-protected `POST /api/v1/auth/renew`.
 - Runtime database roles (`zo_api`, `zo_worker`, `zo_auth`) never hold `SUPERUSER` or `BYPASSRLS`; tenant tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY`.
@@ -111,6 +113,6 @@ Set-Location backend
 |---|---|
 | `npm run typecheck` | Run strict TypeScript checking (`tsc --noEmit`). |
 | `npm run eslint` | Run ESLint across the repository. |
-| `npm test` | Run Vitest unit, integration, and HTTP contract test suites (`61` tests). |
+| `npm test` | Run Vitest unit, integration, and HTTP contract test suites (`62` tests). |
 | `npm run build` | Build production static bundle (`dist/`; locked to strict `http` mode). |
 | `node e2e/hardening.e2e.mjs` | Run Playwright responsive, accessibility (axe-core WCAG 2.2 AA), and E2E checks. |

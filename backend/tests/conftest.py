@@ -20,6 +20,7 @@ def test_settings() -> Settings:
     load_dotenv(ENV_PATH, override=True)
     # Point runtime DB URLs at isolated z_operator_test
     os.environ["ZO_ENV"] = "test"
+    os.environ["ZO_ALLOW_SYNTHETIC_ADAPTERS"] = "true"
     os.environ["ZO_DB_MIGRATOR_URL"] = os.environ["ZO_TEST_DB_MIGRATOR_URL"]
     os.environ["ZO_DB_API_URL"] = os.environ["ZO_TEST_DB_API_URL"]
     os.environ["ZO_DB_AUTH_URL"] = os.environ["ZO_TEST_DB_AUTH_URL"]

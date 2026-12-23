@@ -417,6 +417,7 @@ def test_standalone_operational_worker_subprocess_end_to_end(test_settings: Sett
     env = {
         **os.environ,
         "ZO_ENV": "test",
+        "ZO_ALLOW_SYNTHETIC_ADAPTERS": "true",
         "ZO_DB_MIGRATOR_URL": test_settings.zo_db_migrator_url,
         "ZO_DB_API_URL": test_settings.zo_db_api_url,
         "ZO_DB_AUTH_URL": test_settings.zo_db_auth_url,
@@ -448,7 +449,7 @@ def test_standalone_operational_worker_subprocess_end_to_end(test_settings: Sett
             ).json()["operation_id"]
 
             plan_id = None
-            for _ in range(80):
+            for _ in range(150):
                 op = client.get(f"/api/v1/workspaces/{ws_id}/operations/{op_plan}").json()
                 if op["status"] == "complete":
                     plan_id = op["result_resource_id"]

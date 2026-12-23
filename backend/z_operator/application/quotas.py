@@ -1,4 +1,4 @@
-"""Atomic PostgreSQL quota reservation, settlement, release, and usage accounting (zero paid fallback)."""
+"""Atomic PostgreSQL quota reservation, crash-safe expiry recovery, settlement, release, and usage accounting."""
 from __future__ import annotations
 
 from dataclasses import dataclass
@@ -18,6 +18,38 @@ class QuotaReservation:
     provider: str
     resource: str
     amount: Decimal
+
+
+def reclaim_expired_reservations(conn: Connection, *, workspace_id: UUID) -> int:
+    """Release held quota reservations whose expires_at has passed (crash recovery)."""
+    expired = conn.execute(
+        text(
+            "SELECT id, window_id, amount FROM zo.resource_reservations "
+            "WHERE workspace_id = :ws AND status = 'held' AND expires_at < now() "
+            "FOR UPDATE"
+        ),
+        {"ws": str(workspace_id)},
+    ).mappings().all()
+
+    count = 0
+    for row in expired:
+        conn.execute(
+            text(
+                "UPDATE zo.quota_windows "
+                "SET reserved = GREATEST(0, reserved - :amt), checked_at = now() "
+                "WHERE workspace_id = :ws AND id = :wid"
+            ),
+            {"ws": str(workspace_id), "wid": str(row["window_id"]), "amt": row["amount"]},
+        )
+        conn.execute(
+            text(
+                "UPDATE zo.resource_reservations SET status = 'expired' "
+                "WHERE workspace_id = :ws AND id = :rid"
+            ),
+            {"ws": str(workspace_id), "rid": str(row["id"])},
+        )
+        count += 1
+    return count
 
 
 def ensure_default_quota_window(
@@ -67,13 +99,16 @@ def reserve_quota(
     dedupe_key: str,
     run_id: UUID | None = None,
     ttl_seconds: int = 120,
+    configured_hard_limit: Decimal | None = None,
 ) -> QuotaReservation:
-    """Atomically lock the active quota window and reserve free-tier units.
+    """Atomically lock the active quota window, reclaim expired holds, and reserve free-tier units.
 
     Raises 429 BLOCKED_QUOTA if reserved + consumed + amount > hard_limit (no paid fallback).
     """
     if amount <= Decimal("0"):
         raise ValueError("Quota reservation amount must be positive.")
+
+    reclaim_expired_reservations(conn, workspace_id=workspace_id)
 
     # Idempotent check on dedupe_key first
     existing = conn.execute(
@@ -105,7 +140,11 @@ def reserve_quota(
 
     if window is None:
         win_id = ensure_default_quota_window(
-            conn, workspace_id=workspace_id, provider=provider, resource=resource
+            conn,
+            workspace_id=workspace_id,
+            provider=provider,
+            resource=resource,
+            hard_limit=configured_hard_limit or Decimal("50.000000"),
         )
         window = conn.execute(
             text(
@@ -116,6 +155,8 @@ def reserve_quota(
         ).mappings().one()
 
     hard_limit = Decimal(str(window["hard_limit"]))
+    if configured_hard_limit is not None and configured_hard_limit < hard_limit:
+        hard_limit = configured_hard_limit
     reserved = Decimal(str(window["reserved"]))
     consumed = Decimal(str(window["consumed"]))
 
@@ -171,8 +212,13 @@ def settle_quota(
     run_id: UUID | None = None,
     metric: str = "model_calls",
     unit: str = "count",
+    measured: bool = False,
 ) -> None:
-    """Settle a held reservation, releasing unused reserved units and recording an immutable usage_event."""
+    """Settle a held reservation, releasing unused reserved units and recording an immutable usage_event.
+
+    measured=False explicitly marks synthetic test adapter attribution so it is never conflated
+    with real measured provider spend.
+    """
     clamped = min(max(actual_consumed, Decimal("0")), reservation.amount)
     res_row = conn.execute(
         text(
@@ -209,7 +255,7 @@ def settle_quota(
         text(
             "INSERT INTO zo.usage_events "
             "(workspace_id, run_id, reservation_id, metric, units, unit, measured, occurred_at, source, dedupe_key) "
-            "VALUES (:ws, :rid, :resid, :met, :units, :unit, true, now(), :src, :dk) "
+            "VALUES (:ws, :rid, :resid, :met, :units, :unit, :meas, now(), :src, :dk) "
             "ON CONFLICT (workspace_id, dedupe_key) DO NOTHING"
         ),
         {
@@ -219,7 +265,8 @@ def settle_quota(
             "met": metric,
             "units": clamped,
             "unit": unit,
-            "src": f"provider:{reservation.provider}",
+            "meas": measured,
+            "src": f"{'measured' if measured else 'synthetic'}:provider:{reservation.provider}",
             "dk": f"settle:{reservation.reservation_id}",
         },
     )
