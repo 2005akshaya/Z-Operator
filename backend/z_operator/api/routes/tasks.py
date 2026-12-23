@@ -52,6 +52,97 @@ def _req_id(request: Request) -> str | None:
     return str(val) if val else None
 
 
+def _validate_task_sites_and_inputs(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    site_ids: list[UUID] | None,
+    inputs: list[InputRefDTO] | None,
+) -> None:
+    if site_ids:
+        unique_sites = list(dict.fromkeys(site_ids))
+        valid_sites = conn.execute(
+            text(
+                "SELECT id FROM zo.site_scopes "
+                "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
+            ),
+            {"ws": str(workspace_id), "sids": [str(s) for s in unique_sites]},
+        ).scalars().all()
+        if len(valid_sites) != len(unique_sites):
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid site scope",
+                detail="All task site_ids must reference enabled site scopes in this workspace.",
+            )
+
+    if inputs:
+        for inp in inputs:
+            set_count = (
+                int(inp.value is not None)
+                + int(inp.artifact_id is not None)
+                + int(inp.credential_id is not None)
+            )
+            if set_count != 1:
+                raise ApiProblem(
+                    status=422,
+                    code="VALIDATION_FAILED",
+                    title="Invalid task input",
+                    detail=f"Input '{inp.name}' must specify exactly one of value, artifact_id, or credential_id.",
+                )
+            if inp.kind == "value" and inp.value is None:
+                raise ApiProblem(
+                    status=422,
+                    code="VALIDATION_FAILED",
+                    title="Invalid value input",
+                    detail=f"Input '{inp.name}' of kind 'value' requires a non-null value.",
+                )
+            if inp.kind == "artifact":
+                if inp.artifact_id is None:
+                    raise ApiProblem(
+                        status=422,
+                        code="VALIDATION_FAILED",
+                        title="Invalid artifact input",
+                        detail=f"Input '{inp.name}' of kind 'artifact' requires artifact_id.",
+                    )
+                art_ok = conn.execute(
+                    text(
+                        "SELECT id FROM zo.artifacts "
+                        "WHERE workspace_id = :ws AND id = :aid AND status = 'ready'"
+                    ),
+                    {"ws": str(workspace_id), "aid": str(inp.artifact_id)},
+                ).first()
+                if art_ok is None:
+                    raise ApiProblem(
+                        status=422,
+                        code="VALIDATION_FAILED",
+                        title="Artifact not found or not ready",
+                        detail=f"Referenced artifact_id for input '{inp.name}' is missing, inaccessible, or not ready.",
+                    )
+            if inp.kind == "credential":
+                if inp.credential_id is None:
+                    raise ApiProblem(
+                        status=422,
+                        code="VALIDATION_FAILED",
+                        title="Invalid credential input",
+                        detail=f"Input '{inp.name}' of kind 'credential' requires credential_id.",
+                    )
+                cred_ok = conn.execute(
+                    text(
+                        "SELECT id FROM zo.credential_refs "
+                        "WHERE workspace_id = :ws AND id = :cid AND status = 'active'"
+                    ),
+                    {"ws": str(workspace_id), "cid": str(inp.credential_id)},
+                ).first()
+                if cred_ok is None:
+                    raise ApiProblem(
+                        status=422,
+                        code="VALIDATION_FAILED",
+                        title="Credential reference not found",
+                        detail=f"Referenced credential_id for input '{inp.name}' is missing or inactive.",
+                    )
+
+
 def _load_task_dto(conn: Connection, workspace_id: UUID, task_id: UUID) -> TaskIntentDTO:
     row = conn.execute(
         text(
@@ -352,22 +443,12 @@ def create_task(
         if cached is not None:
             return JSONResponse(status_code=cached[0], content=cached[1])
 
-        # Validate referenced site_ids belong to this workspace and are enabled
-        if payload.site_ids:
-            valid_sites = conn.execute(
-                text(
-                    "SELECT id FROM zo.site_scopes "
-                    "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
-                ),
-                {"ws": str(principal.workspace_id), "sids": [str(s) for s in payload.site_ids]},
-            ).scalars().all()
-            if len(valid_sites) != len(set(payload.site_ids)):
-                raise ApiProblem(
-                    status=422,
-                    code="VALIDATION_FAILED",
-                    title="Invalid site scope",
-                    detail="All task site_ids must reference enabled site scopes in this workspace.",
-                )
+        _validate_task_sites_and_inputs(
+            conn,
+            workspace_id=principal.workspace_id,
+            site_ids=payload.site_ids,
+            inputs=payload.inputs,
+        )
 
         trow = conn.execute(
             text(
@@ -477,6 +558,28 @@ def patch_task(
     require_capability(principal, "task.write")
     expected_rev = parse_if_match(if_match)
 
+    if all(
+        v is None
+        for v in (
+            payload.title,
+            payload.goal,
+            payload.locale,
+            payload.privacy,
+            payload.browser_mode,
+            payload.inference_mode,
+            payload.site_ids,
+            payload.inputs,
+            payload.output_spec,
+            payload.limits,
+        )
+    ):
+        raise ApiProblem(
+            status=422,
+            code="VALIDATION_FAILED",
+            title="Empty update",
+            detail="At least one task field must be provided.",
+        )
+
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -499,6 +602,13 @@ def patch_task(
             )
         if cur["status"] == "archived":
             raise ApiProblem(status=409, code="INVALID_STATE", title="Task archived", detail="Archived tasks cannot be edited.")
+
+        _validate_task_sites_and_inputs(
+            conn,
+            workspace_id=principal.workspace_id,
+            site_ids=payload.site_ids,
+            inputs=payload.inputs,
+        )
 
         conn.execute(
             text(
@@ -538,6 +648,57 @@ def patch_task(
                     text("INSERT INTO zo.task_sites (workspace_id, task_id, site_id) VALUES (:ws, :tid, :sid)"),
                     {"ws": str(principal.workspace_id), "tid": str(task_id), "sid": str(sid)},
                 )
+        if payload.inputs is not None:
+            conn.execute(
+                text("DELETE FROM zo.task_inputs WHERE workspace_id = :ws AND task_id = :tid"),
+                {"ws": str(principal.workspace_id), "tid": str(task_id)},
+            )
+            for inp in payload.inputs:
+                conn.execute(
+                    text(
+                        "INSERT INTO zo.task_inputs "
+                        "(workspace_id, task_id, name, kind, value, artifact_id, credential_id, privacy) "
+                        "VALUES (:ws, :tid, :nm, :kd, CAST(:val AS jsonb), :aid, :cid, CAST(:priv AS zo.privacy_class))"
+                    ),
+                    {
+                        "ws": str(principal.workspace_id),
+                        "tid": str(task_id),
+                        "nm": inp.name,
+                        "kd": inp.kind,
+                        "val": json.dumps(inp.value) if inp.kind == "value" else None,
+                        "aid": str(inp.artifact_id) if inp.artifact_id else None,
+                        "cid": str(inp.credential_id) if inp.credential_id else None,
+                        "priv": inp.privacy,
+                    },
+                )
+
+        # Explicitly revoke any prior confirmed plan versions for this task
+        if "plan.confirm" in principal.capabilities:
+            confirmed_plans = conn.execute(
+                text(
+                    "SELECT DISTINCT ON (pc.plan_id) pc.plan_id, pc.digest, pc.decision "
+                    "FROM zo.plan_confirmations pc "
+                    "JOIN zo.plan_versions pv ON pv.workspace_id = pc.workspace_id AND pv.id = pc.plan_id "
+                    "WHERE pc.workspace_id = :ws AND pv.task_id = :tid "
+                    "ORDER BY pc.plan_id, pc.created_at DESC"
+                ),
+                {"ws": str(principal.workspace_id), "tid": str(task_id)},
+            ).mappings().all()
+            for cp in confirmed_plans:
+                if cp["decision"] == "confirm":
+                    conn.execute(
+                        text(
+                            "INSERT INTO zo.plan_confirmations "
+                            "(workspace_id, plan_id, member_id, digest, decision) "
+                            "VALUES (:ws, :pid, :mid, :dig, 'revoke')"
+                        ),
+                        {
+                            "ws": str(principal.workspace_id),
+                            "pid": str(cp["plan_id"]),
+                            "mid": str(principal.member_id),
+                            "dig": bytes(cp["digest"]),
+                        },
+                    )
 
         record_audit_event(
             conn,

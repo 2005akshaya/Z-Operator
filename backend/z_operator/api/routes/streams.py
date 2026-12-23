@@ -158,10 +158,23 @@ async def ws_events(
             try:
                 frame: dict[str, Any] = await asyncio.wait_for(websocket.receive_json(), timeout=0.5)
             except TimeoutError:
-                # Poll live tail for active subscriptions
+                # Poll live tail for active subscriptions; drop any whose access was revoked
                 for sid, (rid, last_sent) in list(subs.items()):
                     res = await _send_events_since(sid, rid, last_sent)
-                    if res is not None:
+                    if res is None:
+                        subs.pop(sid, None)
+                        await websocket.send_json(
+                            {
+                                "v": 1,
+                                "type": "error",
+                                "problem": {
+                                    "code": "SCOPE_DENIED",
+                                    "status": 403,
+                                    "detail": "Subscription revoked or run no longer accessible.",
+                                },
+                            }
+                        )
+                    else:
                         subs[sid] = (rid, res[0])
                 continue
 

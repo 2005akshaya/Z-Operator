@@ -244,17 +244,30 @@ def check_idempotency(
     raw_idem_key: str | None,
     canonical_payload: Any,
 ) -> tuple[str, bytes, tuple[int, Any] | None]:
-    """Check zo.idempotency_records inside the active tenant transaction.
+    """Atomically guard idempotency inside the active tenant transaction.
 
-    Returns (idem_key, request_digest, cached_response_or_None).
-    Raises 409 IDEMPOTENCY_CONFLICT if the same key was used with a different payload digest.
+    Acquires a transaction-scoped PostgreSQL advisory lock keyed on
+    (workspace_id, principal_key, route, idem_key) so concurrent requests with
+    the same Idempotency-Key serialize cleanly:
+      - If the first transaction commits, the second replays the cached response
+        (or raises 409 IDEMPOTENCY_CONFLICT if the canonical digest differs).
+      - If the first transaction rolls back, the lock releases with no committed
+        record and the second transaction proceeds cleanly.
+      - If an existing record is expired (expires_at <= now()), it is cleared so
+        the key may be reused.
     """
     idem_key = validate_idempotency_key(raw_idem_key)
     req_digest = canonical_json_sha256(canonical_payload)
 
+    lock_key = f"{workspace_id}|{principal_key}|{route}|{idem_key}"
+    conn.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:lk, 0))"),
+        {"lk": lock_key},
+    )
+
     existing = conn.execute(
         text(
-            "SELECT request_digest, response_status, response_body, expires_at "
+            "SELECT id, request_digest, response_status, response_body, expires_at "
             "FROM zo.idempotency_records "
             "WHERE workspace_id = :ws AND principal_key = :pk AND route = :rt AND idem_key = :ik "
             "FOR UPDATE"
@@ -263,6 +276,13 @@ def check_idempotency(
     ).mappings().first()
 
     if existing is not None:
+        if existing["expires_at"] <= datetime.now(UTC):
+            conn.execute(
+                text("DELETE FROM zo.idempotency_records WHERE workspace_id = :ws AND id = :id"),
+                {"ws": str(workspace_id), "id": str(existing["id"])},
+            )
+            return idem_key, req_digest, None
+
         if bytes(existing["request_digest"]) != req_digest:
             raise ApiProblem(
                 status=409,

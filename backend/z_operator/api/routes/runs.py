@@ -128,6 +128,37 @@ def _create_run_internal(
             detail="Plan confirmation has expired; confirm again before running.",
         )
 
+    # Revalidate pinned site scopes from the compiled plan before queuing a run
+    graph_obj = pv["graph"] if isinstance(pv["graph"], dict) else {}
+    nodes_list = graph_obj.get("nodes") or []
+    frozen_scope = (
+        nodes_list[0].get("arguments", {}).get("frozen_scope", {})
+        if nodes_list and isinstance(nodes_list[0], dict)
+        else {}
+    )
+    pinned_site_ids = [str(s) for s in (frozen_scope.get("site_ids") or [])]
+    if not pinned_site_ids:
+        raise ApiProblem(
+            status=409,
+            code="INVALID_STATE",
+            title="Missing permitted site scope",
+            detail="Compiled plan must bind at least one enabled workspace site scope before running.",
+        )
+    enabled_sites = conn.execute(
+        text(
+            "SELECT id FROM zo.site_scopes "
+            "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
+        ),
+        {"ws": str(principal.workspace_id), "sids": pinned_site_ids},
+    ).scalars().all()
+    if len(enabled_sites) != len(set(pinned_site_ids)):
+        raise ApiProblem(
+            status=403,
+            code="POLICY_DENIED",
+            title="Site scope disabled or revoked",
+            detail="One or more site scopes pinned by this plan are no longer enabled.",
+        )
+
     rrow = conn.execute(
         text(
             "INSERT INTO zo.runs "

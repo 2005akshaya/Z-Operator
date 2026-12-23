@@ -214,11 +214,50 @@ class WorkerEngine:
             )
             return
 
-        site_ids = conn.execute(
-            text("SELECT site_id FROM zo.task_sites WHERE workspace_id = :ws AND task_id = :tid"),
+        site_rows = conn.execute(
+            text(
+                "SELECT s.id, s.origin FROM zo.task_sites ts "
+                "JOIN zo.site_scopes s ON s.workspace_id = ts.workspace_id AND s.id = ts.site_id "
+                "WHERE ts.workspace_id = :ws AND ts.task_id = :tid AND s.enabled = true "
+                "ORDER BY ts.created_at ASC"
+            ),
             {"ws": str(job.workspace_id), "tid": str(task_id)},
-        ).scalars().all()
-        first_site = str(site_ids[0]) if site_ids else None
+        ).mappings().all()
+        if not site_rows:
+            raise ValueError("Task has no enabled site scopes; refusing to compile plan without permitted origin.")
+        frozen_site_ids = [str(sr["id"]) for sr in site_rows]
+        frozen_origins = {str(sr["id"]): str(sr["origin"]) for sr in site_rows}
+        first_site = frozen_site_ids[0]
+
+        input_rows = conn.execute(
+            text(
+                "SELECT name, kind, value, artifact_id, credential_id, privacy "
+                "FROM zo.task_inputs WHERE workspace_id = :ws AND task_id = :tid ORDER BY name ASC"
+            ),
+            {"ws": str(job.workspace_id), "tid": str(task_id)},
+        ).mappings().all()
+        frozen_inputs = [
+            {
+                "name": str(ir["name"]),
+                "kind": str(ir["kind"]),
+                "value": ir["value"],
+                "artifact_id": str(ir["artifact_id"]) if ir["artifact_id"] else None,
+                "credential_id": str(ir["credential_id"]) if ir["credential_id"] else None,
+                "privacy": str(ir["privacy"]),
+            }
+            for ir in input_rows
+        ]
+        frozen_limits = dict(trow["limits"]) if isinstance(trow["limits"], dict) else {}
+        frozen_scope = {
+            "title": str(trow["title"]),
+            "goal": str(trow["goal"]),
+            "intent_revision": int(trow["revision"]),
+            "owner_id": str(trow["owner_id"]),
+            "site_ids": frozen_site_ids,
+            "site_origins": frozen_origins,
+            "inputs": frozen_inputs,
+            "limits": frozen_limits,
+        }
 
         policy_id = conn.execute(
             text("SELECT policy_id FROM zo.workspace_settings WHERE workspace_id = :ws"),
@@ -242,7 +281,7 @@ class WorkerEngine:
                     "depends_on": [],
                     "title": "Observe permitted CRM origin (read-only)",
                     "site_id": first_site,
-                    "arguments": {"adapter": ADAPTER_ID},
+                    "arguments": {"adapter": ADAPTER_ID, "frozen_scope": frozen_scope},
                     "expected": {
                         "kind": "element_present",
                         "field": "enquiries_table",
@@ -395,6 +434,48 @@ class WorkerEngine:
         )
         return True
 
+    def _block_run(
+        self,
+        conn: Connection,
+        *,
+        workspace_id: UUID,
+        run_id: UUID,
+        previous_status: str,
+        reason_code: str,
+        detail: str,
+    ) -> None:
+        coverage = {
+            "expected_count": None,
+            "observed_count": 0,
+            "verified_count": 0,
+            "failed_count": 0,
+            "unknown_count": 0,
+            "missing_fields": [],
+            "limitations": [detail],
+        }
+        conn.execute(
+            text(
+                "UPDATE zo.runs SET status = 'blocked'::zo.run_state, "
+                "verification = 'unknown'::zo.verification_state, "
+                "result_summary = CAST(:cov AS jsonb), ended_at = now() "
+                "WHERE workspace_id = :ws AND id = :rid"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id), "cov": json.dumps(coverage)},
+        )
+        emit_run_event(
+            conn,
+            workspace_id=workspace_id,
+            run_id=run_id,
+            event_type="run.finished",
+            payload={
+                "status": "blocked",
+                "previous": previous_status,
+                "verification": "unknown",
+                "reason_code": reason_code,
+            },
+            bump_revision=True,
+        )
+
     def _handle_run_execute(self, conn: Connection, job: ClaimedJob) -> None:
         assert job.run_id is not None
         run_id = job.run_id
@@ -402,7 +483,7 @@ class WorkerEngine:
 
         rrow = conn.execute(
             text(
-                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq "
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline "
                 "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -414,6 +495,130 @@ class WorkerEngine:
 
         # Safe cancellation check before starting
         if self._check_and_apply_cancel_command(conn, ws_id, run_id):
+            return
+
+        # Load immutable execution scope STRICTLY from pinned plan_versions (never live mutable tasks/task_sites)
+        pv = conn.execute(
+            text(
+                "SELECT id, graph, expected_output, policy_id, digest "
+                "FROM zo.plan_versions WHERE workspace_id = :ws AND id = :pid"
+            ),
+            {"ws": str(ws_id), "pid": str(rrow["plan_id"])},
+        ).mappings().first()
+        if pv is None:
+            self._block_run(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                previous_status=str(rrow["status"]),
+                reason_code="SCOPE_INVALIDATED",
+                detail="Pinned plan version is missing; execution blocked.",
+            )
+            return
+
+        graph_obj = pv["graph"] if isinstance(pv["graph"], dict) else {}
+        nodes_list = graph_obj.get("nodes") or []
+        frozen_scope = (
+            nodes_list[0].get("arguments", {}).get("frozen_scope", {})
+            if nodes_list and isinstance(nodes_list[0], dict)
+            else {}
+        )
+        pinned_site_ids = [str(s) for s in (frozen_scope.get("site_ids") or [])]
+        pinned_origins: dict[str, str] = dict(frozen_scope.get("site_origins") or {})
+        pinned_title = str(frozen_scope.get("title") or f"Run {run_id}")
+        pinned_goal = str(frozen_scope.get("goal") or "")
+        output_spec = dict(pv["expected_output"]) if isinstance(pv["expected_output"], dict) else {}
+        limits = dict(frozen_scope.get("limits") or {})
+        max_items = int(limits.get("max_items", 500))
+
+        # Revalidate current authorization & scope BEFORE executing:
+        # 1. Owner membership must still be active and hold run.start
+        owner_ok = conn.execute(
+            text(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM zo.memberships m "
+                "  JOIN zo.member_roles mr ON mr.workspace_id = m.workspace_id AND mr.member_id = m.id "
+                "  JOIN zo.role_permissions rp ON rp.workspace_id = mr.workspace_id AND rp.role_id = mr.role_id "
+                "  JOIN zo.permissions p ON p.id = rp.permission_id "
+                "  WHERE m.workspace_id = :ws AND m.id = :own AND m.status = 'active' AND p.code = 'run.start'"
+                ")"
+            ),
+            {"ws": str(ws_id), "own": str(rrow["owner_id"])},
+        ).scalar_one()
+        if not owner_ok:
+            self._block_run(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                previous_status=str(rrow["status"]),
+                reason_code="AUTHORIZATION_REVOKED",
+                detail="Run owner membership or run.start capability was revoked before execution.",
+            )
+            return
+
+        # 2. Pinned sites must be non-empty and still enabled in site_scopes (never fall back to a hardcoded origin)
+        if not pinned_site_ids:
+            self._block_run(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                previous_status=str(rrow["status"]),
+                reason_code="SCOPE_INVALIDATED",
+                detail="Pinned plan contains no permitted site scopes; refusing fallback origin.",
+            )
+            return
+
+        active_site_rows = conn.execute(
+            text(
+                "SELECT id, origin FROM zo.site_scopes "
+                "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
+            ),
+            {"ws": str(ws_id), "sids": pinned_site_ids},
+        ).mappings().all()
+        active_origin_by_id = {str(sr["id"]): str(sr["origin"]) for sr in active_site_rows}
+        if len(active_origin_by_id) != len(set(pinned_site_ids)):
+            self._block_run(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                previous_status=str(rrow["status"]),
+                reason_code="SCOPE_INVALIDATED",
+                detail="One or more site scopes pinned by the plan were disabled or removed.",
+            )
+            return
+
+        # 3. Check active workspace policy allowed_site_ids if explicitly restricted
+        pol_rules = conn.execute(
+            text(
+                "SELECT pv.rules FROM zo.workspace_settings ws "
+                "JOIN zo.policy_versions pv ON pv.workspace_id = ws.workspace_id AND pv.id = ws.policy_id "
+                "WHERE ws.workspace_id = :ws"
+            ),
+            {"ws": str(ws_id)},
+        ).scalar_one_or_none()
+        if isinstance(pol_rules, dict):
+            allowed_list = [str(s) for s in (pol_rules.get("allowed_site_ids") or [])]
+            if allowed_list and not set(pinned_site_ids).issubset(set(allowed_list)):
+                self._block_run(
+                    conn,
+                    workspace_id=ws_id,
+                    run_id=run_id,
+                    previous_status=str(rrow["status"]),
+                    reason_code="POLICY_DENIED",
+                    detail="Current workspace policy no longer permits one or more pinned sites.",
+                )
+                return
+
+        origin = active_origin_by_id.get(pinned_site_ids[0]) or pinned_origins.get(pinned_site_ids[0])
+        if not origin:
+            self._block_run(
+                conn,
+                workspace_id=ws_id,
+                run_id=run_id,
+                previous_status=str(rrow["status"]),
+                reason_code="SCOPE_INVALIDATED",
+                detail="Pinned origin could not be resolved from enabled site scopes.",
+            )
             return
 
         # Transition queued -> running
@@ -434,21 +639,6 @@ class WorkerEngine:
                 bump_revision=True,
             )
 
-        trow = conn.execute(
-            text("SELECT title, goal, output_spec, limits FROM zo.tasks WHERE workspace_id = :ws AND id = :tid"),
-            {"ws": str(ws_id), "tid": str(rrow["task_id"])},
-        ).mappings().one()
-
-        origin_row = conn.execute(
-            text(
-                "SELECT s.origin FROM zo.task_sites ts "
-                "JOIN zo.site_scopes s ON s.workspace_id = ts.workspace_id AND s.id = ts.site_id "
-                "WHERE ts.workspace_id = :ws AND ts.task_id = :tid LIMIT 1"
-            ),
-            {"ws": str(ws_id), "tid": str(rrow["task_id"])},
-        ).first()
-        origin = str(origin_row[0]) if origin_row else "http://127.0.0.1:4173"
-
         steps = conn.execute(
             text(
                 "SELECT id, node_key, ordinal, status FROM zo.run_steps "
@@ -456,10 +646,6 @@ class WorkerEngine:
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
         ).mappings().all()
-
-        output_spec = dict(trow["output_spec"]) if isinstance(trow["output_spec"], dict) else {}
-        limits = dict(trow["limits"]) if isinstance(trow["limits"], dict) else {}
-        max_items = int(limits.get("max_items", 500))
 
         # Step 1: observe
         if steps:
@@ -490,7 +676,7 @@ class WorkerEngine:
         extract_step_id = steps[1]["id"] if len(steps) > 1 else (steps[0]["id"] if steps else None)
         records, expected_count, limitations = extract_synthetic_crm_records(
             origin=origin,
-            goal=str(trow["goal"]),
+            goal=pinned_goal,
             output_spec=output_spec,
             max_items=max_items,
         )
@@ -518,7 +704,7 @@ class WorkerEngine:
                 {
                     "ws": str(ws_id),
                     "rid": str(run_id),
-                    "nm": f"{trow['title']} Dataset",
+                    "nm": f"{pinned_title} Dataset",
                     "fs": json.dumps(field_schema),
                     "cov": json.dumps(
                         {
