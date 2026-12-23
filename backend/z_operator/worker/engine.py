@@ -10,7 +10,11 @@ from sqlalchemy import Connection, text
 
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.events import emit_run_event
+from z_operator.application.model_router import ModelRouter
+from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
+from z_operator.application.quotas import ensure_default_quota_window
 from z_operator.application.reports import generate_report_bytes
+from z_operator.application.voice import transcribe_audio_bytes
 from z_operator.infrastructure.db import DatabaseRegistry
 from z_operator.infrastructure.storage import LocalArtifactStore, get_artifact_store
 from z_operator.worker.synthetic_crm import (
@@ -41,10 +45,12 @@ class WorkerEngine:
         *,
         artifact_store: LocalArtifactStore | None = None,
         worker_id: UUID | None = None,
+        model_router: ModelRouter | None = None,
     ) -> None:
         self.db = db
         self.artifact_store = artifact_store or get_artifact_store()
         self.worker_id = worker_id or uuid4()
+        self.model_router = model_router or ModelRouter()
 
     def reclaim_expired(self) -> int:
         with self.db.worker_claim_tx() as conn:
@@ -126,8 +132,12 @@ class WorkerEngine:
                     self._handle_report_generate(conn, job)
                 elif job.kind == "verification.recheck":
                     self._handle_verification_recheck(conn, job)
+                elif job.kind == "voice.transcribe":
+                    self._handle_voice_transcribe(conn, job)
+                elif job.kind == "provider.verify":
+                    self._handle_provider_verify(conn, job)
                 else:
-                    raise ValueError(f"Unsupported B2 job kind: {job.kind}")
+                    raise ValueError(f"Unsupported job kind: {job.kind}")
 
                 return self._mark_job_done(conn, job)
         except Exception as exc:
@@ -157,7 +167,7 @@ class WorkerEngine:
         task_id = UUID(str(job.payload["task_id"]))
         trow = conn.execute(
             text(
-                "SELECT id, owner_id, title, goal, output_spec, limits, revision "
+                "SELECT id, owner_id, title, goal, privacy, inference_mode, output_spec, limits, revision "
                 "FROM zo.tasks WHERE workspace_id = :ws AND id = :tid FOR UPDATE"
             ),
             {"ws": str(job.workspace_id), "tid": str(task_id)},
@@ -165,54 +175,24 @@ class WorkerEngine:
         if trow is None:
             return
 
-        # Check for required clarification trigger (explicitly requested or unanswered required clarification)
-        unanswered_req = conn.execute(
-            text(
-                "SELECT COUNT(*) FROM zo.clarifications "
-                "WHERE workspace_id = :ws AND task_id = :tid AND required = true AND answered_at IS NULL"
-            ),
-            {"ws": str(job.workspace_id), "tid": str(task_id)},
-        ).scalar_one()
-
-        goal_lower = str(trow["goal"]).lower()
-        if int(unanswered_req) == 0 and ("clarify" in goal_lower or "ambiguous" in goal_lower):
-            already_answered = conn.execute(
+        unanswered_req = int(
+            conn.execute(
+                text(
+                    "SELECT COUNT(*) FROM zo.clarifications "
+                    "WHERE workspace_id = :ws AND task_id = :tid AND required = true AND answered_at IS NULL"
+                ),
+                {"ws": str(job.workspace_id), "tid": str(task_id)},
+            ).scalar_one()
+        )
+        already_answered = int(
+            conn.execute(
                 text(
                     "SELECT COUNT(*) FROM zo.clarifications "
                     "WHERE workspace_id = :ws AND task_id = :tid AND answered_at IS NOT NULL"
                 ),
                 {"ws": str(job.workspace_id), "tid": str(task_id)},
             ).scalar_one()
-            if int(already_answered) == 0:
-                conn.execute(
-                    text(
-                        "INSERT INTO zo.clarifications (workspace_id, task_id, question, required) "
-                        "VALUES (:ws, :tid, :q, true)"
-                    ),
-                    {
-                        "ws": str(job.workspace_id),
-                        "tid": str(task_id),
-                        "q": "Which enquiry status filter should be applied (e.g. pending or all)?",
-                    },
-                )
-                conn.execute(
-                    text(
-                        "UPDATE zo.tasks SET status = 'clarifying', revision = revision + 1 "
-                        "WHERE workspace_id = :ws AND id = :tid"
-                    ),
-                    {"ws": str(job.workspace_id), "tid": str(task_id)},
-                )
-                return
-
-        if int(unanswered_req) > 0:
-            conn.execute(
-                text(
-                    "UPDATE zo.tasks SET status = 'clarifying' "
-                    "WHERE workspace_id = :ws AND id = :tid"
-                ),
-                {"ws": str(job.workspace_id), "tid": str(task_id)},
-            )
-            return
+        )
 
         site_rows = conn.execute(
             text(
@@ -227,7 +207,6 @@ class WorkerEngine:
             raise ValueError("Task has no enabled site scopes; refusing to compile plan without permitted origin.")
         frozen_site_ids = [str(sr["id"]) for sr in site_rows]
         frozen_origins = {str(sr["id"]): str(sr["origin"]) for sr in site_rows}
-        first_site = frozen_site_ids[0]
 
         input_rows = conn.execute(
             text(
@@ -248,21 +227,74 @@ class WorkerEngine:
             for ir in input_rows
         ]
         frozen_limits = dict(trow["limits"]) if isinstance(trow["limits"], dict) else {}
-        frozen_scope = {
+        expected_output = dict(trow["output_spec"]) if isinstance(trow["output_spec"], dict) else {"fields": []}
+
+        pol_row = conn.execute(
+            text(
+                "SELECT ws.policy_id, pv.rules FROM zo.workspace_settings ws "
+                "JOIN zo.policy_versions pv ON pv.workspace_id = ws.workspace_id AND pv.id = ws.policy_id "
+                "WHERE ws.workspace_id = :ws"
+            ),
+            {"ws": str(job.workspace_id)},
+        ).mappings().one()
+        policy_id = str(pol_row["policy_id"])
+        pol_rules = pol_row["rules"] if isinstance(pol_row["rules"], dict) else {}
+        deny_kinds = [str(k) for k in (pol_rules.get("deny_action_kinds") or [])]
+
+        # Run bounded LangGraph planning pipeline (treats model output as untrusted proposal)
+        init_state: PlannerState = {
+            "workspace_id": job.workspace_id,
+            "task_id": task_id,
             "title": str(trow["title"]),
             "goal": str(trow["goal"]),
+            "privacy": str(trow["privacy"]),
+            "inference_mode": str(trow["inference_mode"]),
             "intent_revision": int(trow["revision"]),
             "owner_id": str(trow["owner_id"]),
-            "site_ids": frozen_site_ids,
-            "site_origins": frozen_origins,
-            "inputs": frozen_inputs,
-            "limits": frozen_limits,
+            "policy_id": policy_id,
+            "deny_action_kinds": deny_kinds,
+            "frozen_site_ids": frozen_site_ids,
+            "frozen_origins": frozen_origins,
+            "frozen_inputs": frozen_inputs,
+            "frozen_limits": frozen_limits,
+            "expected_output": expected_output,
+            "unanswered_required_clarifications": unanswered_req,
+            "already_answered_clarifications": already_answered,
         }
+        plan_state = run_langgraph_planner(conn, router=self.model_router, initial_state=init_state)
 
-        policy_id = conn.execute(
-            text("SELECT policy_id FROM zo.workspace_settings WHERE workspace_id = :ws"),
-            {"ws": str(job.workspace_id)},
-        ).scalar_one()
+        if plan_state.get("needs_clarification"):
+            if unanswered_req == 0 and plan_state.get("clarification_question"):
+                conn.execute(
+                    text(
+                        "INSERT INTO zo.clarifications (workspace_id, task_id, question, required) "
+                        "VALUES (:ws, :tid, :q, true)"
+                    ),
+                    {
+                        "ws": str(job.workspace_id),
+                        "tid": str(task_id),
+                        "q": str(plan_state["clarification_question"]),
+                    },
+                )
+                conn.execute(
+                    text(
+                        "UPDATE zo.tasks SET status = 'clarifying', revision = revision + 1 "
+                        "WHERE workspace_id = :ws AND id = :tid"
+                    ),
+                    {"ws": str(job.workspace_id), "tid": str(task_id)},
+                )
+            else:
+                conn.execute(
+                    text("UPDATE zo.tasks SET status = 'clarifying' WHERE workspace_id = :ws AND id = :tid"),
+                    {"ws": str(job.workspace_id), "tid": str(task_id)},
+                )
+            return
+
+        compiled_graph = plan_state.get("compiled_graph")
+        plan_digest = plan_state.get("plan_digest")
+        if not plan_state.get("proposal_valid") or compiled_graph is None or plan_digest is None:
+            errs = "; ".join(plan_state.get("validation_errors") or ["Invalid plan proposal"])
+            raise ValueError(f"LangGraph plan validation rejected untrusted proposal: {errs}")
 
         max_ver = conn.execute(
             text(
@@ -272,73 +304,14 @@ class WorkerEngine:
             {"ws": str(job.workspace_id), "tid": str(task_id)},
         ).scalar_one()
 
-        graph = {
-            "schema_version": 1,
-            "nodes": [
-                {
-                    "key": "observe_crm",
-                    "kind": "observe",
-                    "depends_on": [],
-                    "title": "Observe permitted CRM origin (read-only)",
-                    "site_id": first_site,
-                    "arguments": {"adapter": ADAPTER_ID, "frozen_scope": frozen_scope},
-                    "expected": {
-                        "kind": "element_present",
-                        "field": "enquiries_table",
-                        "expected": True,
-                        "timeout_ms": 5000,
-                    },
-                    "risk_hint": "read",
-                },
-                {
-                    "key": "extract_enquiries",
-                    "kind": "extract",
-                    "depends_on": ["observe_crm"],
-                    "title": "Extract matching enquiry records into dataset",
-                    "site_id": first_site,
-                    "arguments": {"adapter": ADAPTER_ID},
-                    "expected": {
-                        "kind": "record_count",
-                        "field": "rows",
-                        "expected": 1,
-                        "timeout_ms": 5000,
-                    },
-                    "risk_hint": "read",
-                },
-                {
-                    "key": "verify_dataset",
-                    "kind": "verify",
-                    "depends_on": ["extract_enquiries"],
-                    "title": "Independently verify extracted rows and coverage",
-                    "site_id": first_site,
-                    "arguments": {"method": "independent_schema_and_source_check"},
-                    "expected": {
-                        "kind": "no_external_effect",
-                        "field": "external_writes",
-                        "expected": 0,
-                        "timeout_ms": 5000,
-                    },
-                    "risk_hint": "read",
-                },
-            ],
-        }
-
-        expected_output = dict(trow["output_spec"]) if isinstance(trow["output_spec"], dict) else {"fields": []}
-        digest = canonical_json_sha256(
-            {
-                "task_id": str(task_id),
-                "intent_revision": int(trow["revision"]),
-                "policy_id": str(policy_id),
-                "graph": graph,
-                "expected_output": expected_output,
-            }
-        )
+        model_res = plan_state.get("model_result")
+        model_id = str(model_res.model_id) if model_res is not None else None
 
         pv = conn.execute(
             text(
                 "INSERT INTO zo.plan_versions "
-                "(workspace_id, task_id, version, intent_revision, policy_id, graph, expected_output, digest, authored_by) "
-                "VALUES (:ws, :tid, :ver, :irev, :pid, CAST(:g AS jsonb), CAST(:eo AS jsonb), :dig, :auth) "
+                "(workspace_id, task_id, version, intent_revision, policy_id, graph, expected_output, digest, authored_by, model_id) "
+                "VALUES (:ws, :tid, :ver, :irev, :pid, CAST(:g AS jsonb), CAST(:eo AS jsonb), :dig, :auth, :mid) "
                 "RETURNING id"
             ),
             {
@@ -346,22 +319,19 @@ class WorkerEngine:
                 "tid": str(task_id),
                 "ver": int(max_ver) + 1,
                 "irev": int(trow["revision"]),
-                "pid": str(policy_id),
-                "g": json.dumps(graph),
+                "pid": policy_id,
+                "g": json.dumps(compiled_graph),
                 "eo": json.dumps(expected_output),
-                "dig": digest,
+                "dig": plan_digest,
                 "auth": str(trow["owner_id"]),
+                "mid": model_id,
             },
         ).mappings().one()
 
         conn.execute(
-            text(
-                "UPDATE zo.tasks SET status = 'planned' "
-                "WHERE workspace_id = :ws AND id = :tid"
-            ),
+            text("UPDATE zo.tasks SET status = 'planned' WHERE workspace_id = :ws AND id = :tid"),
             {"ws": str(job.workspace_id), "tid": str(task_id)},
         )
-        # Store resulting plan_id in job payload so GET /operations/{id} can return result_resource_id
         conn.execute(
             text(
                 "UPDATE zo.jobs SET payload = payload || CAST(:res AS jsonb) "
@@ -1151,4 +1121,63 @@ class WorkerEngine:
             run_id=run_id,
             event_type="verification.changed",
             payload={"check_id": str(vc_row["id"]), "outcome": outcome, "coverage": coverage},
+        )
+
+    def _handle_voice_transcribe(self, conn: Connection, job: ClaimedJob) -> None:
+        voice_id = UUID(str(job.payload["voice_id"]))
+        ws_id = job.workspace_id
+
+        vrow = conn.execute(
+            text(
+                "SELECT id, audio_id, locale, status FROM zo.voice_transcripts "
+                "WHERE workspace_id = :ws AND id = :vid FOR UPDATE"
+            ),
+            {"ws": str(ws_id), "vid": str(voice_id)},
+        ).mappings().first()
+        if vrow is None or vrow["status"] == "deleted":
+            return
+
+        audio_bytes = b""
+        if vrow["audio_id"] is not None:
+            arow = conn.execute(
+                text("SELECT object_key FROM zo.artifacts WHERE workspace_id = :ws AND id = :aid"),
+                {"ws": str(ws_id), "aid": str(vrow["audio_id"])},
+            ).mappings().first()
+            if arow is not None:
+                loaded = self.artifact_store.read_bytes(str(arow["object_key"]))
+                if loaded is not None:
+                    audio_bytes = loaded
+
+        result = transcribe_audio_bytes(audio_bytes=audio_bytes, locale=str(vrow["locale"]))
+        asr_model_id = conn.execute(
+            text(
+                "SELECT id FROM zo.model_catalog "
+                "WHERE provider = 'ollama' AND model_key = 'whisper-small-local' LIMIT 1"
+            )
+        ).scalar_one_or_none()
+
+        conn.execute(
+            text(
+                "UPDATE zo.voice_transcripts SET "
+                "transcript = :tr, status = 'ready', model_id = :mid, revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :vid"
+            ),
+            {
+                "ws": str(ws_id),
+                "vid": str(voice_id),
+                "tr": result.transcript,
+                "mid": str(asr_model_id) if asr_model_id else None,
+            },
+        )
+
+    def _handle_provider_verify(self, conn: Connection, job: ClaimedJob) -> None:
+        provider = str(job.payload["provider"])
+        ws_id = job.workspace_id
+        ensure_default_quota_window(conn, workspace_id=ws_id, provider=provider)
+        conn.execute(
+            text(
+                "UPDATE zo.provider_connections SET verified_at = now(), revision = revision + 1 "
+                "WHERE workspace_id = :ws AND provider = :prov"
+            ),
+            {"ws": str(ws_id), "prov": provider},
         )
