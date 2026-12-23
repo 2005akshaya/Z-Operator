@@ -1,0 +1,43 @@
+# Z-Operator — P01–P15 Empirical Feasibility Readiness Matrix & Fixture Plan
+
+**Company:** z3Connect  
+**Milestone:** B0 — Backend Readiness & Contract Baseline  
+**Source Authority:** Document 02 §12 (`P01–P15`), Document 09 §3, Document 13 §4  
+**Date:** 24 December 2026  
+**Status:** All 15 POCs are **planned / unexecuted** in B0. Zero empirical pass results are claimed.
+
+---
+
+## 1. P01–P15 Readiness Matrix
+
+| POC | Scope & Target Gate | Current Readiness | Prerequisites / Blockers | Earliest Execution Stage |
+|---|---|---|---|---|
+| **P01** | Device baseline (4-core / 7.73 GB RAM / `E:\` storage; web + FastAPI + PG + 1 headed Chromium) | **Partially inventoried** (hardware specs captured in `preflight.md`; workload benchmark not run) | Native PostgreSQL 16+ on `E:\`, B1/B2 local API, R1 Playwright | **B1 / R0–R1** |
+| **P02** | Deterministic DOM extraction on 3-page authenticated synthetic CRM (≥95% accuracy & coverage) | **Not run** | Synthetic CRM fixture (`fixtures/synthetic-crm`), B2 kernel, R1 Playwright | **B2 + R1** |
+| **P03** | Multi-model router & structured outputs (30+ tasks, 429 fallback, zero-cost & privacy gate) | **Blocked (external gate)** | B3 router + owner verification of unbilled Gemini/Groq free accounts (synthetic/public data only) | **B3** |
+| **P04** | Multilingual ASR (30 utterances + 10 code-mixed Tamil/Hindi/English; ≥90% intent after review) | **Blocked (external/hardware gate)** | B3 voice pipeline + local `faster-whisper` RAM benchmark on 7.73 GB laptop (and optional verified Groq/Sarvam free quota) | **B3** |
+| **P05** | MV3 unpacked Chromium extension pairing, active-tab recording, SW restart & revoke | **Not run** (Chrome `159.0` & Edge `159.0` installed locally) | B4 device pairing endpoints + R2 MV3 extension & native companion host | **R2** |
+| **P06** | Hybrid browser parity (local vs isolated remote session, live view, pause, takeover, stop) | **Blocked (external gate)** | R1 local + R4 remote browser adapter + verified zero-cost Cloudflare Browser Run / alternative account | **R4** |
+| **P07** | Dry-run zero writes (10 updates) + exact approval digest / stale-target invalidation | **Not run** | Mutable synthetic CRM fixture, B4 policy/approval engine, R1 runner | **B4 + R1** |
+| **P08** | Evidence coverage with inaccessible page + reversible edit undo + external conflict block | **Not run** | B2/B4 verification & recovery services, R3 control/recovery | **B4 + R3** |
+| **P09** | 100-item batch (95 valid / 5 invalid) + interrupted non-idempotent write (no duplicates / no unknown-effect retry) | **Not run** | B2 durable queue/outbox, B4 exception/reconciliation, R3 attempt journal | **B4 + R3** |
+| **P10** | Opt-in discovery sequence, approved skill version, changed-label teach-by-correction & revoke/delete | **Not run** | B5 workflows/skills/discovery/corrections + R2 consented event capture | **B5 + R2** |
+| **P11** | Multi-agent specialist roles (research/extract/verify/report), conflict escalation & parent cancellation | **Not run** | B6 supervisor/subtasks + shared quota reservation | **B6** |
+| **P12** | Schedules/goals recurrence, local sleep/restart, DST, duplicate trigger & quota block | **Not run** | B6 durable scheduler + optional signed cloud cron tick (conditional) | **B6** |
+| **P13** | Two-tenant isolation (DB RLS, API, WS streams, artifacts), role separation, prompt-injection & secret scan | **Not run** | B1 real PostgreSQL RLS (`zo_api` non-superuser) + B4/B7 full route coverage | **B1 (foundation) → B7 / Q3 (full)** |
+| **P14** | 4-format report export (XLSX/CSV/PDF/JSON) parser validation + formula escaping + ROI golden test (8.33 h / ₹2,500) | **Not run** | B2 report generator + B7 ROI baseline/snapshot aggregation | **B2 / B7** |
+| **P15** | Free cloud pilot gate (hosted API + Postgres + private artifacts + remote browser + restart/restore, zero billing) | **Blocked (external gate)** | Owner-verified free accounts (Render/Supabase/Cloudflare) with no billing activation + R4 + Q4 | **D2 (conditional)** |
+
+---
+
+## 2. Planned Local Synthetic Fixture Suite (`fixtures/`, Created in B2–B5)
+
+All backend and runner tests will run strictly against isolated local synthetic fixtures — **never** against real customer CRMs, employer portals, or personal browser profiles:
+
+| Fixture Directory | Purpose | Target Milestones & POCs |
+|---|---|---|
+| `fixtures/synthetic-crm/` | Authenticated 3-page paginated "Northstar CRM" (`crm.example.test` / local loopback test server) with pending enquiries, 1 inaccessible page scenario, reversible lead status edits, external-edit conflict trigger, and non-reversible action stub | B2, B4, R1, R3 (`P02`, `P07`, `P08`) |
+| `fixtures/invoice-portal/` | 100-item controlled batch (95 valid / 5 invalid inputs), dynamic invoice status transitions (10 pending → 0 paid) for finite goal monitoring, and changed field labels for teach-by-correction | B4, B5, B6 (`P09`, `P10`, `P12`) |
+| `fixtures/test-forms/` | Multi-widget intake form with mandatory/optional fields, validation rules, and separate submit action requiring human approval | B4, R1 (`P02`, `P07`) |
+| `fixtures/pagination/` | Dynamic pagination, duplicate row keys, missing fields, and rate-limit (`429`) simulation | B2, R1 (`P02`, `P14`) |
+| `fixtures/adversarial-pages/` | Prompt-injection DOM text/hidden elements, cross-origin redirects, private-network/metadata SSRF redirect traps, formula-injection cells (`=CMD(...)`, `+1+1`), and synthetic secret canaries | B4, R1, Q3 (`P13`) |
