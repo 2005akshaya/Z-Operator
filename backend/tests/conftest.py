@@ -1,0 +1,43 @@
+"""Pytest fixtures wired to real native PostgreSQL 16+ (z_operator_test)."""
+from __future__ import annotations
+
+import os
+from collections.abc import Generator
+from pathlib import Path
+
+import pytest
+from dotenv import load_dotenv
+from fastapi.testclient import TestClient
+from z_operator.config import Settings, get_settings
+from z_operator.infrastructure.db import DatabaseRegistry, reset_db_registry
+from z_operator.main import create_app
+
+ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+
+
+@pytest.fixture(scope="session")
+def test_settings() -> Settings:
+    load_dotenv(ENV_PATH, override=True)
+    # Point runtime DB URLs at isolated z_operator_test
+    os.environ["ZO_ENV"] = "test"
+    os.environ["ZO_DB_MIGRATOR_URL"] = os.environ["ZO_TEST_DB_MIGRATOR_URL"]
+    os.environ["ZO_DB_API_URL"] = os.environ["ZO_TEST_DB_API_URL"]
+    os.environ["ZO_DB_AUTH_URL"] = os.environ["ZO_TEST_DB_AUTH_URL"]
+    os.environ["ZO_DB_WORKER_URL"] = os.environ["ZO_TEST_DB_WORKER_URL"]
+    get_settings.cache_clear()
+    reset_db_registry()
+    return get_settings()
+
+
+@pytest.fixture(scope="session")
+def db_registry(test_settings: Settings) -> Generator[DatabaseRegistry, None, None]:
+    reg = DatabaseRegistry(test_settings)
+    yield reg
+    reg.dispose()
+
+
+@pytest.fixture()
+def client(test_settings: Settings) -> Generator[TestClient, None, None]:
+    app = create_app(test_settings)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as c:
+        yield c

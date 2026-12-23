@@ -1,0 +1,63 @@
+"""Z-Operator FastAPI application entry point (Phase 6 B1 Foundation)."""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from uuid import uuid4
+
+from fastapi import FastAPI, Request, Response
+from fastapi.middleware.cors import CORSMiddleware
+
+from z_operator.api.errors import register_exception_handlers
+from z_operator.api.routes import auth, health, workspace
+from z_operator.config import Settings, get_settings
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or get_settings()
+
+    app = FastAPI(
+        title="Z-Operator Control Plane API",
+        version="1.1.0-b1",
+        openapi_url="/api/v1/openapi.json",
+        docs_url="/api/v1/docs" if cfg.zo_env != "production" else None,
+        redoc_url=None,
+    )
+
+    # Exact Origin allowlist; never wildcard with credentials
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=sorted(cfg.allowed_origins_set),
+        allow_credentials=True,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=[
+            "Content-Type",
+            "X-CSRF-Token",
+            "Idempotency-Key",
+            "If-Match",
+            "X-Request-Id",
+        ],
+        expose_headers=["ETag", "X-Request-Id", "Location", "Retry-After"],
+    )
+
+    @app.middleware("http")
+    async def request_context_headers(
+        request: Request,
+        call_next: Callable[[Request], Awaitable[Response]],
+    ) -> Response:
+        req_id = request.headers.get("x-request-id") or str(uuid4())
+        request.state.request_id = req_id
+        response = await call_next(request)
+        response.headers.setdefault("X-Request-Id", req_id)
+        if not request.url.path.startswith("/api/v1/health/live"):
+            response.headers.setdefault("Cache-Control", "no-store")
+        return response
+
+    register_exception_handlers(app)
+    app.include_router(health.router)
+    app.include_router(auth.router)
+    app.include_router(workspace.router)
+
+    return app
+
+
+app = create_app()
