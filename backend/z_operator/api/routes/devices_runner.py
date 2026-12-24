@@ -24,6 +24,7 @@ from z_operator.api.dependencies import (
 )
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
+from z_operator.application.runner_control import apply_runner_control_stopped
 from z_operator.application.runner_protocol import verify_pairing_proof
 from z_operator.application.workflow_reuse import ingest_discovery_signal_and_propose, ingest_sanitized_recording_event
 from z_operator.contracts.b1 import PageResponse
@@ -542,9 +543,9 @@ def persist_runner_connection_message(
     if payload.workspace_id != workspace_id or payload.device_id != device_id:
         raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
                          detail="The envelope must match the authenticated device and workspace.")
-    if payload.type not in {"hello", "heartbeat", "recording.event", "discovery.signal"}:
+    if payload.type not in {"hello", "heartbeat", "recording.event", "discovery.signal", "control.stopped"}:
         raise ApiProblem(status=503, code="RUNNER_NOT_CONNECTED", title="Runner operation gated",
-                         detail="R2 accepts connection and consented learning messages only.")
+                         detail="R3 accepts connection, learning, and control.stopped messages only.")
     digest = canonical_json_sha256(payload.model_dump(mode="json"))
     seq = int(payload.seq)
     params = {"ws": workspace_id, "device": device_id, "message": payload.message_id, "seq": seq}
@@ -616,6 +617,24 @@ def persist_runner_connection_message(
                 site_id=UUID(str(ds["site_id"])),
                 consent_id=UUID(str(ds["consent_id"])),
                 signal=dict(ds.get("signal") or {}),
+            )
+
+        elif payload.type == "control.stopped":
+            assert payload.session_id is not None and payload.run_id is not None and payload.job_id is not None
+            assert payload.fence is not None and payload.control_epoch is not None
+            st_pl = payload.payload
+            apply_runner_control_stopped(
+                conn,
+                workspace_id=workspace_id,
+                device_id=device_id,
+                session_id=payload.session_id,
+                run_id=payload.run_id,
+                job_id=payload.job_id,
+                fence=int(payload.fence),
+                control_epoch=int(payload.control_epoch),
+                command_id=UUID(str(st_pl["command_id"])),
+                in_flight=bool(st_pl["in_flight"]),
+                unknown_attempt_ids=[UUID(str(x)) for x in (st_pl.get("unknown_attempt_ids") or [])],
             )
 
         conn.execute(
