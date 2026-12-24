@@ -1032,4 +1032,110 @@ describe('Z-Operator HTTP Contract Alignment — Document 05 Successful Paths', 
     expect(routes[0].location).toBe('local');
     expect(routes[0].reason).toContain('privacy_local_first');
   });
+
+  it('preserves non-default model preference limits and provider quota_config when editing unrelated settings', async () => {
+    let capturedPrefBody: Record<string, unknown> | null = null;
+    let capturedProvBody: Record<string, unknown> | null = null;
+    const customLimits = {
+      max_steps: 17,
+      max_pages: 4,
+      max_items: 123,
+      timeout_seconds: 180,
+      max_model_calls: 9,
+      max_browser_seconds: 90,
+    };
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? 'GET';
+      if (method === 'GET' && url.includes(`/api/v1/workspaces/${WS_ID}/models/preferences`)) {
+        return jsonResponse({
+          id: '00000000-0000-4000-8000-000000001001',
+          workspace_id: WS_ID,
+          created_at: '2026-12-23T12:00:00Z',
+          updated_at: '2026-12-23T12:00:00Z',
+          revision: '3',
+          member_id: null,
+          preference: 'auto',
+          model_id: null,
+          inference_mode: 'local',
+          allowed_providers: ['ollama'],
+          limits: customLimits,
+        });
+      }
+      if (method === 'PUT' && url.endsWith(`/api/v1/workspaces/${WS_ID}/models/preferences`)) {
+        capturedPrefBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({
+          id: '00000000-0000-4000-8000-000000001001',
+          workspace_id: WS_ID,
+          created_at: '2026-12-23T12:00:00Z',
+          updated_at: '2026-12-23T12:01:00Z',
+          revision: '4',
+          member_id: null,
+          preference: 'local',
+          model_id: null,
+          inference_mode: 'local',
+          allowed_providers: ['ollama'],
+          limits: capturedPrefBody.limits ?? customLimits,
+        });
+      }
+      if (method === 'GET' && url.endsWith(`/api/v1/workspaces/${WS_ID}/providers`)) {
+        return jsonResponse({
+          items: [
+            {
+              id: '00000000-0000-4000-8000-000000001201',
+              workspace_id: WS_ID,
+              created_at: '2026-12-23T12:00:00Z',
+              updated_at: '2026-12-23T12:00:00Z',
+              revision: '2',
+              provider: 'gemini',
+              status: 'ready',
+              allowed_classes: ['public'],
+              verified_at: null,
+              quota_config: { daily_requests: '19' },
+            },
+          ],
+          next_cursor: null,
+          has_more: false,
+        });
+      }
+      if (method === 'PUT' && url.endsWith(`/api/v1/workspaces/${WS_ID}/providers/gemini`)) {
+        capturedProvBody = JSON.parse(String(init?.body)) as Record<string, unknown>;
+        return jsonResponse({
+          id: '00000000-0000-4000-8000-000000001201',
+          workspace_id: WS_ID,
+          created_at: '2026-12-23T12:00:00Z',
+          updated_at: '2026-12-23T12:02:00Z',
+          revision: '3',
+          provider: 'gemini',
+          status: 'ready',
+          allowed_classes: ['public', 'internal'],
+          verified_at: null,
+          quota_config: (capturedProvBody.quota_config as Record<string, string>) ?? { daily_requests: '19' },
+        });
+      }
+      throw new Error(`Unexpected request: ${method} ${url}`);
+    });
+
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const client = new HttpApiClient('https://api.example.test');
+    client.setCsrfToken('csrf-pf');
+
+    await client.getModelPreferences(WS_ID, { scope: 'workspace' });
+    await client.updateModelPreferences(
+      WS_ID,
+      { preference: 'local_inference', inference_mode: 'local', allowed_providers: ['ollama'], scope: 'workspace' },
+      { ifMatch: '3' },
+    );
+    expect(capturedPrefBody).toMatchObject({ limits: customLimits });
+
+    await client.listProviders(WS_ID);
+    await client.updateProvider(
+      WS_ID,
+      'gemini',
+      { enabled: true, allowed_classes: ['public', 'internal'] },
+      { ifMatch: '2' },
+    );
+    expect(capturedProvBody).toMatchObject({ quota_config: { daily_requests: '19' } });
+  });
 });

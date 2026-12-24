@@ -4,8 +4,8 @@
 **Product:** Autonomous browser automation platform with policy-governed execution, scoped human approvals, evidence-based verification, and guarded recovery.
 
 > **Current Verified Baseline:**
-> - **Frontend (`src/`):** Milestones 1–5 + Hardening + B3 Wire Contract Alignment verified (`49` screen groups, `71` routes, `30` feature mappings, `62/62` passing Vitest tests, Playwright responsive/a11y/E2E).
-> - **Backend (`backend/`):** Phase 6 **B1 + B2 + B3** + Audit Remediations verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, `94/203` mounted REST endpoints, authenticated `/ws/events`, durable `SKIP LOCKED` operational worker, LangGraph planner, provider-neutral router with strict `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` default, atomic crash-safe quotas, and hardened voice transcription pipeline). Live external AI/ASR providers, B4+ milestones, and browser runner (`R0–R4`) remain gated until approved.
+> - **Frontend (`src/`):** Milestones 1–5 + Hardening + B3/B4 Wire Contract Alignment verified (`49` screen groups, `71` routes, `30` feature mappings, `63/63` passing Vitest tests, Playwright responsive/a11y/E2E).
+> - **Backend (`backend/`):** Phase 6 **B1 + B2 + B3 + B4** verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, `136/203` mounted normative REST endpoints, authenticated `/ws/events`, durable `SKIP LOCKED` worker, LangGraph planner, provider-neutral router with strict `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` default, atomic quotas, hardened voice pipeline, guarded execution/approvals/simulations/exceptions/recovery, form mappings, browser session/auth-handoff foundations, opaque credentials/grants, and device pairing/runner protocol foundations). B5–B7, live AI/ASR providers, cloud vault secrets, and native browser runner (`R0–R4`) remain gated until approved.
 
 ---
 
@@ -113,6 +113,6 @@ Set-Location backend
 |---|---|
 | `npm run typecheck` | Run strict TypeScript checking (`tsc --noEmit`). |
 | `npm run eslint` | Run ESLint across the repository. |
-| `npm test` | Run Vitest unit, integration, and HTTP contract test suites (`62` tests). |
+| `npm test` | Run Vitest unit, integration, and HTTP contract test suites (`63` tests). |
 | `npm run build` | Build production static bundle (`dist/`; locked to strict `http` mode). |
 | `node e2e/hardening.e2e.mjs` | Run Playwright responsive, accessibility (axe-core WCAG 2.2 AA), and E2E checks. |

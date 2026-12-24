@@ -165,9 +165,11 @@ class ModelRouter:
         self,
         *,
         allow_synthetic_adapters: bool = False,
+        allow_live_providers: bool = False,
         adapters: dict[str, ModelAdapter] | None = None,
     ) -> None:
         self.allow_synthetic_adapters = allow_synthetic_adapters
+        self.allow_live_providers = allow_live_providers
         if adapters is not None:
             self.adapters = adapters
         elif allow_synthetic_adapters:
@@ -286,14 +288,10 @@ class ModelRouter:
             pconn = prov_map.get(prov)
             availability = "unknown"
 
-            # 1. Governing privacy policy ALWAYS takes precedence over provider config
-            if privacy == "restricted" and prov in CLOUD_PROVIDERS:
+            # 1. Governing Document 03 privacy boundary — ALWAYS enforces local-only for
+            # confidential & restricted data independently of workspace/provider configuration
+            if privacy in SENSITIVE_PRIVACY_CLASSES and prov in CLOUD_PROVIDERS:
                 availability = "blocked"
-            elif privacy in SENSITIVE_PRIVACY_CLASSES and prov in CLOUD_PROVIDERS:
-                # Confidential data requires explicit policy approval for cloud route
-                pol_allowed = policy_routes.get(privacy, [])
-                if prov not in pol_allowed:
-                    availability = "blocked"
             elif privacy and privacy in policy_routes and prov not in policy_routes[privacy]:
                 availability = "blocked"
 
@@ -311,13 +309,18 @@ class ModelRouter:
                 if pconn is not None:
                     pstatus = str(pconn["status"])
                     allowed = [str(c) for c in (pconn["allowed_classes"] or [])]
+                    raw_qc = pconn.get("quota_config")
+                    is_synth_verified = isinstance(raw_qc, dict) and raw_qc.get("verification_mode") == "synthetic"
                     if pstatus != "ready":
                         availability = "blocked"
                     elif privacy and allowed and privacy not in allowed:
                         availability = "blocked"
-                    elif not self.allow_synthetic_adapters and pconn.get("verified_at") is None:
-                        # Normal HTTP mode never claims unverified providers are ready
-                        availability = "unknown"
+                    elif not self.allow_synthetic_adapters:
+                        # Normal HTTP mode NEVER treats persisted synthetic verification or disabled live adapters as ready
+                        if not self.allow_live_providers or is_synth_verified or pconn.get("verified_at") is None:
+                            availability = "unknown"
+                        else:
+                            availability = "ready"
                     else:
                         availability = "ready"
                 else:

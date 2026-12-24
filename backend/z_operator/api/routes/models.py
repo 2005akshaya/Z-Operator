@@ -259,7 +259,7 @@ def put_model_preferences(
         if target_mid is None:
             cur = conn.execute(
                 text(
-                    "SELECT id, revision FROM zo.model_preferences "
+                    "SELECT id, revision, limits FROM zo.model_preferences "
                     "WHERE workspace_id = :ws AND member_id IS NULL FOR UPDATE"
                 ),
                 {"ws": str(principal.workspace_id)},
@@ -267,7 +267,7 @@ def put_model_preferences(
         else:
             cur = conn.execute(
                 text(
-                    "SELECT id, revision FROM zo.model_preferences "
+                    "SELECT id, revision, limits FROM zo.model_preferences "
                     "WHERE workspace_id = :ws AND member_id = :mid FOR UPDATE"
                 ),
                 {"ws": str(principal.workspace_id), "mid": target_mid},
@@ -283,6 +283,12 @@ def put_model_preferences(
                 detail="Refresh model preferences before updating.",
                 current_revision=str(cur["revision"]),
             )
+
+        effective_limits = (
+            payload.limits.model_dump(mode="json")
+            if payload.limits is not None
+            else dict(cur["limits"] or {})
+        )
 
         row = conn.execute(
             text(
@@ -303,7 +309,7 @@ def put_model_preferences(
                 "modid": str(payload.model_id) if payload.model_id else None,
                 "im": payload.inference_mode,
                 "ap": json.dumps(payload.allowed_providers),
-                "lim": json.dumps(payload.limits.model_dump(mode="json")),
+                "lim": json.dumps(effective_limits),
             },
         ).mappings().one()
 
@@ -357,7 +363,18 @@ def _ensure_workspace_providers(conn: Any, workspace_id: UUID, owner_id: UUID) -
 
 
 def _row_to_provider_dto(r: Any) -> ProviderDTO:
-    qc = {str(k): str(v) for k, v in (r["quota_config"] or {}).items()}
+    settings = get_settings()
+    raw_qc = dict(r["quota_config"] or {})
+    is_synth_verified = raw_qc.get("verification_mode") == "synthetic"
+    # Never expose synthetic verification timestamps or synthetic-ready state in normal HTTP mode
+    status = r["status"]
+    verified_at = r["verified_at"]
+    if not settings.zo_allow_synthetic_adapters and not settings.zo_allow_live_providers:
+        if is_synth_verified:
+            verified_at = None
+            if status == "ready":
+                status = "disabled"
+    qc = {str(k): str(v) for k, v in raw_qc.items() if str(k) != "verification_mode"}
     return ProviderDTO(
         id=r["id"],
         workspace_id=r["workspace_id"],
@@ -365,9 +382,9 @@ def _row_to_provider_dto(r: Any) -> ProviderDTO:
         updated_at=r["updated_at"],
         revision=str(r["revision"]),
         provider=str(r["provider"]),
-        status=r["status"],
+        status=status,
         allowed_classes=list(r["allowed_classes"] or []),
-        verified_at=r["verified_at"],
+        verified_at=verified_at,
         quota_config=qc,
     )
 
@@ -418,13 +435,16 @@ def put_provider(
         raise ApiProblem(status=404, code="NOT_FOUND", title="Provider not found", detail=f"Unknown provider '{provider}'.")
     expected_rev = parse_if_match(if_match)
 
-    # Restricted privacy class is NEVER permitted on cloud providers
-    if provider in ("gemini", "groq") and "restricted" in payload.allowed_classes:
+    # Document 03 governing privacy boundary: confidential & restricted data are strictly local-only
+    if provider in ("gemini", "groq") and any(c in ("confidential", "restricted") for c in payload.allowed_classes):
         raise ApiProblem(
             status=403,
             code="BLOCKED_PRIVACY",
-            title="Restricted privacy cannot use cloud providers",
-            detail="Privacy class 'restricted' is strictly local-only and cannot be enabled on cloud providers.",
+            title="Sensitive privacy classes cannot use remote free-tier providers",
+            detail=(
+                "Privacy classes 'confidential' and 'restricted' are strictly local-only per Document 03 "
+                "and cannot be enabled on remote free-tier cloud providers."
+            ),
         )
 
     with db.tenant_tx(
@@ -435,7 +455,7 @@ def put_provider(
         _ensure_workspace_providers(conn, principal.workspace_id, principal.member_id)
         cur = conn.execute(
             text(
-                "SELECT id, revision FROM zo.provider_connections "
+                "SELECT id, revision, quota_config FROM zo.provider_connections "
                 "WHERE workspace_id = :ws AND provider = :prov FOR UPDATE"
             ),
             {"ws": str(principal.workspace_id), "prov": provider},
@@ -450,7 +470,13 @@ def put_provider(
             )
 
         new_status = "ready" if payload.enabled else "disabled"
-        qc_json = {k: str(v) for k, v in payload.quota_config.items()}
+        existing_qc = dict(cur["quota_config"] or {})
+        if payload.quota_config is None:
+            qc_json = existing_qc
+        else:
+            qc_json = {k: str(v) for k, v in payload.quota_config.items()}
+            if "verification_mode" in existing_qc:
+                qc_json["verification_mode"] = existing_qc["verification_mode"]
         row = conn.execute(
             text(
                 "UPDATE zo.provider_connections SET "

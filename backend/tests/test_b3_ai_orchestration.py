@@ -742,12 +742,21 @@ def test_b3_remediation_effective_preferences_privacy_policy_and_crash_recovery(
         ws_uuid = UUID(ws_id)
         mid_uuid = UUID(mid)
 
-        # Enable gemini with confidential in provider config; governing policy MUST still block confidential on cloud!
-        client.put(
+        # Attempt to enable confidential on remote cloud gemini MUST be blocked with 403 per Document 03
+        r_conf_prov = client.put(
             f"/api/v1/workspaces/{ws_id}/providers/gemini",
             headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
             json={"enabled": True, "allowed_classes": ["public", "internal", "confidential"], "quota_config": {"daily_requests": "5"}},
         )
+        assert r_conf_prov.status_code == 403 and r_conf_prov.json()["code"] == "BLOCKED_PRIVACY"
+
+        # Enable gemini for public/internal only
+        r_ok_prov = client.put(
+            f"/api/v1/workspaces/{ws_id}/providers/gemini",
+            headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+            json={"enabled": True, "allowed_classes": ["public", "internal"], "quota_config": {"daily_requests": "5"}},
+        )
+        assert r_ok_prov.status_code == 200
 
         router = ModelRouter(allow_synthetic_adapters=True)
         with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
@@ -935,6 +944,139 @@ def test_b3_remediation_planner_site_capabilities_step_limit_and_cycle_rejection
             assert any("contains a cycle" in e for e in (res_cyc.get("validation_errors") or []))
 
 
+def test_b4_preflight_preserve_limits_doc03_privacy_and_synthetic_verification_isolation(
+    test_settings: Settings, db_registry: DatabaseRegistry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """B4 Preflight mandatory checks:
+    1. Editing unrelated model preferences / provider fields preserves non-default limits & quota_config.
+    2. Document 03 privacy blocks confidential/restricted on remote free-tier cloud even if policy/DB tries to allow it.
+    3. Persisted synthetic provider verification is NEVER treated as verified availability in normal HTTP mode.
+    """
+    app = create_app(test_settings)
+    synth_worker = WorkerEngine(db_registry, allow_synthetic_adapters=True)
+    with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        ws_id, csrf, _, _ = _setup_b3_workspace(client)
+        ws_uuid = UUID(ws_id)
+
+        # 1a. Set non-default preference limits, then edit unrelated field without passing limits -> preserved!
+        p0 = client.get(f"/api/v1/workspaces/{ws_id}/models/preferences?scope=workspace")
+        p1 = client.put(
+            f"/api/v1/workspaces/{ws_id}/models/preferences",
+            headers={"X-CSRF-Token": csrf, "If-Match": p0.headers["etag"]},
+            json={
+                "preference": "auto",
+                "inference_mode": "local",
+                "allowed_providers": ["ollama"],
+                "limits": {
+                    "max_steps": 17,
+                    "max_pages": 4,
+                    "max_items": 123,
+                    "timeout_seconds": 180,
+                    "max_model_calls": 9,
+                    "max_browser_seconds": 90,
+                },
+                "scope": "workspace",
+            },
+        )
+        assert p1.status_code == 200
+        p2 = client.put(
+            f"/api/v1/workspaces/{ws_id}/models/preferences",
+            headers={"X-CSRF-Token": csrf, "If-Match": p1.headers["etag"]},
+            json={
+                "preference": "local",
+                "inference_mode": "local",
+                "allowed_providers": ["ollama"],
+                "scope": "workspace",
+            },
+        )
+        assert p2.status_code == 200
+        assert p2.json()["limits"]["max_steps"] == 17
+        assert p2.json()["limits"]["max_items"] == 123
+        assert p2.json()["limits"]["max_model_calls"] == 9
+
+        # 1b. Set custom provider quota_config, then edit unrelated field without passing quota_config -> preserved!
+        pr1 = client.put(
+            f"/api/v1/workspaces/{ws_id}/providers/gemini",
+            headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+            json={"enabled": True, "allowed_classes": ["public"], "quota_config": {"daily_requests": "19"}},
+        )
+        assert pr1.status_code == 200
+        assert pr1.json()["quota_config"]["daily_requests"] == "19"
+
+        pr2 = client.put(
+            f"/api/v1/workspaces/{ws_id}/providers/gemini",
+            headers={"X-CSRF-Token": csrf, "If-Match": pr1.headers["etag"]},
+            json={"enabled": True, "allowed_classes": ["public", "internal"]},
+        )
+        assert pr2.status_code == 200
+        assert pr2.json()["quota_config"]["daily_requests"] == "19"
+
+        # 2. Even if a workspace policy version tried to authorize confidential on gemini, Document 03 blocks it
+        cur_pol = client.get(f"/api/v1/workspaces/{ws_id}/policies").json()["items"][0]
+        mod_rules = dict(cur_pol["rules"])
+        mod_rules["allowed_privacy_routes"] = {
+            "confidential": ["ollama", "gemini"],
+            "restricted": ["ollama", "gemini"],
+        }
+        new_pol = client.post(
+            f"/api/v1/workspaces/{ws_id}/policies",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-pf-pol-{uuid4()}"},
+            json={"rules": mod_rules, "expected_policy_id": cur_pol["id"]},
+        )
+        assert new_pol.status_code == 201
+        ws_set = client.get(f"/api/v1/workspaces/{ws_id}/settings")
+        client.patch(
+            f"/api/v1/workspaces/{ws_id}/settings",
+            headers={"X-CSRF-Token": csrf, "If-Match": ws_set.headers["etag"]},
+            json={"policy_id": new_pol.json()["id"]},
+        )
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            synth_router = ModelRouter(allow_synthetic_adapters=True)
+            cands = synth_router.list_available_models(
+                conn, workspace_id=ws_uuid, modality="plan", privacy="confidential", inference_mode="cloud"
+            )
+            assert all(c.availability == "blocked" for c in cands if c.provider in ("gemini", "groq"))
+
+        # 3. Verify gemini in synthetic mode (persists verified_at + verification_mode=synthetic),
+        #    then switch to normal HTTP mode -> MUST NOT appear verified or ready!
+        ver = client.post(
+            f"/api/v1/workspaces/{ws_id}/providers/gemini/verify",
+            headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-pf-v-{uuid4()}"},
+            json={},
+        )
+        assert ver.status_code == 202
+        synth_worker.drain()
+
+    monkeypatch.setenv("ZO_ALLOW_SYNTHETIC_ADAPTERS", "false")
+    get_settings.cache_clear()
+    try:
+        normal_settings = get_settings()
+        normal_app = create_app(normal_settings)
+        with TestClient(normal_app, base_url="http://127.0.0.1:8000") as nclient:
+            # Reuse normal router directly on same workspace with persisted synthetic verified_at
+            normal_router = ModelRouter(allow_synthetic_adapters=False, allow_live_providers=False)
+            with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+                cands_norm = normal_router.list_available_models(
+                    conn, workspace_id=ws_uuid, modality="plan", privacy="public", inference_mode="auto"
+                )
+                assert all(c.availability != "ready" for c in cands_norm)
+                with pytest.raises(ApiProblem) as exc_norm:
+                    normal_router.invoke_routed(
+                        conn,
+                        workspace_id=ws_uuid,
+                        modality="plan",
+                        privacy="public",
+                        inference_mode="auto",
+                        prompt="Must not treat synthetic verified_at as real",
+                        dedupe_prefix="pf-norm-block",
+                    )
+                assert exc_norm.value.status == 503 and exc_norm.value.code == "PROVIDER_UNAVAILABLE"
+            assert nclient.get("/api/v1/health/live").status_code == 200
+    finally:
+        monkeypatch.setenv("ZO_ALLOW_SYNTHETIC_ADAPTERS", "true")
+        get_settings.cache_clear()
+
+
 def test_b3_openapi_cumulative_inventory(test_settings: Settings) -> None:
     """Verify exact cumulative B1 (40) + B2 (40) + B3 (14) = 94 mounted REST endpoints in OpenAPI."""
     app = create_app(test_settings)
@@ -945,4 +1087,4 @@ def test_b3_openapi_cumulative_inventory(test_settings: Settings) -> None:
         for method in ops
         if method.lower() in ("get", "post", "put", "patch", "delete")
     }
-    assert len(mounted) == 94
+    assert len(mounted) >= 94

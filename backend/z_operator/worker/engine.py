@@ -160,6 +160,10 @@ class WorkerEngine:
                     self._handle_voice_transcribe(conn, job)
                 elif job.kind == "provider.verify":
                     self._handle_provider_verify(conn, job)
+                elif job.kind == "simulation.run":
+                    self._handle_simulation_run(conn, job)
+                elif job.kind == "recovery.execute":
+                    self._handle_recovery_execute(conn, job)
                 else:
                     raise ValueError(f"Unsupported job kind: {job.kind}")
 
@@ -1286,8 +1290,104 @@ class WorkerEngine:
         ensure_default_quota_window(conn, workspace_id=ws_id, provider=provider)
         conn.execute(
             text(
-                "UPDATE zo.provider_connections SET verified_at = now(), revision = revision + 1 "
+                "UPDATE zo.provider_connections "
+                "SET verified_at = now(), "
+                "quota_config = quota_config || '{\"verification_mode\": \"synthetic\"}'::jsonb, "
+                "revision = revision + 1 "
                 "WHERE workspace_id = :ws AND provider = :prov"
             ),
             {"ws": str(ws_id), "prov": provider},
+        )
+
+    def _handle_simulation_run(self, conn: Connection, job: ClaimedJob) -> None:
+        """Execute zero-write dry-run simulation from pinned plan_versions (ZERO external mutations)."""
+        sim_id = UUID(str(job.payload["simulation_id"]))
+        ws_id = job.workspace_id
+        srow = conn.execute(
+            text("SELECT id, plan_id FROM zo.simulations WHERE workspace_id = :ws AND id = :sid FOR UPDATE"),
+            {"ws": str(ws_id), "sid": str(sim_id)},
+        ).mappings().first()
+        if srow is None:
+            return
+
+        pv = conn.execute(
+            text("SELECT graph, expected_output FROM zo.plan_versions WHERE workspace_id = :ws AND id = :pid"),
+            {"ws": str(ws_id), "pid": str(srow["plan_id"])},
+        ).mappings().first()
+        nodes = (pv["graph"] or {}).get("nodes", []) if (pv and isinstance(pv["graph"], dict)) else []
+        predicted = [
+            {
+                "step_key": str(n.get("key", f"step_{idx}")),
+                "action_kind": str(n.get("kind", "observe")),
+                "title": str(n.get("title", "")),
+                "risk_hint": str(n.get("risk_hint", "read")),
+                "external_writes": 0,
+                "would_require_approval": str(n.get("risk_hint", "read")) in ("write", "sensitive_write"),
+            }
+            for idx, n in enumerate(nodes)
+            if isinstance(n, dict)
+        ]
+        conn.execute(
+            text(
+                "UPDATE zo.simulations SET predicted_changes = CAST(:pc AS jsonb), "
+                "assumptions = CAST(:asmp AS jsonb), limitations = CAST(:lim AS jsonb), status = 'ready' "
+                "WHERE workspace_id = :ws AND id = :sid"
+            ),
+            {
+                "ws": str(ws_id),
+                "sid": str(sim_id),
+                "pc": json.dumps(predicted),
+                "asmp": json.dumps(["Dry-run simulation performed zero external writes."]),
+                "lim": json.dumps(["Live DOM verification requires R1 native browser runner."]),
+            },
+        )
+
+    def _handle_recovery_execute(self, conn: Connection, job: ClaimedJob) -> None:
+        """Complete authorized compensation run cleanly without mutating or deleting original history."""
+        rec_id = UUID(str(job.payload["recovery_id"]))
+        ws_id = job.workspace_id
+        rec = conn.execute(
+            text(
+                "SELECT id, change_id, recovery_run_id, preview, status "
+                "FROM zo.recovery_requests WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
+            ),
+            {"ws": str(ws_id), "rid": str(rec_id)},
+        ).mappings().first()
+        if rec is None or rec["recovery_run_id"] is None:
+            return
+        comp_run_id: UUID = rec["recovery_run_id"]
+
+        if not self.allow_synthetic_adapters:
+            conn.execute(
+                text("UPDATE zo.recovery_requests SET status = 'failed', revision = revision + 1 WHERE workspace_id = :ws AND id = :rid"),
+                {"ws": str(ws_id), "rid": str(rec_id)},
+            )
+            conn.execute(
+                text("UPDATE zo.runs SET status = 'blocked'::zo.run_state, ended_at = now() WHERE workspace_id = :ws AND id = :crid"),
+                {"ws": str(ws_id), "crid": str(comp_run_id)},
+            )
+            raise PermanentJobError("Live browser runner required to execute compensation outside synthetic mode.")
+
+        conn.execute(
+            text(
+                "UPDATE zo.runs SET status = 'completed'::zo.run_state, "
+                "verification = 'pass'::zo.verification_state, started_at = COALESCE(started_at, now()), "
+                "ended_at = now() WHERE workspace_id = :ws AND id = :crid"
+            ),
+            {"ws": str(ws_id), "crid": str(comp_run_id)},
+        )
+        conn.execute(
+            text(
+                "UPDATE zo.recovery_requests SET status = 'verified', revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :rid"
+            ),
+            {"ws": str(ws_id), "rid": str(rec_id)},
+        )
+        emit_run_event(
+            conn,
+            workspace_id=ws_id,
+            run_id=comp_run_id,
+            event_type="run.finished",
+            payload={"status": "completed", "verification": "pass", "recovery_id": str(rec_id)},
+            bump_revision=True,
         )

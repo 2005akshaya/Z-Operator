@@ -48,7 +48,7 @@ class ModelPreferencePutRequest(StrictModel):
     model_id: UUID | None = None
     inference_mode: InferenceMode
     allowed_providers: list[str] = Field(default_factory=list)
-    limits: LimitsDTO
+    limits: LimitsDTO | None = None
     scope: PreferenceScope
 
 
@@ -68,7 +68,7 @@ class ProviderDTO(StrictModel):
 class ProviderPutRequest(StrictModel):
     enabled: bool
     allowed_classes: list[PrivacyClass]
-    quota_config: dict[str, Decimal] = Field(default_factory=dict)
+    quota_config: dict[str, Decimal] | None = None
 
 
 class ProviderSecretRequest(StrictModel):

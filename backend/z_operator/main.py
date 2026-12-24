@@ -8,7 +8,22 @@ from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
 
 from z_operator.api.errors import register_exception_handlers
-from z_operator.api.routes import auth, health, models, outputs, runs, streams, tasks, voice, workspace
+from z_operator.api.routes import (
+    approvals,
+    auth,
+    credentials,
+    devices_runner,
+    health,
+    models,
+    outputs,
+    runs,
+    sessions_forms,
+    simulations_recovery,
+    streams,
+    tasks,
+    voice,
+    workspace,
+)
 from z_operator.config import Settings, get_settings
 
 
@@ -17,7 +32,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Z-Operator Control Plane API",
-        version="1.1.0-b3",
+        version="1.1.0-b4",
         openapi_url="/api/v1/openapi.json",
         docs_url="/api/v1/docs" if cfg.zo_env != "production" else None,
         redoc_url=None,
@@ -30,6 +45,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=[
+            "Authorization",
             "Content-Type",
             "X-CSRF-Token",
             "Idempotency-Key",
@@ -63,6 +79,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(streams.router)
     app.include_router(models.workspace_models_router)
     app.include_router(voice.router)
+    app.include_router(approvals.router)
+    app.include_router(simulations_recovery.router)
+    app.include_router(sessions_forms.router)
+    app.include_router(credentials.router)
+    app.include_router(devices_runner.router)
 
     return app
 

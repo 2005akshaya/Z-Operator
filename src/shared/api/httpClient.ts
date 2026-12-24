@@ -578,6 +578,8 @@ export class HttpApiClient implements ApiClient {
   private readonly baseUrl: string;
   private csrfToken: string | null = null;
   private onUnauthorized: ((problem: Problem) => void) | null = null;
+  private readonly prefLimitsCache = new Map<string, z.infer<typeof WireLimitsSchema>>();
+  private readonly providerQuotaCache = new Map<string, Record<string, string>>();
 
   constructor(baseUrl = '') {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
@@ -1495,16 +1497,29 @@ export class HttpApiClient implements ApiClient {
     return res;
   }
 
-  public createSimulation(
+  public async createSimulation(
     workspaceId: string,
     payload: { task_id: string; plan_id: string },
     opts?: RequestOptions,
   ): Promise<Simulation> {
-    return this.request('POST', this.wsPath(workspaceId, '/simulations'), SimulationSchema, {
-      body: payload,
-      requireIdempotency: true,
-      opts,
-    });
+    const res = await this.request(
+      'POST',
+      this.wsPath(workspaceId, '/simulations'),
+      z.union([AcceptedOperationSchema, SimulationSchema]),
+      {
+        body: { plan_id: payload.plan_id },
+        requireIdempotency: true,
+        opts,
+      },
+    );
+    if ('operation_id' in res) {
+      const op = await this.pollOperation(workspaceId, res.operation_id, opts);
+      const simId = op.result_resource_id ?? res.resource_id;
+      if (simId) {
+        return this.getSimulation(workspaceId, simId, opts);
+      }
+    }
+    return res as Simulation;
   }
 
   public getSimulation(workspaceId: string, simulationId: string, opts?: RequestOptions): Promise<Simulation> {
@@ -2209,7 +2224,7 @@ export class HttpApiClient implements ApiClient {
       'POST',
       this.wsPath(workspaceId, `/changes/${encodeURIComponent(changeId)}/recoveries`),
       RecoveryPreviewSchema,
-      { requireIdempotency: true, opts },
+      { body: {}, requireIdempotency: true, opts },
     );
   }
 
@@ -2976,7 +2991,12 @@ export class HttpApiClient implements ApiClient {
         opts,
       },
     );
-    return 'member_id' in raw ? normalizeWireModelPreference(raw) : raw;
+    if ('member_id' in raw) {
+      const scopeKey = raw.member_id ? 'member' : 'workspace';
+      this.prefLimitsCache.set(`${workspaceId}:${scopeKey}`, raw.limits);
+      return normalizeWireModelPreference(raw);
+    }
+    return raw;
   }
 
   public async updateModelPreferences(
@@ -2992,21 +3012,17 @@ export class HttpApiClient implements ApiClient {
       local: 'local',
       explicit: 'explicit',
     };
-    const wireBody = {
+    const cachedLimits = this.prefLimitsCache.get(`${workspaceId}:${payload.scope}`);
+    const wireBody: Record<string, unknown> = {
       scope: payload.scope,
       preference: prefToWire[payload.preference] ?? 'auto',
       model_id: payload.model_id ?? null,
       inference_mode: payload.inference_mode,
       allowed_providers: payload.allowed_providers.map((p) => (p === 'local-ollama' ? 'ollama' : p)),
-      limits: {
-        max_steps: 40,
-        max_pages: 10,
-        max_items: 500,
-        timeout_seconds: 600,
-        max_model_calls: 20,
-        max_browser_seconds: 480,
-      },
     };
+    if (cachedLimits) {
+      wireBody.limits = cachedLimits;
+    }
     const raw = await this.request(
       'PUT',
       this.wsPath(workspaceId, '/models/preferences'),
@@ -3016,7 +3032,12 @@ export class HttpApiClient implements ApiClient {
         opts,
       },
     );
-    return 'member_id' in raw ? normalizeWireModelPreference(raw) : raw;
+    if ('member_id' in raw) {
+      const scopeKey = raw.member_id ? 'member' : 'workspace';
+      this.prefLimitsCache.set(`${workspaceId}:${scopeKey}`, raw.limits);
+      return normalizeWireModelPreference(raw);
+    }
+    return raw;
   }
 
   public async listProviders(workspaceId: string, opts?: RequestOptions): Promise<Page<ProviderConnection>> {
@@ -3028,7 +3049,13 @@ export class HttpApiClient implements ApiClient {
     );
     return {
       ...raw,
-      items: raw.items.map((item) => ('status' in item ? normalizeWireProvider(item) : item)),
+      items: raw.items.map((item) => {
+        if ('status' in item) {
+          this.providerQuotaCache.set(`${workspaceId}:${item.provider}`, item.quota_config);
+          return normalizeWireProvider(item);
+        }
+        return item;
+      }),
     };
   }
 
@@ -3038,18 +3065,25 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateProviderPayload,
     opts?: RequestOptions,
   ): Promise<ProviderConnection> {
-    const wireBody = {
+    const cachedQuota = this.providerQuotaCache.get(`${workspaceId}:${provider}`);
+    const wireBody: Record<string, unknown> = {
       enabled: payload.enabled,
       allowed_classes: payload.allowed_classes,
-      quota_config: {},
     };
+    if (cachedQuota && Object.keys(cachedQuota).length > 0) {
+      wireBody.quota_config = cachedQuota;
+    }
     const raw = await this.request(
       'PUT',
       this.wsPath(workspaceId, `/providers/${encodeURIComponent(provider)}`),
       z.union([ProviderConnectionSchema, WireProviderSchema]),
       { body: wireBody, opts },
     );
-    return 'status' in raw ? normalizeWireProvider(raw) : raw;
+    if ('status' in raw) {
+      this.providerQuotaCache.set(`${workspaceId}:${raw.provider}`, raw.quota_config);
+      return normalizeWireProvider(raw);
+    }
+    return raw;
   }
 
   public async verifyProvider(
