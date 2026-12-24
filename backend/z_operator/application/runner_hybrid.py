@@ -80,17 +80,17 @@ def discover_cloud_capabilities(settings: Settings) -> RemoteBrowserCapabilities
                 max_concurrent_sessions=0,
                 reason="CLOUDFLARE_ACCOUNT_UNCONFIGURED",
             )
-        # Cloudflare Browser Rendering free tier is headless; never claim live_view/takeover/interactive_auth.
+        # Credential presence cannot establish adapter wiring or a verified free-plan deployment.
         return RemoteBrowserCapabilities(
             provider="cloudflare_browser_run",
-            supported=True,
-            ephemeral_isolation=True,
+            supported=False,
+            ephemeral_isolation=False,
             live_view=False,
             takeover=False,
             interactive_auth=False,
             allowlisted_egress_only=True,
-            max_concurrent_sessions=settings.zo_cloud_max_concurrent_sessions,
-            reason=None,
+            max_concurrent_sessions=0,
+            reason="CLOUDFLARE_ADAPTER_NOT_IMPLEMENTED",
         )
     # Isolated local-parity ephemeral worker (for P06 hybrid isolation verification without external paid spend).
     return RemoteBrowserCapabilities(

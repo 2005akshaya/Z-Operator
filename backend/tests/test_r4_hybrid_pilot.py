@@ -78,6 +78,23 @@ def _start_hybrid_fixture_server(port: int) -> tuple[HTTPServer, threading.Threa
     return server, thread
 
 
+def test_cloudflare_configuration_alone_cannot_enable_hosted_execution(test_settings: Settings) -> None:
+    configured = test_settings.model_copy(update={
+        "zo_allow_cloud_runner": True,
+        "zo_cloud_browser_provider": "cloudflare_browser_run",
+        "zo_cloudflare_account_id": "fixture-account",
+        "zo_cloudflare_api_token": "fixture-token",
+    })
+    capabilities = discover_cloud_capabilities(configured)
+    assert capabilities.supported is False
+    assert capabilities.reason == "CLOUDFLARE_ADAPTER_NOT_IMPLEMENTED"
+    assert capabilities.max_concurrent_sessions == 0
+    assert select_execution_plane(configured, requested_mode="auto")[0] == "local"
+    with pytest.raises(ApiProblem) as denied:
+        select_execution_plane(configured, requested_mode="cloud")
+    assert denied.value.code == "REMOTE_BROWSER_GATED"
+
+
 def test_r4_cloud_capability_discovery_routing_privacy_and_quota_gates(
     test_settings: Settings, db_registry: DatabaseRegistry, monkeypatch: pytest.MonkeyPatch
 ) -> None:
