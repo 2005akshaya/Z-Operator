@@ -12,6 +12,7 @@ from sqlalchemy import Connection, text
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.events import emit_run_event
 from z_operator.application.model_router import ModelRouter
+from z_operator.application.operational_completion import deliver_in_app_notification, execute_deletion_job
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import ensure_default_quota_window
 from z_operator.application.reports import generate_report_bytes
@@ -209,6 +210,8 @@ class WorkerEngine:
                     self._handle_simulation_run(conn, job)
                 elif job.kind == "recovery.execute":
                     self._handle_recovery_execute(conn, job)
+                elif job.kind == "deletion.execute":
+                    self._handle_deletion_execute(conn, job)
                 else:
                     raise ValueError(f"Unsupported job kind: {job.kind}")
 
@@ -1153,6 +1156,26 @@ class WorkerEngine:
         )
         self._write_checkpoint(conn, ws_id, run_id, seq, {"terminal": final_status, "verification": final_verif})
         finalize_goal_check_from_run(conn, workspace_id=ws_id, run_id=run_id)
+        deliver_in_app_notification(
+            conn,
+            workspace_id=ws_id,
+            member_id=UUID(str(rrow["owner_id"])),
+            kind=f"run.{final_status}",
+            title=f"Run {final_status}: {pinned_title[:100]}",
+            body=f"Verification: {final_verif} ({verified_count} verified, {failed_count} failed).",
+            dedupe_key=f"run:{run_id}:terminal:{final_status}",
+            run_id=run_id,
+            data={"resource_kind": "run", "resource_id": str(run_id)},
+        )
+
+    def _handle_deletion_execute(self, conn: Connection, job: ClaimedJob) -> None:
+        del_id = UUID(str(job.payload["deletion_job_id"]))
+        execute_deletion_job(
+            conn,
+            workspace_id=job.workspace_id,
+            deletion_job_id=del_id,
+            artifact_store=self.artifact_store,
+        )
 
     def _write_checkpoint(
         self, conn: Connection, workspace_id: UUID, run_id: UUID, seq: int, state: dict[str, Any]

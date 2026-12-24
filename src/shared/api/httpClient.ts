@@ -2958,7 +2958,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, '/notification-preferences'),
-      z.array(NotificationPreferenceSchema),
+      createArrayOrPageSchema(NotificationPreferenceSchema),
       { opts },
     );
   }
