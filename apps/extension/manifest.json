@@ -1,0 +1,27 @@
+{
+  "manifest_version": 3,
+  "name": "Z-Operator Local Companion",
+  "version": "0.1.0",
+  "description": "Least-privilege MV3 bridge for Z-Operator: explicit active-tab attachment, consent-gated recording, and native companion pairing.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "nativeMessaging",
+    "storage"
+  ],
+  "optional_host_permissions": [
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Z-Operator Companion",
+    "default_popup": "popup.html"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; base-uri 'none'"
+  }
+}

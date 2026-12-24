@@ -25,6 +25,7 @@ from z_operator.api.dependencies import (
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.runner_protocol import verify_pairing_proof
+from z_operator.application.workflow_reuse import ingest_discovery_signal_and_propose, ingest_sanitized_recording_event
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     DeviceDTO,
@@ -541,16 +542,16 @@ def persist_runner_connection_message(
     if payload.workspace_id != workspace_id or payload.device_id != device_id:
         raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
                          detail="The envelope must match the authenticated device and workspace.")
-    if payload.type not in {"hello", "heartbeat"}:
+    if payload.type not in {"hello", "heartbeat", "recording.event", "discovery.signal"}:
         raise ApiProblem(status=503, code="RUNNER_NOT_CONNECTED", title="Runner operation gated",
-                         detail="R0 accepts connection messages only.")
+                         detail="R2 accepts connection and consented learning messages only.")
     digest = canonical_json_sha256(payload.model_dump(mode="json"))
     seq = int(payload.seq)
     params = {"ws": workspace_id, "device": device_id, "message": payload.message_id, "seq": seq}
     now = datetime.now(UTC)
     with db.worker_tx(workspace_id=workspace_id) as conn:
         device = conn.execute(
-            text("SELECT status, public_key FROM zo.devices WHERE workspace_id = :ws AND id = :device FOR UPDATE"),
+            text("SELECT status, public_key, owner_id FROM zo.devices WHERE workspace_id = :ws AND id = :device FOR UPDATE"),
             params,
         ).mappings().one()
         if device["status"] != "active":
@@ -594,6 +595,29 @@ def persist_runner_connection_message(
         if seq != last_seq + 1:
             return ack.model_copy(update={"status": "rejected", "code": "RUNNER_SEQUENCE_GAP",
                                           "expected_seq": str(last_seq + 1)})
+        if payload.type == "recording.event":
+            ev = payload.payload
+            ingest_sanitized_recording_event(
+                conn,
+                workspace_id=workspace_id,
+                recording_id=UUID(str(ev["recording_id"])),
+                seq=int(ev["seq"]),
+                action_kind=str(ev["action_kind"]),
+                target=dict(ev.get("target") or {}),
+                value_placeholder=str(ev["value_placeholder"]) if ev.get("value_placeholder") is not None else None,
+                origin=str(ev["origin"]) if ev.get("origin") else None,
+            )
+        elif payload.type == "discovery.signal":
+            ds = payload.payload
+            ingest_discovery_signal_and_propose(
+                conn,
+                workspace_id=workspace_id,
+                member_id=UUID(str(device["owner_id"])),
+                site_id=UUID(str(ds["site_id"])),
+                consent_id=UUID(str(ds["consent_id"])),
+                signal=dict(ds.get("signal") or {}),
+            )
+
         conn.execute(
             text(
                 "INSERT INTO zo.runner_messages "

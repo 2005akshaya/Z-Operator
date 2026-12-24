@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Z-Operator Companion</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <main class="card">
+      <header class="hdr">
+        <h1>Z-Operator Companion</h1>
+        <span id="host-badge" class="badge">Checking…</span>
+      </header>
+      <dl class="meta">
+        <dt>Workspace</dt>
+        <dd id="ws-id">Not paired</dd>
+        <dt>Device / Fingerprint</dt>
+        <dd id="dev-id">—</dd>
+        <dt>Attached Origin</dt>
+        <dd id="tab-origin">None (no tab attached)</dd>
+      </dl>
+      <p class="notice">
+        Least-privilege MV3 mode: active-tab only, zero keylogging, zero secret capture.
+        Attachment is automatically revoked if you navigate to another origin or close the tab.
+      </p>
+      <div class="actions">
+        <button id="btn-attach" type="button">Attach current tab</button>
+        <button id="btn-detach" type="button" class="secondary">Detach tab</button>
+        <button id="btn-revoke" type="button" class="danger">Revoke pairing</button>
+      </div>
+      <p id="status-msg" class="status" role="status"></p>
+    </main>
+    <script type="module" src="popup.js"></script>
+  </body>
+</html>
