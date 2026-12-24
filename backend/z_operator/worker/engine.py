@@ -1,8 +1,9 @@
 """Durable PostgreSQL SKIP LOCKED worker with lease fencing, checkpoints, and synthetic CRM adapter."""
 from __future__ import annotations
 
+import asyncio
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -11,6 +12,8 @@ from sqlalchemy import Connection, text
 
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.events import emit_run_event
+from z_operator.application.local_browser import ADAPTER_ID as LOCAL_BROWSER_ADAPTER_ID
+from z_operator.application.local_browser import READABLE_FIELDS, FixtureBrowserError, FixtureResult, FixtureScope, extract_fixture
 from z_operator.application.model_router import ModelRouter
 from z_operator.application.operational_completion import deliver_in_app_notification, execute_deletion_job
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
@@ -54,6 +57,12 @@ class PermanentJobError(Exception):
     """Raised when a job fails due to policy, consent, or validation error that must not retry."""
 
 
+@dataclass
+class LocalFixtureRun:
+    scope: FixtureScope | None = None
+    result: FixtureResult | None = None
+
+
 class WorkerEngine:
     def __init__(
         self,
@@ -67,6 +76,8 @@ class WorkerEngine:
         self.db = db
         self.artifact_store = artifact_store or get_artifact_store()
         self.worker_id = worker_id or uuid4()
+        settings = get_settings()
+        self.local_fixture_port = settings.zo_r1_fixture_port if settings.zo_plane == "local" and settings.zo_env != "production" else None
         self.allow_synthetic_adapters = (
             get_settings().zo_allow_synthetic_adapters
             if allow_synthetic_adapters is None
@@ -149,6 +160,18 @@ class WorkerEngine:
         ).mappings().first()
         return row is not None and row["status"] == "leased" and int(row["fence"]) == job.fence
 
+    def _local_browser_lease_seconds(self, conn: Connection, job: ClaimedJob) -> int:
+        remaining = conn.execute(
+            text(
+                "SELECT EXTRACT(EPOCH FROM LEAST(lease_until, deadline) - clock_timestamp()) FROM zo.jobs "
+                "WHERE workspace_id = :ws AND id = :id AND status = 'leased' "
+                "AND fence = :fence AND payload->>'claimed_by' = :worker AND lease_until IS NOT NULL "
+                "AND LEAST(lease_until, deadline) > clock_timestamp() FOR UPDATE"
+            ),
+            {"ws": job.workspace_id, "id": job.id, "fence": job.fence, "worker": str(self.worker_id)},
+        ).scalar_one_or_none()
+        return int(remaining) if remaining is not None else 0
+
     def _mark_job_done(self, conn: Connection, job: ClaimedJob) -> bool:
         updated = conn.execute(
             text(
@@ -190,14 +213,31 @@ class WorkerEngine:
     def execute_claimed(self, job: ClaimedJob) -> bool:
         """Execute a previously claimed job under its tenant worker_tx. Returns True if committed."""
         try:
+            local_run: LocalFixtureRun | None = None
+            if job.kind == "run.execute" and self.local_fixture_port is not None:
+                local_run = LocalFixtureRun()
+                with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
+                    if self._local_browser_lease_seconds(conn, job) <= 0:
+                        return False
+                    self._handle_run_execute(conn, job, local_run=local_run, prepare_only=True)
+                    remaining = self._local_browser_lease_seconds(conn, job)
+                if local_run.scope is not None and remaining > 1:
+                    try:
+                        # Chromium is never started while a database transaction is open.
+                        bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
+                        local_run.result = asyncio.run(extract_fixture(bounded))
+                    except (FixtureBrowserError, ImportError):
+                        pass  # Finalization records a blocked run without accepting partial authority.
             with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
-                if not self._check_fence(conn, job):
+                if local_run is not None and self._local_browser_lease_seconds(conn, job) <= 0:
+                    return False
+                if local_run is None and not self._check_fence(conn, job):
                     return False
 
                 if job.kind == "plan.compile":
                     self._handle_plan_compile(conn, job)
                 elif job.kind == "run.execute":
-                    self._handle_run_execute(conn, job)
+                    self._handle_run_execute(conn, job, local_run=local_run)
                 elif job.kind == "report.generate":
                     self._handle_report_generate(conn, job)
                 elif job.kind == "verification.recheck":
@@ -613,14 +653,16 @@ class WorkerEngine:
         fail_open_subtasks(conn, workspace_id=workspace_id, run_id=run_id, reason=reason_code)
         finalize_goal_check_from_run(conn, workspace_id=workspace_id, run_id=run_id)
 
-    def _handle_run_execute(self, conn: Connection, job: ClaimedJob) -> None:
+    def _handle_run_execute(
+        self, conn: Connection, job: ClaimedJob, *, local_run: LocalFixtureRun | None = None, prepare_only: bool = False,
+    ) -> None:
         assert job.run_id is not None
         run_id = job.run_id
         ws_id = job.workspace_id
 
         rrow = conn.execute(
             text(
-                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline "
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode "
                 "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -707,7 +749,7 @@ class WorkerEngine:
 
         active_site_rows = conn.execute(
             text(
-                "SELECT id, origin FROM zo.site_scopes "
+                "SELECT id, origin, capabilities, restrictions FROM zo.site_scopes "
                 "WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"
             ),
             {"ws": str(ws_id), "sids": pinned_site_ids},
@@ -757,6 +799,49 @@ class WorkerEngine:
                 detail="Pinned origin could not be resolved from enabled site scopes.",
             )
             return
+
+        adapter_id = ADAPTER_ID
+        if local_run is not None:
+            adapter_id = LOCAL_BROWSER_ADAPTER_ID
+            port = self.local_fixture_port
+            site = active_site_rows[0]
+            filters = output_spec.get("filters") or {}
+            allowed_actions = {"navigate", "observe", "scroll", "read", "extract", "verify", "report", "wait", "checkpoint"}
+            denied_actions = set(pol_rules.get("deny_action_kinds") or ()) if isinstance(pol_rules, dict) else set()
+            status_filter = filters.get("status")
+            restrictions = site["restrictions"] or {}
+            if (
+                port is None or origin != f"http://127.0.0.1:{port}" or len(active_site_rows) != 1
+                or pinned_origins.get(pinned_site_ids[0]) != origin or rrow["browser_mode"] != "local"
+                or not {"navigate", "observe", "read", "extract"}.issubset(site["capabilities"])
+                or any(node.get("kind") not in allowed_actions for node in nodes_list)
+                or {"navigate", "observe", "read", "extract"}.intersection(denied_actions)
+                or set(filters) - {"status"} or (status_filter is not None and not isinstance(status_filter, str))
+                or rrow["deadline"] <= datetime.now(UTC)
+            ):
+                self._block_run(
+                    conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
+                    reason_code="SCOPE_INVALIDATED", detail="R1 execution requires the authorized read-only local CRM fixture.",
+                )
+                return
+            next_scope = FixtureScope(
+                port=port, max_pages=min(int(limits.get("max_pages", 3)), int(restrictions.get("max_pages", 3))),
+                max_items=max_items, allowed_paths=tuple(restrictions.get("allowed_paths") or ()),
+                fields=tuple(str(f["key"]) for f in (output_spec.get("fields") or [])) or READABLE_FIELDS,
+                status_filter=status_filter, capture="screenshot" in site["capabilities"] and "screenshot" not in denied_actions,
+                timeout_seconds=min(int(limits.get("timeout_seconds", 20)), int(limits.get("max_browser_seconds", 20))),
+                field_types=tuple((str(f["key"]), str(f["type"])) for f in (output_spec.get("fields") or []))
+                or (("amount", "integer"),),
+            )
+            if prepare_only:
+                local_run.scope = next_scope
+                return
+            if local_run.scope != next_scope or local_run.result is None:
+                self._block_run(
+                    conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
+                    reason_code="RUNNER_NOT_CONNECTED", detail="The local fixture browser failed or its permitted scope changed.",
+                )
+                return
 
         # Transition queued -> running
         if rrow["status"] == "queued":
@@ -812,13 +897,13 @@ class WorkerEngine:
                     event_type="step.changed",
                     payload={"step_id": str(s_obs["id"]), "status": "completed", "ordinal": int(s_obs["ordinal"])},
                 )
-                self._write_checkpoint(conn, ws_id, run_id, seq, {"step": s_obs["node_key"], "adapter": ADAPTER_ID})
+                self._write_checkpoint(conn, ws_id, run_id, seq, {"step": s_obs["node_key"], "adapter": adapter_id})
         complete_agent_subtask(
             conn,
             workspace_id=ws_id,
             subtask_id=planner_subtask_id,
             status="completed",
-            result={"stage": "observe", "origin": origin, "adapter": ADAPTER_ID},
+            result={"stage": "observe", "origin": origin, "adapter": adapter_id},
         )
 
         # Safe cancellation boundary between steps
@@ -836,12 +921,12 @@ class WorkerEngine:
             step_id=UUID(str(extract_step_id)) if extract_step_id else None,
             parent_id=planner_subtask_id,
         )
-        records, expected_count, limitations = extract_synthetic_crm_records(
-            origin=origin,
-            goal=pinned_goal,
-            output_spec=output_spec,
-            max_items=max_items,
-        )
+        if local_run is not None and local_run.result is not None:
+            records, expected_count, limitations = local_run.result.records, local_run.result.expected_count, local_run.result.limitations
+        else:
+            records, expected_count, limitations = extract_synthetic_crm_records(
+                origin=origin, goal=pinned_goal, output_spec=output_spec, max_items=max_items,
+            )
 
         field_schema = output_spec.get("fields") or [
             {"key": "enquiry_id", "label": "Enquiry ID", "type": "string", "required": True},
@@ -849,6 +934,29 @@ class WorkerEngine:
             {"key": "status", "label": "Status", "type": "string", "required": True},
             {"key": "amount", "label": "Amount", "type": "integer", "required": False},
         ]
+
+        if local_run is not None and local_run.result is not None and local_run.result.screenshot is not None:
+            screenshot = local_run.result.screenshot
+            key, size, digest = self.artifact_store.put_bytes(ws_id, screenshot, ext="png")
+            artifact_id = conn.execute(
+                text(
+                    "INSERT INTO zo.artifacts (workspace_id, owner_id, kind, storage_backend, object_key, "
+                    "media_type, bytes, digest, privacy, status, expires_at) "
+                    "VALUES (:ws, :owner, 'screenshot', 'local', :key, 'image/png', :size, :digest, "
+                    "'internal', 'ready', now() + interval '1 hour') RETURNING id"
+                ),
+                {"ws": ws_id, "owner": rrow["owner_id"], "key": key, "size": size, "digest": digest},
+            ).scalar_one()
+            conn.execute(
+                text(
+                    "INSERT INTO zo.evidence (workspace_id, run_id, artifact_id, kind, source_ref, digest, captured_at) "
+                    "VALUES (:ws, :run, :artifact, 'playwright_fixture_screenshot', CAST(:source AS jsonb), :digest, now())"
+                ),
+                {
+                    "ws": ws_id, "run": run_id, "artifact": artifact_id, "digest": digest,
+                    "source": json.dumps({"origin": origin, "page_ref": "/index.html", "observed_at": datetime.now(UTC).isoformat()}),
+                },
+            )
 
         # Ensure single dataset per run (idempotent on worker restart)
         ds_row = conn.execute(
@@ -940,13 +1048,14 @@ class WorkerEngine:
                 text(
                     "INSERT INTO zo.evidence "
                     "(workspace_id, run_id, item_id, kind, source_ref, digest, captured_at) "
-                    "VALUES (:ws, :rid, :iid, 'synthetic_dom_extract', CAST(:sr AS jsonb), :dig, now()) "
+                    "VALUES (:ws, :rid, :iid, :kind, CAST(:sr AS jsonb), :dig, now()) "
                     "RETURNING id"
                 ),
                 {
                     "ws": str(ws_id),
                     "rid": str(run_id),
                     "iid": str(item_id),
+                    "kind": "playwright_dom_extract" if local_run is not None else "synthetic_dom_extract",
                     "sr": json.dumps(src_ref),
                     "dig": ev_digest,
                 },
@@ -1043,7 +1152,9 @@ class WorkerEngine:
             final_verif = "fail"
             final_status = "partial" if verified_count > 0 else "failed"
             ds_status = "partial"
-        elif unknown_count > 0 or len(all_missing) > 0:
+        elif unknown_count > 0 or len(all_missing) > 0 or (
+            local_run is not None and (expected_count is None or expected_count != len(records))
+        ):
             final_verif = "unknown"
             final_status = "partial"
             ds_status = "partial"

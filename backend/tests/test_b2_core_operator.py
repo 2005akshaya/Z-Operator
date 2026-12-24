@@ -19,7 +19,9 @@ from z_operator.main import create_app
 from z_operator.worker.engine import WorkerEngine
 
 
-def _setup_operator_workspace(client: TestClient) -> tuple[str, str, str, str]:
+def _setup_operator_workspace(
+    client: TestClient, *, origin: str = "http://127.0.0.1:4173", screenshot: bool = False,
+) -> tuple[str, str, str, str]:
     """Register user, login, create workspace, add operator role, register synthetic CRM site.
 
     Returns (workspace_id, csrf_token, site_id, member_id).
@@ -65,9 +67,9 @@ def _setup_operator_workspace(client: TestClient) -> tuple[str, str, str, str]:
         f"/api/v1/workspaces/{ws_id}/sites",
         headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-site-{uuid4()}"},
         json={
-            "origin": "http://127.0.0.1:4173",
+            "origin": origin,
             "label": "Synthetic CRM Fixture",
-            "capabilities": ["navigate", "observe", "read", "extract"],
+            "capabilities": ["navigate", "observe", "read", "extract"] + (["screenshot"] if screenshot else []),
             "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/"]},
         },
     )

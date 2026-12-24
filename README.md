@@ -5,13 +5,15 @@
 
 > **Current Verified Baseline:**
 > - **Frontend (`src/`):** Milestones 1–5 + Hardening + B3–B7 Wire Contract Alignment verified (`49` screen groups, `71` routes, `30` feature mappings, `63/63` passing Vitest tests, Playwright responsive/a11y/E2E).
-> - **Backend (`backend/`):** Phase 6 **B1–B7 Complete** verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, migrations `0001–0007`, **203/203** mounted normative REST endpoints, authenticated `/ws/events`, standalone `python -m z_operator.worker` runtime-wired for due schedules/goals/subtasks/deletions, LangGraph planner, provider-neutral router with `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` default, atomic quotas, hardened voice pipeline, guarded execution/approvals/simulations/exceptions/recovery, form mappings, browser session/auth-handoff foundations, opaque credentials/grants, device pairing/runner protocol foundations, workflows/versions/templates, consent-scoped recordings, discovery candidates, teach-by-correction, site-scoped skills, schedules/DST/misfire/signed webhooks, digital employees, finite goal monitoring, bounded agent subtasks, deduplicated in-app notifications, exact `Decimal` ROI/usage/4-format exports, and retry-safe retention deletions; `43/43` real-PG tests + live HTTP smoke). Live AI/ASR providers, external email/webhook deliveries, cloud vault secrets, `/ws/runner`, and native browser/MV3 runner (`R0–R4`) remain gated until approved.
+> - **Backend (`backend/`):** Phase 6 **B1–B7 Complete** verified on real native PostgreSQL 16.8 (`90/90` tables, `85` FORCE RLS tables, `7` least-privilege roles, migrations `0001–0007`, **203/203** mounted normative REST endpoints, authenticated `/ws/events`, standalone `python -m z_operator.worker` runtime-wired for due schedules/goals/subtasks/deletions, LangGraph planner, provider-neutral router with `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` default, atomic quotas, hardened voice pipeline, guarded execution/approvals/simulations/exceptions/recovery, form mappings, browser session/auth-handoff foundations, opaque credentials/grants, device pairing/runner protocol foundations, workflows/versions/templates, consent-scoped recordings, discovery candidates, teach-by-correction, site-scoped skills, schedules/DST/misfire/signed webhooks, digital employees, finite goal monitoring, bounded agent subtasks, deduplicated in-app notifications, exact `Decimal` ROI/usage/4-format exports, and retry-safe retention deletions; `43/43` real-PG tests + live HTTP smoke). Live AI/ASR providers, external email/webhook deliveries, cloud vault secrets, `/ws/runner`, external browser execution, and native MV3 integration remain gated.
 
 ---
 
 ## Architecture & Authoritative Specifications
 
-The R0 runner work is documented in [Runner protocol and environment](./docs/decisions/runner-r0-preflight.md). It covers device proof, HTTP connection messages, and the browser-free attempt journal. Native browser execution remains an R1 gate.
+The R0 runner work is documented in [Runner protocol and environment](./docs/decisions/runner-r0-preflight.md). It covers device proof, HTTP connection messages, and the browser-free attempt journal.
+
+The [R1 local Chromium fixture](./docs/decisions/runner-r1-local-engine.md) describes the opt-in read-only browser path, local setup, and remaining acceptance checks.
 
 Internal specification documents (Documents 01–14) are stored outside `public/` under [`docs/specs/`](./docs/specs/) so they are never bundled or served as public production assets:
 

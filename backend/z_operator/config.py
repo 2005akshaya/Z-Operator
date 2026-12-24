@@ -46,6 +46,8 @@ class Settings(BaseSettings):
     # enable explicitly only in isolated test or teaching mode.
     zo_allow_synthetic_adapters: bool = False
     zo_allow_live_providers: bool = False
+    # Opt in only on an isolated local fixture stack. No external origins are accepted.
+    zo_r1_fixture_port: int | None = Field(default=None, ge=1024, le=65535)
 
     @field_validator("zo_free_only")
     @classmethod
