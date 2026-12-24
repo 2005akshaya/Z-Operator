@@ -11,6 +11,7 @@ Handles typed requests from the allowlisted MV3 extension over Chrome Native Mes
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 import urllib.error
@@ -186,7 +187,10 @@ class NativeCompanionHost:
 
 
 def run_stdio_loop(keystore_path: Path | None = None) -> int:
-    store_path = keystore_path or (Path.home() / "AppData" / "Local" / "z-operator" / "companion-identity.dpapi.json")
+    configured_path = os.environ.get("ZO_NATIVE_KEYSTORE_PATH")
+    store_path = keystore_path or (Path(configured_path) if configured_path else (
+        Path.home() / "AppData" / "Local" / "z-operator" / "companion-identity.dpapi.json"
+    ))
     host = NativeCompanionHost(ProtectedKeyStore(store_path))
     stdin = sys.stdin.buffer
     stdout = sys.stdout.buffer

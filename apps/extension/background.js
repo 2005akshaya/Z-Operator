@@ -128,7 +128,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     // 2. Popup control messages (must come from our own extension page, never a content script)
-    if (sender.id !== chrome.runtime.id || sender.tab) {
+    if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL('popup.html')) {
       sendResponse({ ok: false, code: 'HOSTILE_CONTROL_SENDER' });
       return;
     }

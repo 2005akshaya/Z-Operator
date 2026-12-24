@@ -41,6 +41,8 @@ Internal specification documents (Documents 01–14) are stored outside `public/
 
 ## Local Startup Instructions (Reproducible Stack)
 
+For a fresh Windows pilot, follow the [D1 local pilot runbook](./docs/decisions/deployment-d1-local-pilot.md). It covers an isolated PostgreSQL cluster, the compiled same-origin UI, Chromium and native companion setup, and the verified rehearsal results.
+
 ### 1. Database (Native PostgreSQL 16+, Loopback-Only)
 
 Start the local PostgreSQL 16 cluster bound to `127.0.0.1:5432`:
