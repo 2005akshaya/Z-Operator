@@ -349,29 +349,3 @@ class DeviceTokenDTO(StrictModel):
 
 class DeviceTokenRenewRequest(StrictModel):
     token: str = Field(min_length=16, max_length=512)
-
-
-class RunnerEnvelopeDTO(StrictModel):
-    v: int = 1
-    message_id: UUID
-    session_id: UUID | None = None
-    seq: int = Field(ge=1)
-    kind: str = Field(min_length=1, max_length=64)
-    correlation_id: UUID
-    payload: dict[str, Any] = Field(default_factory=dict)
-
-
-class RunnerMessageDTO(StrictModel):
-    id: UUID
-    workspace_id: UUID
-    created_at: datetime
-    device_id: UUID
-    session_id: UUID | None = None
-    message_id: UUID
-    direction: Literal["inbound", "outbound"]
-    seq: int
-    kind: str
-    payload_digest: str
-    correlation_id: UUID
-    result_code: str | None = None
-    received_at: datetime | None = None

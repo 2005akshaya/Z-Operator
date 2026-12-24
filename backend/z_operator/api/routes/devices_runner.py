@@ -24,6 +24,7 @@ from z_operator.api.dependencies import (
 )
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
+from z_operator.application.runner_protocol import verify_pairing_proof
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     DeviceDTO,
@@ -32,15 +33,15 @@ from z_operator.contracts.b4 import (
     PairingChallengeDTO,
     PairingCreateRequest,
     PairingExchangeRequest,
-    RunnerEnvelopeDTO,
-    RunnerMessageDTO,
 )
+from z_operator.contracts.runner import MAX_REVISION, Revision, RunnerAck, RunnerEnvelope, RunnerPoll
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["devices-runner"])
 
 _MOCK_KEY_RE = re.compile(r"^(ed25519-(extension|companion|preview)-pub|ed25519:local-pilot-demo-public-key)", re.IGNORECASE)
 _MOCK_SIG_RE = re.compile(r"^sig-(verified-local|preview-verified)$", re.IGNORECASE)
+_PUBLIC_KEY_RE = re.compile(r"ed25519:[0-9a-f]{64}")
 
 
 def _req_id(request: Request) -> str | None:
@@ -61,11 +62,14 @@ def _authenticate_device_token(
                 "SELECT dt.device_id, dt.scopes, dt.expires_at, dt.revoked_at, d.status "
                 "FROM zo.device_tokens dt "
                 "JOIN zo.devices d ON d.workspace_id = dt.workspace_id AND d.id = dt.device_id "
-                "WHERE dt.workspace_id = :ws AND dt.token_hash = :th"
+                "WHERE dt.workspace_id = :ws AND dt.token_hash = :th AND dt.audience = 'runner'"
             ),
             {"ws": str(workspace_id), "th": tok_hash},
         ).mappings().first()
-    if row is None or row["revoked_at"] is not None or row["status"] != "active" or row["expires_at"] <= datetime.now(UTC):
+    if (
+        row is None or row["revoked_at"] is not None or row["status"] != "active"
+        or row["expires_at"] <= datetime.now(UTC) or "runner.v1" not in (row["scopes"] or [])
+    ):
         raise ApiProblem(status=401, code="UNAUTHORIZED", title="Invalid device token", detail="Device token is invalid, revoked, or expired.")
     return row["device_id"], [str(s) for s in (row["scopes"] or [])]
 
@@ -132,6 +136,11 @@ def create_device_pairing(
             title="Mock pairing key rejected",
             detail="Synthetic/fixture public keys cannot be paired against the HTTP control plane.",
         )
+    if not _PUBLIC_KEY_RE.fullmatch(payload.public_key):
+        raise ApiProblem(
+            status=400, code="INVALID_PUBLIC_KEY", title="Invalid pairing key",
+            detail="Use an Ed25519 public key encoded as ed25519: followed by 64 lowercase hex characters.",
+        )
     canonical_req = payload.model_dump(mode="json")
 
     with db.tenant_tx(
@@ -156,6 +165,7 @@ def create_device_pairing(
                 "INSERT INTO zo.devices "
                 "(workspace_id, owner_id, kind, name, public_key, capabilities, protocol_version, status) "
                 "VALUES (:ws, :own, :k, :nm, :pk, CAST(:cap AS jsonb), :pv, 'pending') "
+                "ON CONFLICT (workspace_id, public_key) DO NOTHING "
                 "RETURNING id"
             ),
             {
@@ -167,7 +177,12 @@ def create_device_pairing(
                 "cap": json.dumps(payload.capabilities),
                 "pv": payload.protocol_version,
             },
-        ).mappings().one()
+        ).mappings().first()
+        if dev is None:
+            raise ApiProblem(
+                status=409, code="DEVICE_KEY_ALREADY_REGISTERED", title="Device key already registered",
+                detail="Use a new device key when starting a new pairing.",
+            )
         dev_id: UUID = dev["id"]
 
         challenge = secrets.token_hex(24)
@@ -307,7 +322,7 @@ def approve_device_pairing(
     return dto
 
 
-@router.post("/devices/pairings/{pairing_id}/exchange", status_code=201, response_model=DeviceTokenDTO)
+@router.post("/devices/pairings/{pairing_id}/exchange", response_model=DeviceTokenDTO)
 def exchange_device_pairing(
     workspace_id: UUID,
     pairing_id: UUID,
@@ -351,10 +366,22 @@ def exchange_device_pairing(
                 title="Challenge or key mismatch",
                 detail="Pairing proof does not match approved challenge.",
             )
+        if not verify_pairing_proof(
+            workspace_id=workspace_id,
+            pairing_id=pairing_id,
+            challenge=payload.challenge,
+            public_key=payload.public_key,
+            signature=payload.signature,
+            client_nonce=payload.client_nonce,
+        ):
+            raise ApiProblem(
+                status=403, code="INVALID_SIGNATURE", title="Pairing proof rejected",
+                detail="The device did not prove possession of the approved key.",
+            )
 
         raw_token = f"zod_{secrets.token_urlsafe(36)}"
         exp = now_utc + timedelta(hours=24)
-        scopes = ["runner.messages", "runner.artifacts"]
+        scopes = ["runner.messages", "runner.artifacts", "runner.v1"]
         conn.execute(
             text("UPDATE zo.pairing_requests SET consumed_at = now() WHERE workspace_id = :ws AND id = :pid"),
             {"ws": str(workspace_id), "pid": str(pairing_id)},
@@ -395,11 +422,14 @@ def renew_device_token(
                 "SELECT dt.id, dt.device_id, dt.audience, dt.scopes, dt.expires_at, dt.revoked_at, d.status "
                 "FROM zo.device_tokens dt "
                 "JOIN zo.devices d ON d.workspace_id = dt.workspace_id AND d.id = dt.device_id "
-                "WHERE dt.workspace_id = :ws AND dt.token_hash = :th FOR UPDATE OF dt"
+                "WHERE dt.workspace_id = :ws AND dt.token_hash = :th AND dt.audience = 'runner' FOR UPDATE OF dt"
             ),
             {"ws": str(workspace_id), "th": tok_hash},
         ).mappings().first()
-        if cur is None or cur["revoked_at"] is not None or cur["status"] != "active" or cur["expires_at"] <= now_utc:
+        if (
+            cur is None or cur["revoked_at"] is not None or cur["status"] != "active"
+            or cur["expires_at"] <= now_utc or "runner.v1" not in (cur["scopes"] or [])
+        ):
             raise ApiProblem(status=401, code="UNAUTHORIZED", title="Invalid device token", detail="Token cannot be renewed.")
 
         new_token = f"zod_{secrets.token_urlsafe(36)}"
@@ -489,102 +519,104 @@ def revoke_device(
     return Response(status_code=204)
 
 
-@router.post("/runner/messages", status_code=201, response_model=RunnerMessageDTO)
+@router.post("/runner/messages", response_model=RunnerAck, response_model_exclude_none=True)
 def post_runner_message(
     workspace_id: UUID,
-    payload: RunnerEnvelopeDTO,
+    payload: RunnerEnvelope,
     authorization: str | None = Header(default=None, alias="Authorization"),
     db: DatabaseRegistry = Depends(get_db_registry),
-) -> RunnerMessageDTO:
-    """Device-authenticated RunnerEnvelope ingress persisted to append-only zo.runner_messages."""
-    device_id, _ = _authenticate_device_token(db, workspace_id, authorization)
-    pdig = canonical_json_sha256(payload.payload)
+) -> RunnerAck:
+    """Persist R0 connection messages and acknowledge exact retries."""
+    device_id, scopes = _authenticate_device_token(db, workspace_id, authorization)
+    if payload.workspace_id != workspace_id or payload.device_id != device_id or "runner.messages" not in scopes:
+        raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
+                         detail="The envelope must match the authenticated device and workspace.")
+    if payload.type not in {"hello", "heartbeat"}:
+        raise ApiProblem(status=503, code="RUNNER_NOT_CONNECTED", title="Runner operation gated",
+                         detail="R0 accepts connection messages only.")
+    digest = canonical_json_sha256(payload.model_dump(mode="json"))
+    seq = int(payload.seq)
+    params = {"ws": workspace_id, "device": device_id, "message": payload.message_id, "seq": seq}
+    now = datetime.now(UTC)
     with db.worker_tx(workspace_id=workspace_id) as conn:
-        row = conn.execute(
+        device = conn.execute(
+            text("SELECT status, public_key FROM zo.devices WHERE workspace_id = :ws AND id = :device FOR UPDATE"),
+            params,
+        ).mappings().one()
+        if device["status"] != "active":
+            raise ApiProblem(status=401, code="UNAUTHORIZED", title="Inactive runner", detail="Device is inactive.")
+        fingerprint = hashlib.sha256(bytes(device["public_key"])).hexdigest()[:16].upper()
+        if payload.type == "hello" and payload.payload["fingerprint"] != fingerprint:
+            raise ApiProblem(status=403, code="SCOPE_DENIED", title="Fingerprint mismatch",
+                             detail="The device fingerprint does not match the approved device.")
+        if payload.type == "heartbeat" and payload.payload["active_session_ids"]:
+            raise ApiProblem(status=503, code="RUNNER_NOT_CONNECTED", title="Runner sessions gated",
+                             detail="R0 does not own active browser sessions.")
+        existing = conn.execute(
+            text(
+                "SELECT message_id, seq, payload_digest FROM zo.runner_messages "
+                "WHERE workspace_id = :ws AND device_id = :device "
+                "AND (message_id = :message OR (direction = 'inbound' AND seq = :seq))"
+            ),
+            params,
+        ).mappings().all()
+        ack = RunnerAck(ack_message_id=payload.message_id, ack_seq=payload.seq, status="accepted", server_time=now)
+        if existing:
+            if len(existing) == 1 and (
+                existing[0]["message_id"] == payload.message_id
+                and existing[0]["seq"] == seq
+                and bytes(existing[0]["payload_digest"]) == digest
+            ):
+                return ack.model_copy(update={"status": "duplicate"})
+            record_audit_event(
+                conn, workspace_id=workspace_id, actor_id=None, operation="runner.sequence.conflict",
+                resource_kind="device", resource_id=device_id, outcome="denied",
+                request_id=str(payload.correlation_id), details={"seq": payload.seq},
+            )
+            return ack.model_copy(update={"status": "rejected", "code": "RUNNER_SEQUENCE_CONFLICT"})
+        last_seq = conn.execute(
+            text(
+                "SELECT COALESCE(MAX(seq), 0) FROM zo.runner_messages "
+                "WHERE workspace_id = :ws AND device_id = :device AND direction = 'inbound'"
+            ),
+            params,
+        ).scalar_one()
+        if seq != last_seq + 1:
+            return ack.model_copy(update={"status": "rejected", "code": "RUNNER_SEQUENCE_GAP",
+                                          "expected_seq": str(last_seq + 1)})
+        conn.execute(
             text(
                 "INSERT INTO zo.runner_messages "
-                "(workspace_id, device_id, session_id, message_id, direction, seq, kind, payload_digest, correlation_id, result_code, received_at) "
-                "VALUES (:ws, :did, :sid, :mid, 'inbound', :seq, :k, :pdig, :corr, 'ACCEPTED', now()) "
-                "RETURNING id, workspace_id, created_at, device_id, session_id, message_id, "
-                "direction, seq, kind, payload_digest, correlation_id, result_code, received_at"
+                "(workspace_id, device_id, message_id, direction, seq, kind, payload_digest, "
+                "correlation_id, result_code, received_at) "
+                "VALUES (:ws, :device, :message, 'inbound', :seq, :kind, :digest, :correlation, 'ACCEPTED', :now)"
             ),
-            {
-                "ws": str(workspace_id),
-                "did": str(device_id),
-                "sid": str(payload.session_id) if payload.session_id else None,
-                "mid": str(payload.message_id),
-                "seq": payload.seq,
-                "k": payload.kind,
-                "pdig": pdig,
-                "corr": str(payload.correlation_id),
-            },
-        ).mappings().one()
-        conn.execute(
-            text("UPDATE zo.devices SET last_seen_at = now() WHERE workspace_id = :ws AND id = :did"),
-            {"ws": str(workspace_id), "did": str(device_id)},
+            {**params, "kind": payload.type, "digest": digest, "correlation": payload.correlation_id, "now": now},
         )
-    return RunnerMessageDTO(
-        id=row["id"],
-        workspace_id=row["workspace_id"],
-        created_at=row["created_at"],
-        device_id=row["device_id"],
-        session_id=row["session_id"],
-        message_id=row["message_id"],
-        direction=row["direction"],
-        seq=int(row["seq"]),
-        kind=str(row["kind"]),
-        payload_digest=bytes(row["payload_digest"]).hex(),
-        correlation_id=row["correlation_id"],
-        result_code=row["result_code"],
-        received_at=row["received_at"],
-    )
+        conn.execute(
+            text("UPDATE zo.devices SET last_seen_at = :now WHERE workspace_id = :ws AND id = :device"),
+            {**params, "now": now},
+        )
+    return ack
 
 
-@router.get("/runner/messages", response_model=PageResponse[RunnerMessageDTO])
+@router.get("/runner/messages", response_model=RunnerPoll)
 def list_runner_messages(
     workspace_id: UUID,
-    after_seq: int = Query(default=0, ge=0),
-    limit: int = Query(default=50, ge=1, le=200),
+    after_seq: Revision = Query(default="0"),
+    limit: int = Query(default=50, ge=1, le=100),
     authorization: str | None = Header(default=None, alias="Authorization"),
     db: DatabaseRegistry = Depends(get_db_registry),
-) -> PageResponse[RunnerMessageDTO]:
-    """Poll outbound/inbound RunnerEnvelope messages for the authenticated device."""
-    device_id, _ = _authenticate_device_token(db, workspace_id, authorization)
-    with db.worker_tx(workspace_id=workspace_id) as conn:
-        rows = conn.execute(
-            text(
-                "SELECT id, workspace_id, created_at, device_id, session_id, message_id, direction, "
-                "seq, kind, payload_digest, correlation_id, result_code, received_at "
-                "FROM zo.runner_messages WHERE workspace_id = :ws AND device_id = :did AND seq > :aseq "
-                "ORDER BY seq ASC LIMIT :lim"
-            ),
-            {"ws": str(workspace_id), "did": str(device_id), "aseq": after_seq, "lim": limit + 1},
-        ).mappings().all()
-
-    has_more = len(rows) > limit
-    return PageResponse[RunnerMessageDTO](
-        items=[
-            RunnerMessageDTO(
-                id=r["id"],
-                workspace_id=r["workspace_id"],
-                created_at=r["created_at"],
-                device_id=r["device_id"],
-                session_id=r["session_id"],
-                message_id=r["message_id"],
-                direction=r["direction"],
-                seq=int(r["seq"]),
-                kind=str(r["kind"]),
-                payload_digest=bytes(r["payload_digest"]).hex(),
-                correlation_id=r["correlation_id"],
-                result_code=r["result_code"],
-                received_at=r["received_at"],
-            )
-            for r in rows[:limit]
-        ],
-        next_cursor=None,
-        has_more=has_more,
-    )
-
+) -> RunnerPoll:
+    """R0 has no outbound command producer. Never return inbound ledger rows."""
+    _, scopes = _authenticate_device_token(db, workspace_id, authorization)
+    if "runner.messages" not in scopes:
+        raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
+                         detail="The device token does not allow runner messages.")
+    if int(after_seq) > MAX_REVISION:
+        raise ApiProblem(status=400, code="BAD_REQUEST", title="Invalid sequence",
+                         detail="The cursor must fit a bigint.")
+    return RunnerPoll(items=[], last_seq="0")
 
 @router.post("/runner/artifacts", status_code=201)
 def upload_runner_artifact(

@@ -11,6 +11,8 @@
 
 ## Architecture & Authoritative Specifications
 
+The R0 runner work is documented in [Runner protocol and environment](./docs/decisions/runner-r0-preflight.md). It covers device proof, HTTP connection messages, and the browser-free attempt journal. Native browser execution remains an R1 gate.
+
 Internal specification documents (Documents 01–14) are stored outside `public/` under [`docs/specs/`](./docs/specs/) so they are never bundled or served as public production assets:
 
 - `docs/specs/01_Z-Operator_PRD_03d9602c.md` — Product Requirements (F01–F30, SYS01–SYS12)

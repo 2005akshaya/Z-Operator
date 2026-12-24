@@ -6,10 +6,11 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import sha256_bytes
+from z_operator.api.security import canonical_json_bytes, sha256_bytes
 from z_operator.application.guarded_execution import (
     consume_grant_and_execute_synthetic_write,
     submit_action_proposal,
@@ -645,7 +646,8 @@ def test_b4_sessions_forms_credentials_devices_runner_and_136_endpoint_inventory
             headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-dmk-{uuid4()}"},
             json={"kind": "companion", "name": "Mock", "public_key": "ed25519-extension-pub-123"},
         ).status_code == 400
-        real_pub = f"ed25519:real-key-{secrets.token_hex(16)}"
+        private_key = Ed25519PrivateKey.generate()
+        real_pub = f"ed25519:{private_key.public_key().public_bytes_raw().hex()}"
         pr = op_c.post(
             f"/api/v1/workspaces/{ws_id}/devices/pairings",
             headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-dp-{uuid4()}"},
@@ -662,20 +664,69 @@ def test_b4_sessions_forms_credentials_devices_runner_and_136_endpoint_inventory
             json={},
         ).status_code == 200
 
-        ex = op_c.post(
-            f"/api/v1/workspaces/{ws_id}/devices/pairings/{pid_pair}/exchange",
-            json={"challenge": chal, "public_key": real_pub, "signature": f"ed25519sig:{secrets.token_hex(24)}", "client_nonce": "nonce-123456"},
-        )
-        assert ex.status_code == 201
+        exchange_path = f"/api/v1/workspaces/{ws_id}/devices/pairings/{pid_pair}/exchange"
+        proof = {"challenge": chal, "public_key": real_pub, "client_nonce": "nonce-123456"}
+        signed = canonical_json_bytes({
+            **proof, "purpose": "zoperator-runner-pairing-v1", "workspace_id": ws_id, "pairing_id": pid_pair,
+        })
+        wrong_proof = Ed25519PrivateKey.generate().sign(signed).hex()
+        assert op_c.post(exchange_path, json={**proof, "signature": f"ed25519sig:{wrong_proof}"}).status_code == 403
+        exchange_payload = {**proof, "signature": f"ed25519sig:{private_key.sign(signed).hex()}"}
+        ex = op_c.post(exchange_path, json=exchange_payload)
+        assert ex.status_code == 200
+        assert op_c.post(exchange_path, json=exchange_payload).status_code == 409
         dev_tok = ex.json()["token"]
 
-        rm = op_c.post(
-            f"/api/v1/workspaces/{ws_id}/runner/messages",
-            headers={"Authorization": f"Bearer {dev_tok}"},
-            json={"v": 1, "message_id": str(uuid4()), "seq": 1, "kind": "runner.heartbeat", "correlation_id": str(uuid4()), "payload": {"ok": True}},
+        expiring_key = Ed25519PrivateKey.generate()
+        expiring_public_key = f"ed25519:{expiring_key.public_key().public_bytes_raw().hex()}"
+        expiring = op_c.post(
+            f"/api/v1/workspaces/{ws_id}/devices/pairings",
+            headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-expiring-{uuid4()}"},
+            json={"kind": "companion", "name": "Expired Runner", "public_key": expiring_public_key},
         )
-        assert rm.status_code == 201
-        assert len(op_c.get(f"/api/v1/workspaces/{ws_id}/runner/messages", headers={"Authorization": f"Bearer {dev_tok}"}).json()["items"]) == 1
+        assert expiring.status_code == 201
+        expiring_pairing = expiring.json()["pairing_id"]
+        expiring_path = f"/api/v1/workspaces/{ws_id}/devices/pairings/{expiring_pairing}"
+        assert op_c.post(
+            f"{expiring_path}/approve",
+            headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-expiring-approve-{uuid4()}"},
+            json={},
+        ).status_code == 200
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            conn.execute(
+                text("UPDATE zo.pairing_requests SET expires_at = now() - interval '1 minute' WHERE id = :id"),
+                {"id": expiring_pairing},
+            )
+        expired_proof = {**proof, "challenge": expiring.json()["challenge"], "public_key": expiring_public_key}
+        expired_signed = canonical_json_bytes({
+            **expired_proof, "purpose": "zoperator-runner-pairing-v1", "workspace_id": ws_id,
+            "pairing_id": expiring_pairing,
+        })
+        expired_exchange = op_c.post(f"{expiring_path}/exchange", json={
+            **expired_proof, "signature": f"ed25519sig:{expiring_key.sign(expired_signed).hex()}",
+        })
+        assert expired_exchange.status_code == 409
+        assert expired_exchange.json()["code"] == "PAIRING_EXPIRED"
+
+        runner_path = f"/api/v1/workspaces/{ws_id}/runner/messages"
+        runner_headers = {"Authorization": f"Bearer {dev_tok}"}
+        envelope = {
+            "v": 1, "message_id": str(uuid4()), "seq": "1", "workspace_id": ws_id, "device_id": dev_id,
+            "session_id": None, "run_id": None, "job_id": None, "fence": None, "control_epoch": None,
+            "correlation_id": str(uuid4()), "sent_at": datetime.now(UTC).isoformat(), "type": "heartbeat",
+            "payload": {"active_session_ids": [], "last_received_seq": "0", "health": "ready", "capabilities": []},
+        }
+        assert op_c.post(runner_path, headers=runner_headers, json={**envelope, "device_id": str(uuid4())}).status_code == 403
+        assert op_c.post(runner_path, headers=runner_headers, json={**envelope, "seq": 1}).status_code == 422
+        gap = op_c.post(runner_path, headers=runner_headers, json={**envelope, "seq": "2"})
+        assert gap.json()["expected_seq"] == "1"
+        rm = op_c.post(runner_path, headers=runner_headers, json=envelope)
+        assert rm.status_code == 200
+        assert rm.json()["status"] == "accepted"
+        assert op_c.post(runner_path, headers=runner_headers, json=envelope).json()["status"] == "duplicate"
+        conflict = op_c.post(runner_path, headers=runner_headers, json={**envelope, "correlation_id": str(uuid4())})
+        assert conflict.json()["code"] == "RUNNER_SEQUENCE_CONFLICT"
+        assert op_c.get(runner_path, headers=runner_headers).json() == {"items": [], "last_seq": "0"}
 
         ren = op_c.post(f"/api/v1/workspaces/{ws_id}/devices/token/renew", json={"token": dev_tok})
         assert ren.status_code == 200
