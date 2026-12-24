@@ -122,3 +122,16 @@ Set-Location backend
 | `npm test` | Run Vitest unit, integration, and HTTP contract test suites (`63` tests). |
 | `npm run build` | Build production static bundle (`dist/`; locked to strict `http` mode). |
 | `node e2e/hardening.e2e.mjs` | Run Playwright responsive, accessibility (axe-core WCAG 2.2 AA), and E2E checks. |
+
+## Local Windows Pilot Packaging (`scripts/local/`, Phase 10 D0/D1)
+
+Loopback-only (`127.0.0.1`), `free_only=true` operational scripts verified on Windows PowerShell 5.1 + PostgreSQL 16.8:
+
+| Script | Purpose |
+|---|---|
+| `.\scripts\local\check-env.ps1` | Verify Git/Node/Python/.venv/Playwright/MV3/companion prerequisites and Git secret hygiene. |
+| `.\scripts\local\migrate.ps1` (`-TestDb`) | Run `alembic upgrade head` and verify `90` tables + `85` `FORCE RLS` tables. |
+| `.\scripts\local\smoke-local.ps1` | Build HTTP-mode UI (`VITE_API_MODE=http`), run MV3 security (`4/4`), OpenAPI `203/203`, and live I1 E2E (`9/9`). |
+| `.\scripts\local\start-local.ps1` | Start FastAPI (`127.0.0.1:8000`), standalone worker, and Vite HTTP preview (`127.0.0.1:4173`). |
+| `.\scripts\local\stop-local.ps1` | Stop tracked local stack processes cleanly (`backend/data/pids.json`). |
+| `.\scripts\local\backup-restore-rehearsal.ps1` (`-TestDb`) | Create timestamped backup in gitignored `backend/data/backups/` with SHA-256 checksum. |
