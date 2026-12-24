@@ -48,6 +48,12 @@ class Settings(BaseSettings):
     zo_allow_live_providers: bool = False
     # Opt in only on an isolated local fixture stack. No external origins are accepted.
     zo_r1_fixture_port: int | None = Field(default=None, ge=1024, le=65535)
+    # R4 Hybrid/Cloud Runner gate: disabled by default; never claims unsupported capabilities.
+    zo_allow_cloud_runner: bool = False
+    zo_cloud_browser_provider: Literal["none", "ephemeral_local_parity", "cloudflare_browser_run"] = "none"
+    zo_cloud_max_concurrent_sessions: int = Field(default=2, ge=1, le=10)
+    zo_cloudflare_account_id: str | None = None
+    zo_cloudflare_api_token: str | None = None
 
     @field_validator("zo_free_only")
     @classmethod

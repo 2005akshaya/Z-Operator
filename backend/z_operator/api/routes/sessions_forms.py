@@ -24,6 +24,7 @@ from z_operator.api.errors import ApiProblem
 from z_operator.api.security import parse_if_match
 from z_operator.application.events import emit_run_event
 from z_operator.application.guarded_execution import ensure_synthetic_device
+from z_operator.application.runner_hybrid import select_execution_plane
 from z_operator.config import get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
@@ -243,13 +244,10 @@ def create_run_session(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> BrowserSessionDTO | JSONResponse:
     require_capability(principal, "run.control", "run.start")
+    settings = get_settings()
     if payload.mode == "cloud":
-        raise ApiProblem(
-            status=403,
-            code="REMOTE_BROWSER_GATED",
-            title="Cloud browser sessions disabled",
-            detail="Remote cloud browser execution is gated to milestone R4 (P06).",
-        )
+        # Pre-check gate before acquiring DB lock (quota check happens inside tenant_tx below)
+        select_execution_plane(settings, requested_mode="cloud", active_cloud_sessions=0)
     expected_rev = parse_if_match(if_match)
     canonical_req = payload.model_dump(mode="json")
 
@@ -258,6 +256,18 @@ def create_run_session(
         member_id=principal.member_id,
         user_id=principal.session.user_id,
     ) as conn:
+        if payload.mode == "cloud":
+            active_cloud = int(
+                conn.execute(
+                    text(
+                        "SELECT COUNT(*) FROM zo.browser_sessions "
+                        "WHERE workspace_id = :ws AND mode = 'cloud'::zo.browser_mode "
+                        "AND status IN ('reserved', 'active', 'manual')"
+                    ),
+                    {"ws": str(principal.workspace_id)},
+                ).scalar_one()
+            )
+            select_execution_plane(settings, requested_mode="cloud", active_cloud_sessions=active_cloud)
         idem_key, req_digest, cached = check_idempotency(
             conn,
             workspace_id=principal.workspace_id,
