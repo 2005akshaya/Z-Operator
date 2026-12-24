@@ -198,7 +198,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         setActiveWorkspaceId(null);
         setServerMembership(null);
         setAuthStatus('unauthenticated');
-        if (isApiError(err)) {
+        if (isApiError(err) && !(activeBundle.mode === 'http' && err.status === 401 && err.problem.code === 'SESSION_EXPIRED')) {
           setLastAuthProblem(err.problem);
         }
       }
@@ -270,7 +270,11 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         setActiveWorkspaceId(null);
         setServerMembership(null);
         setAuthStatus('unauthenticated');
-        setLastAuthProblem(isApiError(err) ? err.problem : null);
+        const problem = isApiError(err) ? err.problem : null;
+        // A first visit can have no session cookie. Keep the sign-in screen clear.
+        setLastAuthProblem(bundle.mode === 'http' && problem?.status === 401 && problem.code === 'SESSION_EXPIRED'
+          ? null
+          : problem);
       }
     })();
     return () => {

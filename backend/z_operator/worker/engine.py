@@ -12,6 +12,9 @@ from sqlalchemy import Connection, text
 
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.events import emit_run_event
+from z_operator.application.fixture_write import execute_fixture_dispatch, prepare_fixture_approval
+from z_operator.application.fixture_write_browser import PAGE as FIXTURE_STATUS_PAGE
+from z_operator.application.fixture_write_browser import browser_fixture_status
 from z_operator.application.local_browser import ADAPTER_ID as LOCAL_BROWSER_ADAPTER_ID
 from z_operator.application.local_browser import READABLE_FIELDS, FixtureBrowserError, FixtureResult, FixtureScope, extract_fixture
 from z_operator.application.model_router import ModelRouter
@@ -61,6 +64,8 @@ class PermanentJobError(Exception):
 class LocalFixtureRun:
     scope: FixtureScope | None = None
     result: FixtureResult | None = None
+    write_requested: bool = False
+    observed_status: str | None = None
 
 
 class WorkerEngine:
@@ -213,6 +218,9 @@ class WorkerEngine:
     def execute_claimed(self, job: ClaimedJob) -> bool:
         """Execute a previously claimed job under its tenant worker_tx. Returns True if committed."""
         try:
+            if job.kind == "action.dispatch" and self.local_fixture_port is not None:
+                path = self.artifact_store.root.parent / "fixture-state" / f"{job.workspace_id}.sqlite"
+                return execute_fixture_dispatch(self.db, job, self.worker_id, self.local_fixture_port, path)
             local_run: LocalFixtureRun | None = None
             if job.kind == "run.execute" and self.local_fixture_port is not None:
                 local_run = LocalFixtureRun()
@@ -225,8 +233,15 @@ class WorkerEngine:
                     try:
                         # Chromium is never started while a database transaction is open.
                         bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
-                        local_run.result = asyncio.run(extract_fixture(bounded))
-                    except (FixtureBrowserError, ImportError):
+                        if local_run.write_requested:
+                            status_path = self.artifact_store.root.parent / "fixture-state" / f"{job.workspace_id}.sqlite"
+                            status_path.parent.mkdir(parents=True, exist_ok=True)
+                            local_run.observed_status = asyncio.run(browser_fixture_status(
+                                bounded.port, status_path, submit=False, budget=bounded.timeout_seconds,
+                            ))
+                        else:
+                            local_run.result = asyncio.run(extract_fixture(bounded))
+                    except (FixtureBrowserError, ImportError, OSError):
                         pass  # Finalization records a blocked run without accepting partial authority.
             with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
                 if local_run is not None and self._local_browser_lease_seconds(conn, job) <= 0:
@@ -662,7 +677,7 @@ class WorkerEngine:
 
         rrow = conn.execute(
             text(
-                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode "
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode, control_epoch "
                 "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -810,18 +825,30 @@ class WorkerEngine:
             denied_actions = set(pol_rules.get("deny_action_kinds") or ()) if isinstance(pol_rules, dict) else set()
             status_filter = filters.get("status")
             restrictions = site["restrictions"] or {}
+            write_requested = (
+                len(nodes_list) == 1 and nodes_list[0].get("kind") == "submit"
+                and nodes_list[0].get("site_id") == pinned_site_ids[0]
+                and set(nodes_list[0].get("arguments") or {}) == {"frozen_scope"}
+                and nodes_list[0].get("expected") == {
+                    "kind": "value_equals", "field": "status", "expected": "contacted", "timeout_ms": 5000,
+                }
+            )
+            required_actions = {"observe", "select", "submit"} if write_requested else {"navigate", "observe", "read", "extract"}
+            if write_requested:
+                allowed_actions = {"submit"}
             if (
                 port is None or origin != f"http://127.0.0.1:{port}" or len(active_site_rows) != 1
                 or pinned_origins.get(pinned_site_ids[0]) != origin or rrow["browser_mode"] != "local"
-                or not {"navigate", "observe", "read", "extract"}.issubset(site["capabilities"])
+                or not required_actions.issubset(site["capabilities"])
                 or any(node.get("kind") not in allowed_actions for node in nodes_list)
-                or {"navigate", "observe", "read", "extract"}.intersection(denied_actions)
+                or required_actions.intersection(denied_actions)
+                or (write_requested and not {"/", FIXTURE_STATUS_PAGE}.intersection(restrictions.get("allowed_paths") or []))
                 or set(filters) - {"status"} or (status_filter is not None and not isinstance(status_filter, str))
                 or rrow["deadline"] <= datetime.now(UTC)
             ):
                 self._block_run(
                     conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
-                    reason_code="SCOPE_INVALIDATED", detail="R1 execution requires the authorized read-only local CRM fixture.",
+                    reason_code="SCOPE_INVALIDATED", detail="R1 execution requires the authorized local CRM fixture and a supported plan.",
                 )
                 return
             next_scope = FixtureScope(
@@ -835,12 +862,34 @@ class WorkerEngine:
             )
             if prepare_only:
                 local_run.scope = next_scope
+                local_run.write_requested = write_requested
                 return
-            if local_run.scope != next_scope or local_run.result is None:
+            if (local_run.scope != next_scope or local_run.write_requested != write_requested
+                or (local_run.observed_status is None if write_requested else local_run.result is None)):
                 self._block_run(
                     conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
                     reason_code="RUNNER_NOT_CONNECTED", detail="The local fixture browser failed or its permitted scope changed.",
                 )
+                return
+            if write_requested:
+                if local_run.observed_status != "pending":
+                    self._block_run(
+                        conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
+                        reason_code="STALE_FIXTURE_TARGET", detail="The fixture record is no longer pending.",
+                    )
+                    return
+                if rrow["kind"] == "dry_run":
+                    conn.execute(text("UPDATE zo.runs SET status = 'completed', verification = 'pass', ended_at = now() "
+                                      "WHERE workspace_id = :ws AND id = :run"), {"ws": ws_id, "run": run_id})
+                    emit_run_event(conn, workspace_id=ws_id, run_id=run_id, event_type="run.state_changed",
+                                   payload={"status": "completed", "verification": "pass", "reason": "fixture_dry_run_no_write"},
+                                   bump_revision=True)
+                    return
+                write_step_id = conn.execute(text("SELECT id FROM zo.run_steps WHERE workspace_id = :ws AND run_id = :run"),
+                                             {"ws": ws_id, "run": run_id}).scalar_one()
+                prepare_fixture_approval(conn, workspace_id=ws_id, run_id=run_id, owner_id=rrow["owner_id"],
+                                         site_id=UUID(pinned_site_ids[0]), step_id=write_step_id, port=next_scope.port,
+                                         epoch=int(rrow["control_epoch"]))
                 return
 
         # Transition queued -> running

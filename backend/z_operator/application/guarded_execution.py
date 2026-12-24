@@ -23,6 +23,7 @@ from sqlalchemy import Connection, text
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application.events import emit_run_event
+from z_operator.application.fixture_write_browser import FIXTURE_CANDIDATE, PAGE
 from z_operator.config import get_settings
 
 WRITE_ACTION_KINDS: frozenset[str] = frozenset(
@@ -460,7 +461,7 @@ def mint_action_grant_for_approval(
     ar = conn.execute(
         text(
             "SELECT ar.id, ar.proposal_id, ar.decision_id, ar.digest, ar.diff, "
-            "ap.run_id, bs.device_id "
+            "ap.run_id, ap.action_kind, ap.target, bs.device_id "
             "FROM zo.approval_requests ar "
             "JOIN zo.action_proposals ap ON ap.workspace_id = ar.workspace_id AND ap.id = ar.proposal_id "
             "JOIN zo.browser_sessions bs ON bs.workspace_id = ap.workspace_id AND bs.id = ap.session_id "
@@ -472,17 +473,26 @@ def mint_action_grant_for_approval(
     raw_token = secrets.token_hex(32)
     diff_obj = ar["diff"] if isinstance(ar["diff"], dict) else {}
     control_epoch_val = max(1, int(diff_obj.get("control_epoch", 1)))
+    settings = get_settings()
+    port = settings.zo_r1_fixture_port
+    target = ar["target"]
+    managed_fixture = (
+        port is not None and settings.zo_plane == "local" and settings.zo_env != "production"
+        and ar["action_kind"] == "submit" and target.get("origin") == f"http://127.0.0.1:{port}"
+        and target.get("page_ref") == PAGE and target.get("candidate_id") == FIXTURE_CANDIDATE
+    )
     job_row = conn.execute(
         text(
             "INSERT INTO zo.jobs "
             "(workspace_id, kind, run_id, payload, status, attempts, max_attempts, fence, due_at, deadline, dedupe_key) "
-            "VALUES (:ws, 'action.dispatch', :rid, CAST(:pl AS jsonb), 'done', 0, 1, 0, now(), "
+            "VALUES (:ws, 'action.dispatch', :rid, CAST(:pl AS jsonb), :status, 0, 1, 0, now(), "
             "now() + interval '5 minutes', :dk) RETURNING id"
         ),
         {
             "ws": str(workspace_id),
             "rid": str(ar["run_id"]),
             "pl": json.dumps({"approval_id": str(approval_id), "proposal_id": str(ar["proposal_id"])}),
+            "status": "queued" if managed_fixture else "done",
             "dk": f"action.dispatch:{approval_id}",
         },
     ).mappings().one()

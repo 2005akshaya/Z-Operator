@@ -528,7 +528,17 @@ def post_runner_message(
 ) -> RunnerAck:
     """Persist R0 connection messages and acknowledge exact retries."""
     device_id, scopes = _authenticate_device_token(db, workspace_id, authorization)
-    if payload.workspace_id != workspace_id or payload.device_id != device_id or "runner.messages" not in scopes:
+    if "runner.messages" not in scopes:
+        raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
+                         detail="The device token does not allow runner messages.")
+    return persist_runner_connection_message(db, workspace_id, device_id, payload)
+
+
+def persist_runner_connection_message(
+    db: DatabaseRegistry, workspace_id: UUID, device_id: UUID, payload: RunnerEnvelope,
+) -> RunnerAck:
+    """Record a connection message after the transport authenticates its device."""
+    if payload.workspace_id != workspace_id or payload.device_id != device_id:
         raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
                          detail="The envelope must match the authenticated device and workspace.")
     if payload.type not in {"hello", "heartbeat"}:
@@ -608,15 +618,23 @@ def list_runner_messages(
     authorization: str | None = Header(default=None, alias="Authorization"),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> RunnerPoll:
-    """R0 has no outbound command producer. Never return inbound ledger rows."""
-    _, scopes = _authenticate_device_token(db, workspace_id, authorization)
+    """Replay safe, typed outbound connection responses for this device only."""
+    device_id, scopes = _authenticate_device_token(db, workspace_id, authorization)
     if "runner.messages" not in scopes:
         raise ApiProblem(status=403, code="SCOPE_DENIED", title="Runner scope denied",
                          detail="The device token does not allow runner messages.")
     if int(after_seq) > MAX_REVISION:
         raise ApiProblem(status=400, code="BAD_REQUEST", title="Invalid sequence",
                          detail="The cursor must fit a bigint.")
-    return RunnerPoll(items=[], last_seq="0")
+    with db.worker_tx(workspace_id=workspace_id) as conn:
+        rows = conn.execute(text(
+            "SELECT o.payload, rm.seq FROM zo.runner_messages rm JOIN zo.outbox o ON o.workspace_id = rm.workspace_id "
+            "AND o.aggregate_id = rm.device_id AND o.dedupe_key = 'runner.response:' || CAST(rm.message_id AS text) "
+            "WHERE rm.workspace_id = :ws AND rm.device_id = :device AND rm.direction = 'outbound' "
+            "AND o.kind = 'runner.response' AND rm.seq > :after ORDER BY rm.seq LIMIT :limit"
+        ), {"ws": workspace_id, "device": device_id, "after": int(after_seq), "limit": limit}).mappings().all()
+    return RunnerPoll(items=[RunnerEnvelope.model_validate(row["payload"]) for row in rows],
+                      last_seq=str(rows[-1]["seq"]) if rows else after_seq)
 
 @router.post("/runner/artifacts", status_code=201)
 def upload_runner_artifact(

@@ -37,6 +37,7 @@ def _register_and_login(client: TestClient, email: str, name: str) -> tuple[str,
 def _bootstrap_b4_workspace_with_approver(
     app: object,
     db_registry: DatabaseRegistry,
+    *, origin: str = "http://127.0.0.1:4173", workflow_editor: bool = False,
 ) -> tuple[TestClient, TestClient, str, str, str, str, str, str, str]:
     """Create workspace with an Owner/Operator and a separate independent Approver member."""
     owner_client = TestClient(app, base_url="http://127.0.0.1:8000")  # type: ignore[arg-type]
@@ -58,7 +59,8 @@ def _bootstrap_b4_workspace_with_approver(
     assert owner_client.put(
         f"/api/v1/workspaces/{ws_id}/members/{owner_mid}/roles",
         headers={"X-CSRF-Token": owner_csrf, "If-Match": '"1"'},
-        json={"role_ids": [roles["owner"], roles["operator"], roles["approver"]]},
+        json={"role_ids": [roles["owner"], roles["operator"], roles["approver"]]
+              + ([roles["workflow_editor"]] if workflow_editor else [])},
     ).status_code == 200
 
     # Local-only secure bootstrap: invitation tokens are never delivered over HTTP, so tests seed a known hash
@@ -92,9 +94,9 @@ def _bootstrap_b4_workspace_with_approver(
             f"/api/v1/workspaces/{ws_id}/sites",
             headers={"X-CSRF-Token": owner_csrf, "Idempotency-Key": f"idem-b4-site-{uuid4()}"},
             json={
-                "origin": "http://127.0.0.1:4173",
+                "origin": origin,
                 "label": "Synthetic Mutable CRM",
-                "capabilities": ["navigate", "observe", "read", "extract", "type", "click", "submit"],
+                "capabilities": ["navigate", "observe", "read", "extract", "type", "click", "select", "submit"],
                 "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/"]},
             },
         ).json()["id"]
@@ -103,7 +105,8 @@ def _bootstrap_b4_workspace_with_approver(
 
 
 def _create_planned_run(
-    client: TestClient, worker: WorkerEngine, ws_id: str, csrf: str, site_id: str
+    client: TestClient, worker: WorkerEngine, ws_id: str, csrf: str, site_id: str,
+    *, workflow_version: str | None = None, kind: str = "real",
 ) -> tuple[str, str, str]:
     tid = str(
         client.post(
@@ -115,7 +118,7 @@ def _create_planned_run(
     op = client.post(
         f"/api/v1/workspaces/{ws_id}/tasks/{tid}/plan",
         headers={"X-CSRF-Token": csrf, "If-Match": '"1"', "Idempotency-Key": f"idem-p-{uuid4()}"},
-        json={"expected_intent_revision": "1"},
+        json={"expected_intent_revision": "1", "workflow_version_id": workflow_version},
     ).json()["operation_id"]
     worker.drain()
     pid = str(client.get(f"/api/v1/workspaces/{ws_id}/operations/{op}").json()["result_resource_id"])
@@ -133,7 +136,7 @@ def _create_planned_run(
                 "task_id": tid,
                 "plan_id": pid,
                 "plan_digest": dig,
-                "kind": "real",
+                "kind": kind,
                 "deadline": (datetime.now(UTC) + timedelta(minutes=20)).isoformat(),
             },
         ).json()["id"]
@@ -727,6 +730,33 @@ def test_b4_sessions_forms_credentials_devices_runner_and_136_endpoint_inventory
         conflict = op_c.post(runner_path, headers=runner_headers, json={**envelope, "correlation_id": str(uuid4())})
         assert conflict.json()["code"] == "RUNNER_SEQUENCE_CONFLICT"
         assert op_c.get(runner_path, headers=runner_headers).json() == {"items": [], "last_seq": "0"}
+
+        tickets_path = f"/api/v1/workspaces/{ws_id}/stream-tickets"
+        ws_path = f"/api/v1/workspaces/{ws_id}/ws/runner"
+        assert op_c.post(tickets_path, headers={"X-CSRF-Token": op_csrf}, json={"audience": "runner"}).status_code == 401
+        ticket_response = op_c.post(tickets_path, headers=runner_headers, json={"audience": "runner"})
+        assert ticket_response.status_code == 201
+        ticket_frame = {"v": 1, "type": "auth", "ticket": ticket_response.json()["ticket"]}
+        with TestClient(app, client=("127.0.0.1", 50000)) as native:
+            with native.websocket_connect(ws_path) as socket:
+                socket.send_json(ticket_frame)
+                socket.send_json({
+                    **envelope, "type": "hello", "seq": "2", "message_id": str(uuid4()),
+                    "payload": {"protocol_min": 1, "protocol_max": 1, "capabilities": [],
+                                "fingerprint": pr.json()["fingerprint"], "last_received_seq": "0", "last_sent_seq": "1"},
+                })
+                welcome = socket.receive_json()
+                assert welcome["type"] == "welcome"
+                assert welcome["seq"] == "1"
+                assert welcome["device_id"] == dev_id
+                heartbeat = {**envelope, "seq": "3", "message_id": str(uuid4())}
+                socket.send_json(heartbeat)
+                assert socket.receive_json()["type"] == "heartbeat_ack"
+                socket.send_json(heartbeat)
+                assert socket.receive_json()["payload"]["status"] == "duplicate"
+            with native.websocket_connect(ws_path) as socket:
+                socket.send_json(ticket_frame)
+                assert socket.receive()["code"] == 1008
 
         ren = op_c.post(f"/api/v1/workspaces/{ws_id}/devices/token/renew", json={"token": dev_tok})
         assert ren.status_code == 200

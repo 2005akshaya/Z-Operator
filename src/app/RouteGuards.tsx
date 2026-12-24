@@ -37,7 +37,11 @@ export const RoleGuard: React.FC<{
   allowedRoles: ActorRoleKey[];
   children: React.ReactNode;
 }> = ({ allowedRoles, children }) => {
-  const { roles } = useApp();
+  const { authStatus, isPreviewMode, activeWorkspaceId, roles } = useApp();
+
+  if (authStatus === 'authenticated' && !isPreviewMode && !activeWorkspaceId) {
+    return <Navigate to="/workspaces" replace />;
+  }
 
   if (!hasRoleAccess(roles, allowedRoles)) {
     return <Navigate to="/403" replace />;
