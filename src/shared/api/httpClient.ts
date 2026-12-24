@@ -2334,7 +2334,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
-      z.array(WorkflowVersionSchema),
+      createArrayOrPageSchema(WorkflowVersionSchema),
       { opts },
     );
   }

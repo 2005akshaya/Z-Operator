@@ -16,12 +16,15 @@ from z_operator.api.routes import (
     health,
     models,
     outputs,
+    recordings_discovery,
     runs,
     sessions_forms,
     simulations_recovery,
+    skills_corrections,
     streams,
     tasks,
     voice,
+    workflows,
     workspace,
 )
 from z_operator.config import Settings, get_settings
@@ -32,7 +35,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     app = FastAPI(
         title="Z-Operator Control Plane API",
-        version="1.1.0-b4",
+        version="1.1.0-b5",
         openapi_url="/api/v1/openapi.json",
         docs_url="/api/v1/docs" if cfg.zo_env != "production" else None,
         redoc_url=None,
@@ -84,6 +87,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(sessions_forms.router)
     app.include_router(credentials.router)
     app.include_router(devices_runner.router)
+    app.include_router(workflows.router)
+    app.include_router(recordings_discovery.router)
+    app.include_router(skills_corrections.router)
 
     return app
 

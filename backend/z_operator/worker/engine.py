@@ -277,64 +277,139 @@ class WorkerEngine:
         pol_rules = pol_row["rules"] if isinstance(pol_row["rules"], dict) else {}
         deny_kinds = [str(k) for k in (pol_rules.get("deny_action_kinds") or [])]
 
-        # Run bounded LangGraph planning pipeline (treats model output as untrusted proposal)
-        task_max_calls_raw = frozen_limits.get("max_model_calls")
-        task_max_calls = int(task_max_calls_raw) if task_max_calls_raw is not None else None
-        init_state: PlannerState = {
-            "workspace_id": job.workspace_id,
-            "task_id": task_id,
-            "title": str(trow["title"]),
-            "goal": str(trow["goal"]),
-            "privacy": str(trow["privacy"]),
-            "inference_mode": str(trow["inference_mode"]),
-            "intent_revision": int(trow["revision"]),
-            "owner_id": str(trow["owner_id"]),
-            "policy_id": policy_id,
-            "deny_action_kinds": deny_kinds,
-            "frozen_site_ids": frozen_site_ids,
-            "frozen_origins": frozen_origins,
-            "site_capabilities": site_capabilities,
-            "frozen_inputs": frozen_inputs,
-            "frozen_limits": frozen_limits,
-            "task_max_model_calls": task_max_calls,
-            "expected_output": expected_output,
-            "unanswered_required_clarifications": unanswered_req,
-            "already_answered_clarifications": already_answered,
-        }
-        plan_state = run_langgraph_planner(conn, router=self.model_router, initial_state=init_state)
+        wf_ver_id_raw = job.payload.get("workflow_version_id")
+        pinned_wf_ver_id: str | None = None
+        compiled_graph: dict[str, Any] | None = None
+        plan_digest: bytes | None = None
+        model_id: str | None = None
 
-        if plan_state.get("needs_clarification"):
-            if unanswered_req == 0 and plan_state.get("clarification_question"):
-                conn.execute(
-                    text(
-                        "INSERT INTO zo.clarifications (workspace_id, task_id, question, required) "
-                        "VALUES (:ws, :tid, :q, true)"
-                    ),
+        if wf_ver_id_raw:
+            wv_row = conn.execute(
+                text(
+                    "SELECT id, graph, output_schema, status, digest "
+                    "FROM zo.workflow_versions WHERE workspace_id = :ws AND id = :wvid"
+                ),
+                {"ws": str(job.workspace_id), "wvid": str(wf_ver_id_raw)},
+            ).mappings().first()
+            if wv_row is None or wv_row["status"] != "published":
+                raise PermanentJobError(
+                    "Plan compilation rejected: referenced workflow_version_id does not exist or is not published."
+                )
+            pinned_wf_ver_id = str(wv_row["id"])
+            wv_graph = dict(wv_row["graph"]) if isinstance(wv_row["graph"], dict) else {"schema_version": 1, "nodes": []}
+            frozen_scope = {
+                "title": str(trow["title"]),
+                "goal": str(trow["goal"]),
+                "intent_revision": int(trow["revision"]),
+                "owner_id": str(trow["owner_id"]),
+                "site_ids": frozen_site_ids,
+                "site_origins": frozen_origins,
+                "inputs": frozen_inputs,
+                "limits": frozen_limits,
+                "workflow_version_id": pinned_wf_ver_id,
+            }
+            wv_nodes: list[dict[str, Any]] = []
+            for idx_n, raw_n in enumerate(wv_graph.get("nodes") or []):
+                if not isinstance(raw_n, dict):
+                    continue
+                n_args = dict(raw_n.get("arguments") or {})
+                if idx_n == 0:
+                    n_args["frozen_scope"] = frozen_scope
+                if "branches" in raw_n:
+                    n_args["branches"] = raw_n["branches"]
+                n_kind = str(raw_n.get("kind", "observe"))
+                if n_kind == "branch":
+                    n_kind = "observe"
+                wv_nodes.append(
                     {
-                        "ws": str(job.workspace_id),
-                        "tid": str(task_id),
-                        "q": str(plan_state["clarification_question"]),
-                    },
+                        "key": str(raw_n.get("key", f"step_{idx_n}")),
+                        "kind": n_kind,
+                        "depends_on": [str(d) for d in (raw_n.get("depends_on") or [])],
+                        "title": str(raw_n.get("title") or f"Workflow step {idx_n + 1}")[:200],
+                        "site_id": str(raw_n.get("site_id") or frozen_site_ids[0]),
+                        "arguments": n_args,
+                        "expected": dict(raw_n.get("expected") or {
+                            "kind": "element_present",
+                            "field": "enquiries_table",
+                            "expected": True,
+                            "timeout_ms": 5000,
+                        }),
+                        "risk_hint": str(raw_n.get("risk_hint") or "read"),
+                    }
                 )
-                conn.execute(
-                    text(
-                        "UPDATE zo.tasks SET status = 'clarifying', revision = revision + 1 "
-                        "WHERE workspace_id = :ws AND id = :tid"
-                    ),
-                    {"ws": str(job.workspace_id), "tid": str(task_id)},
-                )
-            else:
-                conn.execute(
-                    text("UPDATE zo.tasks SET status = 'clarifying' WHERE workspace_id = :ws AND id = :tid"),
-                    {"ws": str(job.workspace_id), "tid": str(task_id)},
-                )
-            return
+            compiled_graph = {"schema_version": 1, "nodes": wv_nodes}
+            plan_digest = canonical_json_sha256(
+                {
+                    "task_id": str(task_id),
+                    "intent_revision": int(trow["revision"]),
+                    "policy_id": policy_id,
+                    "workflow_version_id": pinned_wf_ver_id,
+                    "graph": compiled_graph,
+                    "expected_output": expected_output,
+                }
+            )
+        else:
+            # Run bounded LangGraph planning pipeline (treats model output as untrusted proposal)
+            task_max_calls_raw = frozen_limits.get("max_model_calls")
+            task_max_calls = int(task_max_calls_raw) if task_max_calls_raw is not None else None
+            init_state: PlannerState = {
+                "workspace_id": job.workspace_id,
+                "task_id": task_id,
+                "title": str(trow["title"]),
+                "goal": str(trow["goal"]),
+                "privacy": str(trow["privacy"]),
+                "inference_mode": str(trow["inference_mode"]),
+                "intent_revision": int(trow["revision"]),
+                "owner_id": str(trow["owner_id"]),
+                "policy_id": policy_id,
+                "deny_action_kinds": deny_kinds,
+                "frozen_site_ids": frozen_site_ids,
+                "frozen_origins": frozen_origins,
+                "site_capabilities": site_capabilities,
+                "frozen_inputs": frozen_inputs,
+                "frozen_limits": frozen_limits,
+                "task_max_model_calls": task_max_calls,
+                "expected_output": expected_output,
+                "unanswered_required_clarifications": unanswered_req,
+                "already_answered_clarifications": already_answered,
+            }
+            plan_state = run_langgraph_planner(conn, router=self.model_router, initial_state=init_state)
 
-        compiled_graph = plan_state.get("compiled_graph")
-        plan_digest = plan_state.get("plan_digest")
-        if not plan_state.get("proposal_valid") or compiled_graph is None or plan_digest is None:
-            errs = "; ".join(plan_state.get("validation_errors") or ["Invalid plan proposal"])
-            raise ValueError(f"LangGraph plan validation rejected untrusted proposal: {errs}")
+            if plan_state.get("needs_clarification"):
+                if unanswered_req == 0 and plan_state.get("clarification_question"):
+                    conn.execute(
+                        text(
+                            "INSERT INTO zo.clarifications (workspace_id, task_id, question, required) "
+                            "VALUES (:ws, :tid, :q, true)"
+                        ),
+                        {
+                            "ws": str(job.workspace_id),
+                            "tid": str(task_id),
+                            "q": str(plan_state["clarification_question"]),
+                        },
+                    )
+                    conn.execute(
+                        text(
+                            "UPDATE zo.tasks SET status = 'clarifying', revision = revision + 1 "
+                            "WHERE workspace_id = :ws AND id = :tid"
+                        ),
+                        {"ws": str(job.workspace_id), "tid": str(task_id)},
+                    )
+                else:
+                    conn.execute(
+                        text("UPDATE zo.tasks SET status = 'clarifying' WHERE workspace_id = :ws AND id = :tid"),
+                        {"ws": str(job.workspace_id), "tid": str(task_id)},
+                    )
+                return
+
+            compiled_graph = plan_state.get("compiled_graph")
+            plan_digest = plan_state.get("plan_digest")
+            if not plan_state.get("proposal_valid") or compiled_graph is None or plan_digest is None:
+                errs = "; ".join(plan_state.get("validation_errors") or ["Invalid plan proposal"])
+                raise ValueError(f"LangGraph plan validation rejected untrusted proposal: {errs}")
+
+            model_res = plan_state.get("model_result")
+            model_id = str(model_res.model_id) if model_res is not None else None
 
         max_ver = conn.execute(
             text(
@@ -344,14 +419,12 @@ class WorkerEngine:
             {"ws": str(job.workspace_id), "tid": str(task_id)},
         ).scalar_one()
 
-        model_res = plan_state.get("model_result")
-        model_id = str(model_res.model_id) if model_res is not None else None
-
         pv = conn.execute(
             text(
                 "INSERT INTO zo.plan_versions "
-                "(workspace_id, task_id, version, intent_revision, policy_id, graph, expected_output, digest, authored_by, model_id) "
-                "VALUES (:ws, :tid, :ver, :irev, :pid, CAST(:g AS jsonb), CAST(:eo AS jsonb), :dig, :auth, :mid) "
+                "(workspace_id, task_id, version, intent_revision, policy_id, workflow_version_id, "
+                "graph, expected_output, digest, authored_by, model_id) "
+                "VALUES (:ws, :tid, :ver, :irev, :pid, :wvid, CAST(:g AS jsonb), CAST(:eo AS jsonb), :dig, :auth, :mid) "
                 "RETURNING id"
             ),
             {
@@ -360,6 +433,7 @@ class WorkerEngine:
                 "ver": int(max_ver) + 1,
                 "irev": int(trow["revision"]),
                 "pid": policy_id,
+                "wvid": pinned_wf_ver_id,
                 "g": json.dumps(compiled_graph),
                 "eo": json.dumps(expected_output),
                 "dig": plan_digest,
