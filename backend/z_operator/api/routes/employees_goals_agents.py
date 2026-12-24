@@ -536,7 +536,7 @@ def create_goal_monitor(
                     "intv": payload.interval_seconds,
                     "dl": payload.deadline,
                     "mc": payload.max_checks,
-                    "nc": now_utc + timedelta(seconds=payload.interval_seconds),
+                    "nc": now_utc,
                 },
             )
             .mappings()

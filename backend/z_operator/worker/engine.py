@@ -15,7 +15,15 @@ from z_operator.application.model_router import ModelRouter
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import ensure_default_quota_window
 from z_operator.application.reports import generate_report_bytes
-from z_operator.application.scheduling_monitoring import propagate_parent_cancellation_to_subtasks
+from z_operator.application.scheduling_monitoring import (
+    claim_due_goal_check_and_enqueue_run,
+    claim_due_schedule_occurrences,
+    complete_agent_subtask,
+    ensure_agent_subtask,
+    fail_open_subtasks,
+    finalize_goal_check_from_run,
+    propagate_parent_cancellation_to_subtasks,
+)
 from z_operator.application.voice import VoiceTranscriptionError, transcribe_audio_bytes
 from z_operator.config import get_settings
 from z_operator.infrastructure.db import DatabaseRegistry
@@ -71,6 +79,42 @@ class WorkerEngine:
         with self.db.worker_claim_tx() as conn:
             val = conn.execute(text("SELECT zo.worker_reclaim_expired_leases()")).scalar_one()
             return int(val)
+
+    def poll_due_schedules_and_goals(self, *, limit: int = 20) -> int:
+        """Discover due schedules & goal monitors via least-privilege helpers, then dispatch inside tenant worker_tx."""
+        dispatched = 0
+        with self.db.worker_claim_tx() as conn:
+            sched_ws_ids = [
+                UUID(str(r))
+                for r in conn.execute(
+                    text("SELECT workspace_id FROM zo.worker_list_due_schedule_workspaces(:lim)"),
+                    {"lim": limit},
+                )
+                .scalars()
+                .all()
+            ]
+            due_goals = [
+                (UUID(str(r["workspace_id"])), UUID(str(r["goal_id"])))
+                for r in conn.execute(
+                    text("SELECT workspace_id, goal_id FROM zo.worker_list_due_goal_monitors(:lim)"),
+                    {"lim": limit},
+                )
+                .mappings()
+                .all()
+            ]
+
+        for ws_id in sched_ws_ids:
+            with self.db.worker_tx(workspace_id=ws_id) as conn:
+                claimed = claim_due_schedule_occurrences(conn, workspace_id=ws_id, limit=limit)
+                dispatched += len(claimed)
+
+        for ws_id, goal_id in due_goals:
+            with self.db.worker_tx(workspace_id=ws_id) as conn:
+                res = claim_due_goal_check_and_enqueue_run(conn, workspace_id=ws_id, goal_id=goal_id)
+                if res.get("claimed"):
+                    dispatched += 1
+
+        return dispatched
 
     def claim_next(self, *, lease_seconds: int = 45) -> ClaimedJob | None:
         with self.db.worker_claim_tx() as conn:
@@ -186,6 +230,7 @@ class WorkerEngine:
         return job.id
 
     def drain(self, *, max_jobs: int = 50, lease_seconds: int = 45) -> int:
+        self.poll_due_schedules_and_goals()
         processed = 0
         for _ in range(max_jobs):
             jid = self.process_one(lease_seconds=lease_seconds)
@@ -518,6 +563,7 @@ class WorkerEngine:
             bump_revision=True,
         )
         propagate_parent_cancellation_to_subtasks(conn, workspace_id=workspace_id, run_id=run_id)
+        finalize_goal_check_from_run(conn, workspace_id=workspace_id, run_id=run_id)
         return True
 
     def _block_run(
@@ -561,6 +607,8 @@ class WorkerEngine:
             },
             bump_revision=True,
         )
+        fail_open_subtasks(conn, workspace_id=workspace_id, run_id=run_id, reason=reason_code)
+        finalize_goal_check_from_run(conn, workspace_id=workspace_id, run_id=run_id)
 
     def _handle_run_execute(self, conn: Connection, job: ClaimedJob) -> None:
         assert job.run_id is not None
@@ -733,7 +781,16 @@ class WorkerEngine:
             {"ws": str(ws_id), "rid": str(run_id)},
         ).mappings().all()
 
-        # Step 1: observe
+        # Step 1: observe (tracked via bounded 'planner' specialist subtask)
+        obs_step_id = UUID(str(steps[0]["id"])) if steps else None
+        planner_subtask_id = ensure_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            agent_kind="planner",
+            scope={"stage": "observe", "origin": origin, "site_ids": pinned_site_ids},
+            step_id=obs_step_id,
+        )
         if steps:
             s_obs = steps[0]
             if s_obs["status"] != "completed":
@@ -753,13 +810,29 @@ class WorkerEngine:
                     payload={"step_id": str(s_obs["id"]), "status": "completed", "ordinal": int(s_obs["ordinal"])},
                 )
                 self._write_checkpoint(conn, ws_id, run_id, seq, {"step": s_obs["node_key"], "adapter": ADAPTER_ID})
+        complete_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            subtask_id=planner_subtask_id,
+            status="completed",
+            result={"stage": "observe", "origin": origin, "adapter": ADAPTER_ID},
+        )
 
         # Safe cancellation boundary between steps
         if self._check_and_apply_cancel_command(conn, ws_id, run_id):
             return
 
-        # Step 2: extract synthetic CRM records (read-only, idempotent upsert on worker restart)
+        # Step 2: extract synthetic CRM records (tracked via bounded 'extractor' specialist subtask)
         extract_step_id = steps[1]["id"] if len(steps) > 1 else (steps[0]["id"] if steps else None)
+        extractor_subtask_id = ensure_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            agent_kind="extractor",
+            scope={"stage": "extract", "origin": origin, "max_items": max_items},
+            step_id=UUID(str(extract_step_id)) if extract_step_id else None,
+            parent_id=planner_subtask_id,
+        )
         records, expected_count, limitations = extract_synthetic_crm_records(
             origin=origin,
             goal=pinned_goal,
@@ -917,11 +990,29 @@ class WorkerEngine:
             )
             self._write_checkpoint(conn, ws_id, run_id, seq, {"step": steps[1]["node_key"], "observed": len(records)})
 
+        complete_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            subtask_id=extractor_subtask_id,
+            status="completed",
+            result={"stage": "extract", "dataset_id": str(dataset_id), "observed_count": len(records)},
+        )
+
         # Safe cancellation boundary before verification
         if self._check_and_apply_cancel_command(conn, ws_id, run_id):
             return
 
-        # Step 3: independent verification & terminal status
+        # Step 3: independent verification & terminal status (tracked via bounded 'verifier' specialist subtask)
+        verify_step_id = UUID(str(steps[2]["id"])) if len(steps) > 2 else None
+        verifier_subtask_id = ensure_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            run_id=run_id,
+            agent_kind="verifier",
+            scope={"stage": "verify", "dataset_id": str(dataset_id)},
+            step_id=verify_step_id,
+            parent_id=extractor_subtask_id,
+        )
         conn.execute(
             text("UPDATE zo.runs SET status = 'verifying'::zo.run_state WHERE workspace_id = :ws AND id = :rid"),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -1039,6 +1130,19 @@ class WorkerEngine:
                 "cov": json.dumps(coverage),
             },
         )
+        complete_agent_subtask(
+            conn,
+            workspace_id=ws_id,
+            subtask_id=verifier_subtask_id,
+            status="completed",
+            result={
+                "stage": "verify",
+                "verified_count": verified_count,
+                "failed_count": failed_count,
+                "unknown_count": unknown_count,
+                "verification": final_verif,
+            },
+        )
         _, seq, _ = emit_run_event(
             conn,
             workspace_id=ws_id,
@@ -1048,6 +1152,7 @@ class WorkerEngine:
             bump_revision=True,
         )
         self._write_checkpoint(conn, ws_id, run_id, seq, {"terminal": final_status, "verification": final_verif})
+        finalize_goal_check_from_run(conn, workspace_id=ws_id, run_id=run_id)
 
     def _write_checkpoint(
         self, conn: Connection, workspace_id: UUID, run_id: UUID, seq: int, state: dict[str, Any]

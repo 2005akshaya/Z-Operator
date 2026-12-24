@@ -21,6 +21,7 @@ def run_worker_loop(
     poll_interval: float = 0.25,
     lease_seconds: int = 45,
     reclaim_interval: float = 10.0,
+    schedule_poll_interval: float = 0.5,
     max_jobs: int = 0,
 ) -> int:
     """Run bounded PostgreSQL worker loop until SIGINT/SIGTERM or max_jobs reached."""
@@ -45,6 +46,7 @@ def run_worker_loop(
 
     processed = 0
     last_reclaim = 0.0
+    last_schedule_poll = 0.0
     try:
         while not stop_event.is_set():
             now = time.monotonic()
@@ -53,6 +55,12 @@ def run_worker_loop(
                 if reclaimed > 0:
                     logger.info("Reclaimed %d expired job lease(s).", reclaimed)
                 last_reclaim = now
+
+            if now - last_schedule_poll >= schedule_poll_interval:
+                dispatched = engine.poll_due_schedules_and_goals()
+                if dispatched > 0:
+                    logger.info("Dispatched %d due schedule/goal item(s).", dispatched)
+                last_schedule_poll = now
 
             job_id = engine.process_one(lease_seconds=lease_seconds)
             if job_id is not None:
@@ -74,6 +82,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--poll-interval", type=float, default=0.25, help="Idle poll interval in seconds")
     parser.add_argument("--lease-seconds", type=int, default=45, help="Job lease duration in seconds")
     parser.add_argument("--reclaim-interval", type=float, default=10.0, help="Expired lease reclaim interval in seconds")
+    parser.add_argument("--schedule-poll-interval", type=float, default=0.5, help="Due schedule & goal poll interval in seconds")
     parser.add_argument("--max-jobs", type=int, default=0, help="Stop after N jobs (0 = run until signal)")
     args = parser.parse_args(argv)
 
@@ -85,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
         poll_interval=max(0.05, args.poll_interval),
         lease_seconds=max(5, args.lease_seconds),
         reclaim_interval=max(1.0, args.reclaim_interval),
+        schedule_poll_interval=max(0.1, args.schedule_poll_interval),
         max_jobs=max(0, args.max_jobs),
     )
 

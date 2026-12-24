@@ -639,7 +639,7 @@ async def ingest_signed_webhook_trigger(
     """Signed machine webhook intake (HMAC-SHA256 + timestamp freshness + delivery-ID replay protection)."""
     raw_body = await request.body()
     with db.worker_tx(workspace_id=workspace_id) as conn:
-        occ_id = verify_and_record_webhook_trigger(
+        result = verify_and_record_webhook_trigger(
             conn,
             workspace_id=workspace_id,
             schedule_id=schedule_id,
@@ -648,4 +648,10 @@ async def ingest_signed_webhook_trigger(
             timestamp_header=x_zoperator_timestamp,
             delivery_id=x_zoperator_delivery_id,
         )
-    return {"occurrence_id": str(occ_id), "schedule_id": str(schedule_id), "status": "dispatched"}
+    return {
+        "occurrence_id": str(result["occurrence_id"]),
+        "run_id": str(result["run_id"]) if result["run_id"] else None,
+        "schedule_id": str(schedule_id),
+        "status": str(result["status"]),
+        "reason": result["reason"],
+    }

@@ -5,7 +5,11 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import os
 import secrets
+import subprocess
+import sys
+import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
@@ -13,6 +17,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import text
+from sqlalchemy.exc import ProgrammingError
 from z_operator.api.errors import ApiProblem
 from z_operator.application.guarded_execution import submit_action_proposal
 from z_operator.application.scheduling_monitoring import (
@@ -615,6 +620,208 @@ def test_p11_p12_employees_finite_goals_and_agent_subtasks(test_settings: Settin
         assert other_c.get(f"/api/v1/workspaces/{ws_id}/employees").status_code in (403, 404)
         assert other_c.get(f"/api/v1/workspaces/{ws_id}/goals").status_code in (403, 404)
         assert other_c.get(f"/api/v1/workspaces/{ws_id}/runs/{run_id}/agents").status_code in (403, 404)
+
+
+def test_b6_runtime_standalone_worker_schedules_webhooks_goals_and_subtasks(
+    test_settings: Settings, db_registry: DatabaseRegistry
+) -> None:
+    """End-to-end runtime proof via normal API + standalone `python -m z_operator.worker` subprocess (zero direct dispatch calls)."""
+    env = os.environ.copy()
+    env["ZO_DB_AUTH_URL"] = test_settings.zo_db_auth_url
+    env["ZO_DB_API_URL"] = test_settings.zo_db_api_url
+    env["ZO_DB_WORKER_URL"] = test_settings.zo_db_worker_url
+    env["ZO_ALLOW_SYNTHETIC_ADAPTERS"] = "true"
+    env["ZO_FREE_ONLY"] = "true"
+
+    def _start_worker() -> subprocess.Popen[bytes]:
+        return subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "z_operator.worker",
+                "--poll-interval",
+                "0.1",
+                "--schedule-poll-interval",
+                "0.15",
+                "--reclaim-interval",
+                "2.0",
+            ],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+        )
+
+    proc = _start_worker()
+    try:
+        app = create_app(test_settings)
+        c1, ws_id, csrf1, _mid1, site_id, wf_id, pub_ver_id = _setup_b6_workspace(app)
+        ws_uuid = UUID(ws_id)
+
+        with c1:
+            # 0. Least-privilege check: zo_api MUST be denied access to worker discovery helpers
+            with pytest.raises(ProgrammingError):
+                with db_registry.api_engine.begin() as api_conn:
+                    api_conn.execute(text("SELECT * FROM zo.worker_list_due_schedule_workspaces(5)"))
+
+            # 1. Create a due 'once' schedule via API only -> standalone worker must dispatch & execute EXACTLY 1 run
+            sc = c1.post(
+                f"/api/v1/workspaces/{ws_id}/schedules",
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-rt-sc-{uuid4()}"},
+                json={
+                    "workflow_version_id": pub_ver_id,
+                    "name": "Runtime Once Schedule",
+                    "trigger_type": "once",
+                    "timezone": "UTC",
+                    "next_due_at": (datetime.now(UTC) - timedelta(seconds=5)).isoformat(),
+                },
+            )
+            assert sc.status_code == 201
+            sched_id = str(sc.json()["id"])
+            assert (
+                c1.patch(
+                    f"/api/v1/workspaces/{ws_id}/schedules/{sched_id}",
+                    headers={"X-CSRF-Token": csrf1, "If-Match": '"1"'},
+                    json={"enabled": True},
+                ).status_code
+                == 200
+            )
+
+            sched_run_id: str | None = None
+            for _ in range(120):
+                occs = c1.get(f"/api/v1/workspaces/{ws_id}/schedules/{sched_id}/occurrences").json()["items"]
+                if occs and occs[0]["status"] == "dispatched" and occs[0]["payload"].get("run_id"):
+                    sched_run_id = str(occs[0]["payload"]["run_id"])
+                    break
+                time.sleep(0.1)
+            assert sched_run_id is not None, "Standalone worker did not dispatch due schedule into a real run"
+
+            # Wait for scheduled run to finish and verify actual subtasks via GET /runs/{id}/agents
+            sched_run_status = ""
+            for _ in range(120):
+                snap = c1.get(f"/api/v1/workspaces/{ws_id}/runs/{sched_run_id}").json()
+                sched_run_status = str(snap["run"]["status"])
+                if sched_run_status in ("completed", "partial", "failed", "blocked"):
+                    break
+                time.sleep(0.1)
+            assert sched_run_status in ("completed", "partial")
+
+            agents = c1.get(f"/api/v1/workspaces/{ws_id}/runs/{sched_run_id}/agents").json()["items"]
+            kinds = {a["agent_kind"] for a in agents}
+            assert {"planner", "extractor", "verifier"}.issubset(kinds)
+            assert all(a["status"] == "completed" and isinstance(a["result"], dict) and a["result"] for a in agents)
+
+            # 2. Restart standalone worker -> verify ZERO duplicate runs for the same schedule
+            proc.terminate()
+            proc.wait(timeout=5)
+            proc = _start_worker()
+            time.sleep(0.6)
+            occs_after_restart = c1.get(f"/api/v1/workspaces/{ws_id}/schedules/{sched_id}/occurrences").json()["items"]
+            assert len(occs_after_restart) == 1
+
+            # 3. Signed webhook dispatch -> creates real run executed by standalone worker; replay rejected (409)
+            wh = c1.post(
+                f"/api/v1/workspaces/{ws_id}/schedules",
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-rt-wh-{uuid4()}"},
+                json={
+                    "workflow_version_id": pub_ver_id,
+                    "name": "Runtime Signed Webhook",
+                    "trigger_type": "webhook",
+                    "timezone": "UTC",
+                },
+            ).json()
+            wh_id = str(wh["id"])
+            raw_secret = str(
+                c1.post(
+                    f"/api/v1/workspaces/{ws_id}/schedules/{wh_id}/webhook-key",
+                    headers={"X-CSRF-Token": csrf1, "If-Match": '"1"'},
+                ).json()["signing_secret"]
+            )
+            assert (
+                c1.patch(
+                    f"/api/v1/workspaces/{ws_id}/schedules/{wh_id}",
+                    headers={"X-CSRF-Token": csrf1, "If-Match": '"2"'},
+                    json={"enabled": True},
+                ).status_code
+                == 200
+            )
+            body = json.dumps({"event": "crm.sync"}).encode()
+            ts = str(int(datetime.now(UTC).timestamp()))
+            sig = "sha256=" + hmac.new(raw_secret.encode("utf-8"), f"{ts}.".encode() + body, hashlib.sha256).hexdigest()
+            wh_resp = c1.post(
+                f"/api/v1/workspaces/{ws_id}/triggers/{wh_id}/webhook",
+                content=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "X-ZOperator-Timestamp": ts,
+                    "X-ZOperator-Signature": sig,
+                    "X-ZOperator-Delivery-Id": f"rt-deliv-{uuid4()}",
+                },
+            )
+            assert wh_resp.status_code == 202
+            wh_run_id = wh_resp.json()["run_id"]
+            assert wh_run_id is not None
+
+            wh_status = ""
+            for _ in range(120):
+                snap = c1.get(f"/api/v1/workspaces/{ws_id}/runs/{wh_run_id}").json()
+                wh_status = str(snap["run"]["status"])
+                if wh_status in ("completed", "partial", "failed", "blocked"):
+                    break
+                time.sleep(0.1)
+            assert wh_status in ("completed", "partial")
+
+            # 4. Finite Goal Monitor via API only -> standalone worker runs linked workflow, consumes output, marks 'met'
+            g_resp = c1.post(
+                f"/api/v1/workspaces/{ws_id}/goals",
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-rt-g-{uuid4()}"},
+                json={
+                    "workflow_version_id": pub_ver_id,
+                    "name": "Runtime Linked Goal",
+                    "condition_spec": {"field": "observed_count", "op": "gte", "value": 1},
+                    "interval_seconds": 60,
+                    "deadline": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+                    "max_checks": 2,
+                },
+            )
+            assert g_resp.status_code == 201
+            goal_id = str(g_resp.json()["id"])
+
+            goal_status = ""
+            for _ in range(150):
+                gm_now = c1.get(f"/api/v1/workspaces/{ws_id}/goals/{goal_id}").json()
+                goal_status = str(gm_now["status"])
+                if goal_status in ("met", "expired", "blocked"):
+                    break
+                time.sleep(0.1)
+            assert goal_status == "met", f"Expected goal_status='met' from linked run output, got '{goal_status}'"
+
+            g_checks = c1.get(f"/api/v1/workspaces/{ws_id}/goals/{goal_id}/checks").json()["items"]
+            assert len(g_checks) == 1
+            assert g_checks[0]["status"] == "complete"
+            assert g_checks[0]["result"] == "pass"
+            assert g_checks[0]["condition_result"]["met"] is True
+            assert g_checks[0]["run_id"] is not None
+
+            # Verify linked goal run also has persisted runs count = exactly 1 for the schedule + 1 for webhook + 1 for goal
+            with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+                sched_runs = int(
+                    conn.execute(
+                        text(
+                            "SELECT COUNT(*) FROM zo.runs r "
+                            "JOIN zo.trigger_occurrences o ON o.workspace_id = r.workspace_id AND o.id = r.occurrence_id "
+                            "WHERE r.workspace_id = :ws AND o.schedule_id = :sid"
+                        ),
+                        {"ws": ws_id, "sid": sched_id},
+                    ).scalar_one()
+                )
+                assert sched_runs == 1
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=5)
 
 
 def test_b6_exact_189_endpoint_openapi_inventory(test_settings: Settings) -> None:

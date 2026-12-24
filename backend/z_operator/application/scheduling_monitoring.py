@@ -26,6 +26,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from sqlalchemy import Connection, text
 
 from z_operator.api.errors import ApiProblem
+from z_operator.api.security import canonical_json_sha256
 from z_operator.application.events import emit_run_event
 
 MAX_CONCURRENT_SUBTASKS = 4
@@ -136,6 +137,271 @@ def _check_member_can_start_run(conn: Connection, workspace_id: UUID, member_id:
     )
 
 
+def _enqueue_pinned_workflow_run(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    owner_id: UUID,
+    workflow_version_id: UUID,
+    title: str,
+    goal_text: str,
+    occurrence_id: UUID | None = None,
+    goal_id: UUID | None = None,
+    employee_id: UUID | None = None,
+    trigger_payload: dict[str, Any] | None = None,
+) -> tuple[UUID | None, UUID | None, str | None]:
+    """Unified atomic dispatch path: recheck membership/policy/employee/published workflow, then create task, plan, run, steps & job."""
+    if not _check_member_can_start_run(conn, workspace_id, owner_id):
+        return None, None, "OWNER_AUTHORIZATION_REVOKED"
+
+    emp_limits: dict[str, Any] = {
+        "max_steps": 40,
+        "max_pages": 10,
+        "max_items": 500,
+        "timeout_seconds": 600,
+        "max_model_calls": 20,
+        "max_browser_seconds": 480,
+    }
+    if employee_id is not None:
+        emp = (
+            conn.execute(
+                text("SELECT status, limits FROM zo.employees WHERE workspace_id = :ws AND id = :eid"),
+                {"ws": str(workspace_id), "eid": str(employee_id)},
+            )
+            .mappings()
+            .first()
+        )
+        if emp is None or emp["status"] != "active":
+            return None, None, f"EMPLOYEE_NOT_ACTIVE:{emp['status'] if emp else 'missing'}"
+        if isinstance(emp["limits"], dict):
+            emp_limits.update(emp["limits"])
+
+    wv = (
+        conn.execute(
+            text(
+                "SELECT id, workflow_id, status, graph, output_schema, digest "
+                "FROM zo.workflow_versions WHERE workspace_id = :ws AND id = :wvid"
+            ),
+            {"ws": str(workspace_id), "wvid": str(workflow_version_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if wv is None or wv["status"] != "published":
+        return None, None, "WORKFLOW_VERSION_NOT_PUBLISHED"
+
+    wf_graph = dict(wv["graph"]) if isinstance(wv["graph"], dict) else {}
+    wf_nodes = list(wf_graph.get("nodes") or [])
+    pinned_site_ids: list[str] = []
+    for n in wf_nodes:
+        if isinstance(n, dict) and n.get("site_id"):
+            sid_str = str(n["site_id"])
+            if sid_str not in pinned_site_ids:
+                pinned_site_ids.append(sid_str)
+    if not pinned_site_ids:
+        return None, None, "SCOPE_INVALIDATED"
+
+    site_rows = (
+        conn.execute(
+            text("SELECT id, origin FROM zo.site_scopes WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"),
+            {"ws": str(workspace_id), "sids": pinned_site_ids},
+        )
+        .mappings()
+        .all()
+    )
+    site_origins = {str(r["id"]): str(r["origin"]) for r in site_rows}
+    if len(site_origins) != len(set(pinned_site_ids)):
+        return None, None, "SCOPE_INVALIDATED"
+
+    pol_row = (
+        conn.execute(
+            text(
+                "SELECT pv.id, pv.rules FROM zo.workspace_settings ws "
+                "JOIN zo.policy_versions pv ON pv.workspace_id = ws.workspace_id AND pv.id = ws.policy_id "
+                "WHERE ws.workspace_id = :ws"
+            ),
+            {"ws": str(workspace_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if pol_row is None:
+        return None, None, "POLICY_MISSING"
+    pol_rules = pol_row["rules"] if isinstance(pol_row["rules"], dict) else {}
+    allowed_sites = [str(s) for s in (pol_rules.get("allowed_site_ids") or [])]
+    if allowed_sites and not set(pinned_site_ids).issubset(set(allowed_sites)):
+        return None, None, "POLICY_DENIED"
+    policy_id = UUID(str(pol_row["id"]))
+
+    output_spec = dict(wv["output_schema"]) if isinstance(wv["output_schema"], dict) else {}
+    if "format" not in output_spec:
+        output_spec["format"] = "json"
+    if "fields" not in output_spec or not output_spec["fields"]:
+        output_spec["fields"] = [
+            {"key": "enquiry_id", "label": "Enquiry ID", "type": "string", "required": True},
+            {"key": "customer", "label": "Customer", "type": "string", "required": True},
+            {"key": "status", "label": "Status", "type": "string", "required": True},
+            {"key": "amount", "label": "Amount", "type": "integer", "required": False},
+        ]
+
+    # 1. Create pinned task (status='planned')
+    task_row = (
+        conn.execute(
+            text(
+                "INSERT INTO zo.tasks "
+                "(workspace_id, owner_id, title, goal, locale, privacy, browser_mode, inference_mode, "
+                " status, output_spec, limits, revision) "
+                "VALUES (:ws, :own, :ttl, :gl, 'en', 'internal'::zo.privacy_class, "
+                " 'local'::zo.browser_mode, 'local'::zo.inference_mode, 'planned', "
+                " CAST(:os AS jsonb), CAST(:lim AS jsonb), 1) RETURNING id"
+            ),
+            {
+                "ws": str(workspace_id),
+                "own": str(owner_id),
+                "ttl": title[:160],
+                "gl": goal_text[:2000],
+                "os": json.dumps(output_spec),
+                "lim": json.dumps(emp_limits),
+            },
+        )
+        .mappings()
+        .one()
+    )
+    task_id = UUID(str(task_row["id"]))
+
+    for sid_str in pinned_site_ids:
+        conn.execute(
+            text(
+                "INSERT INTO zo.task_sites (workspace_id, task_id, site_id) "
+                "VALUES (:ws, :tid, :sid) ON CONFLICT (workspace_id, task_id, site_id) DO NOTHING"
+            ),
+            {"ws": str(workspace_id), "tid": str(task_id), "sid": sid_str},
+        )
+
+    # 2. Create pinned plan_version with frozen_scope for immutable worker execution
+    plan_nodes: list[dict[str, Any]] = []
+    for idx, node in enumerate(wf_nodes):
+        nd = dict(node) if isinstance(node, dict) else {"key": f"step_{idx + 1}", "kind": "observe"}
+        if idx == 0:
+            args = dict(nd.get("arguments") or {})
+            args["frozen_scope"] = {
+                "site_ids": pinned_site_ids,
+                "site_origins": site_origins,
+                "title": title[:160],
+                "goal": goal_text[:2000],
+                "limits": emp_limits,
+                "trigger_payload": trigger_payload or {},
+            }
+            nd["arguments"] = args
+        plan_nodes.append(nd)
+    plan_graph = {"schema_version": int(wf_graph.get("schema_version", 1)), "nodes": plan_nodes}
+    plan_digest = canonical_json_sha256(
+        {
+            "workflow_version_id": str(workflow_version_id),
+            "graph": plan_graph,
+            "expected_output": output_spec,
+            "policy_id": str(policy_id),
+        }
+    )
+    pv_row = (
+        conn.execute(
+            text(
+                "INSERT INTO zo.plan_versions "
+                "(workspace_id, task_id, version, intent_revision, policy_id, workflow_version_id, "
+                " graph, expected_output, digest, authored_by) "
+                "VALUES (:ws, :tid, 1, 1, :pid, :wvid, CAST(:gr AS jsonb), CAST(:eo AS jsonb), :dig, :own) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(workspace_id),
+                "tid": str(task_id),
+                "pid": str(policy_id),
+                "wvid": str(workflow_version_id),
+                "gr": json.dumps(plan_graph),
+                "eo": json.dumps(output_spec),
+                "dig": plan_digest,
+                "own": str(owner_id),
+            },
+        )
+        .mappings()
+        .one()
+    )
+    plan_id = UUID(str(pv_row["id"]))
+
+    # 3. Create queued run linked to occurrence_id / goal_id / employee_id
+    timeout_s = max(60, int(emp_limits.get("timeout_seconds", 600)))
+    deadline_dt = datetime.now(UTC) + timedelta(seconds=timeout_s)
+    run_row = (
+        conn.execute(
+            text(
+                "INSERT INTO zo.runs "
+                "(workspace_id, task_id, plan_id, owner_id, policy_id, occurrence_id, goal_id, employee_id, "
+                " kind, status, verification, browser_mode, inference_mode, deadline) "
+                "VALUES (:ws, :tid, :pid, :own, :pol, :oid, :gid, :eid, "
+                " 'real', 'queued'::zo.run_state, 'unknown'::zo.verification_state, "
+                " 'local'::zo.browser_mode, 'local'::zo.inference_mode, :dl) RETURNING id"
+            ),
+            {
+                "ws": str(workspace_id),
+                "tid": str(task_id),
+                "pid": str(plan_id),
+                "own": str(owner_id),
+                "pol": str(policy_id),
+                "oid": str(occurrence_id) if occurrence_id else None,
+                "gid": str(goal_id) if goal_id else None,
+                "eid": str(employee_id) if employee_id else None,
+                "dl": deadline_dt,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    run_id = UUID(str(run_row["id"]))
+
+    # 4. Create pinned run_steps from workflow graph nodes
+    for ordinal, node in enumerate(plan_nodes):
+        node_key = str(node.get("key") or f"step_{ordinal + 1}")
+        conn.execute(
+            text(
+                "INSERT INTO zo.run_steps (workspace_id, run_id, node_key, status, ordinal) "
+                "VALUES (:ws, :rid, :nk, 'pending', :ord) "
+                "ON CONFLICT (workspace_id, run_id, node_key) DO NOTHING"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id), "nk": node_key, "ord": ordinal},
+        )
+
+    # 5. Enqueue durable run.execute job atomically in the same transaction
+    job_payload: dict[str, Any] = {
+        "run_id": str(run_id),
+        "workflow_version_id": str(workflow_version_id),
+    }
+    if occurrence_id is not None:
+        job_payload["occurrence_id"] = str(occurrence_id)
+    if goal_id is not None:
+        job_payload["goal_id"] = str(goal_id)
+    job_row = (
+        conn.execute(
+            text(
+                "INSERT INTO zo.jobs "
+                "(workspace_id, run_id, kind, dedupe_key, payload, due_at, deadline, status, max_attempts) "
+                "VALUES (:ws, :rid, 'run.execute', :dk, CAST(:pl AS jsonb), now(), :dl, 'queued', 3) "
+                "RETURNING id"
+            ),
+            {
+                "ws": str(workspace_id),
+                "rid": str(run_id),
+                "dk": f"run-execute:{run_id}",
+                "pl": json.dumps(job_payload),
+                "dl": deadline_dt,
+            },
+        )
+        .mappings()
+        .one()
+    )
+    job_id = UUID(str(job_row["id"]))
+    return run_id, job_id, None
+
+
 def claim_due_schedule_occurrences(
     conn: Connection,
     *,
@@ -143,12 +409,12 @@ def claim_due_schedule_occurrences(
     now_utc: datetime | None = None,
     limit: int = 10,
 ) -> list[dict[str, Any]]:
-    """Atomically claim due schedule occurrences with SKIP LOCKED + UNIQUE occurrence_key (zero duplicates)."""
+    """Atomically claim due schedule occurrences with SKIP LOCKED + UNIQUE occurrence_key, creating runs & jobs in one TX."""
     now = now_utc or datetime.now(UTC)
     due_rows = (
         conn.execute(
             text(
-                "SELECT id, owner_id, workflow_version_id, employee_id, trigger_type, expression, "
+                "SELECT id, owner_id, workflow_version_id, employee_id, name, trigger_type, expression, "
                 "timezone, next_due_at, end_at, max_runs, config "
                 "FROM zo.schedules "
                 "WHERE workspace_id = :ws AND enabled = true AND trigger_type IN ('once', 'cron') "
@@ -192,26 +458,13 @@ def claim_due_schedule_occurrences(
 
         # Detect host-sleep misfire (> 5 minutes late)
         is_misfire = (now - due_at) > timedelta(minutes=5)
-        occ_status = "dispatched"
+        pre_status = "pending"
         reason: str | None = None
 
         if is_misfire and misfire_policy == "skip":
-            occ_status = "skipped"
+            pre_status = "skipped"
             reason = "MISFIRE_SKIPPED_AFTER_SLEEP"
-        elif not _check_member_can_start_run(conn, workspace_id, UUID(str(sch["owner_id"]))):
-            occ_status = "blocked"
-            reason = "OWNER_AUTHORIZATION_REVOKED"
-        elif sch["employee_id"] is not None:
-            emp_st = conn.execute(
-                text("SELECT status FROM zo.employees WHERE workspace_id = :ws AND id = :eid"),
-                {"ws": str(workspace_id), "eid": str(sch["employee_id"])},
-            ).scalar_one_or_none()
-            if emp_st != "active":
-                occ_status = "blocked"
-                reason = f"EMPLOYEE_NOT_ACTIVE:{emp_st}"
-
-        # Enforce concurrency policy ('forbid' blocks if an active run from this schedule exists)
-        if occ_status == "dispatched" and concurrency_policy == "forbid":
+        elif concurrency_policy == "forbid":
             active_run = conn.execute(
                 text(
                     "SELECT EXISTS ("
@@ -224,10 +477,15 @@ def claim_due_schedule_occurrences(
                 {"ws": str(workspace_id), "sid": str(sid)},
             ).scalar_one()
             if active_run:
-                occ_status = "skipped"
+                pre_status = "skipped"
                 reason = "CONCURRENCY_FORBIDDEN"
 
         occ_key = f"sched:{sid}:{due_at.astimezone(UTC).isoformat()}"
+        base_payload: dict[str, Any] = {
+            "misfire": is_misfire,
+            "reason": reason,
+            "workflow_version_id": str(sch["workflow_version_id"]),
+        }
         ins = (
             conn.execute(
                 text(
@@ -242,13 +500,47 @@ def claim_due_schedule_occurrences(
                     "sid": str(sid),
                     "ok": occ_key,
                     "due": due_at,
-                    "pl": json.dumps({"misfire": is_misfire, "reason": reason, "workflow_version_id": str(sch["workflow_version_id"])}),
-                    "st": occ_status,
+                    "pl": json.dumps(base_payload),
+                    "st": pre_status,
                 },
             )
             .mappings()
             .first()
         )
+
+        occ_status = pre_status
+        run_id: UUID | None = None
+        job_id: UUID | None = None
+
+        if ins is not None and pre_status == "pending":
+            occ_id = UUID(str(ins["id"]))
+            run_id, job_id, block_reason = _enqueue_pinned_workflow_run(
+                conn,
+                workspace_id=workspace_id,
+                owner_id=UUID(str(sch["owner_id"])),
+                workflow_version_id=UUID(str(sch["workflow_version_id"])),
+                title=f"Scheduled: {sch['name']}",
+                goal_text=f"Scheduled execution for {sch['name']} ({occ_key})",
+                occurrence_id=occ_id,
+                employee_id=UUID(str(sch["employee_id"])) if sch["employee_id"] else None,
+                trigger_payload=cfg.get("inputs") if isinstance(cfg.get("inputs"), dict) else {},
+            )
+            if block_reason is not None or run_id is None or job_id is None:
+                occ_status = "blocked"
+                reason = block_reason or "DISPATCH_BLOCKED"
+                base_payload["reason"] = reason
+            else:
+                occ_status = "dispatched"
+                base_payload["run_id"] = str(run_id)
+                base_payload["job_id"] = str(job_id)
+
+            conn.execute(
+                text(
+                    "UPDATE zo.trigger_occurrences SET status = :st, payload = CAST(:pl AS jsonb) "
+                    "WHERE workspace_id = :ws AND id = :oid"
+                ),
+                {"ws": str(workspace_id), "oid": str(occ_id), "st": occ_status, "pl": json.dumps(base_payload)},
+            )
 
         # Compute next_due_at cleanly (collapsing sleep backlog so we never storm)
         next_due: datetime | None = None
@@ -280,6 +572,8 @@ def claim_due_schedule_occurrences(
                     "occurrence_key": occ_key,
                     "status": occ_status,
                     "reason": reason,
+                    "run_id": run_id,
+                    "job_id": job_id,
                     "next_due_at": next_due,
                 }
             )
@@ -295,8 +589,8 @@ def verify_and_record_webhook_trigger(
     signature_header: str | None,
     timestamp_header: str | None,
     delivery_id: str | None,
-) -> UUID:
-    """Verify HMAC-SHA256 webhook signature, freshness, enabled state, and replay protection."""
+) -> dict[str, Any]:
+    """Verify HMAC-SHA256 webhook signature, freshness, enabled state, replay protection, and atomically dispatch run+job."""
     if not signature_header or not timestamp_header or not delivery_id:
         raise ApiProblem(
             status=401,
@@ -320,7 +614,10 @@ def verify_and_record_webhook_trigger(
 
     sch = (
         conn.execute(
-            text("SELECT id, trigger_type, enabled, owner_id FROM zo.schedules WHERE workspace_id = :ws AND id = :sid"),
+            text(
+                "SELECT id, name, trigger_type, enabled, owner_id, workflow_version_id, employee_id, max_runs, end_at, config "
+                "FROM zo.schedules WHERE workspace_id = :ws AND id = :sid FOR UPDATE"
+            ),
             {"ws": str(workspace_id), "sid": str(schedule_id)},
         )
         .mappings()
@@ -355,12 +652,17 @@ def verify_and_record_webhook_trigger(
         raise ApiProblem(status=401, code="WEBHOOK_SIGNATURE_INVALID", title="Invalid webhook signature", detail="HMAC-SHA256 verification failed.")
 
     occ_key = f"webhook:{delivery_id.strip()}"
+    base_payload: dict[str, Any] = {
+        "delivery_id": delivery_id.strip(),
+        "body_bytes": len(raw_body),
+        "workflow_version_id": str(sch["workflow_version_id"]),
+    }
     ins = (
         conn.execute(
             text(
                 "INSERT INTO zo.trigger_occurrences "
                 "(workspace_id, schedule_id, occurrence_key, due_at, payload, status) "
-                "VALUES (:ws, :sid, :ok, now(), CAST(:pl AS jsonb), 'dispatched') "
+                "VALUES (:ws, :sid, :ok, now(), CAST(:pl AS jsonb), 'pending') "
                 "ON CONFLICT (workspace_id, schedule_id, occurrence_key) DO NOTHING "
                 "RETURNING id"
             ),
@@ -368,7 +670,7 @@ def verify_and_record_webhook_trigger(
                 "ws": str(workspace_id),
                 "sid": str(schedule_id),
                 "ok": occ_key,
-                "pl": json.dumps({"delivery_id": delivery_id.strip(), "body_bytes": len(raw_body)}),
+                "pl": json.dumps(base_payload),
             },
         )
         .mappings()
@@ -376,7 +678,41 @@ def verify_and_record_webhook_trigger(
     )
     if ins is None:
         raise ApiProblem(status=409, code="WEBHOOK_REPLAY_DETECTED", title="Duplicate webhook delivery", detail="Delivery ID was already processed.")
-    return UUID(str(ins["id"]))
+
+    occ_id = UUID(str(ins["id"]))
+    run_id, job_id, block_reason = _enqueue_pinned_workflow_run(
+        conn,
+        workspace_id=workspace_id,
+        owner_id=UUID(str(sch["owner_id"])),
+        workflow_version_id=UUID(str(sch["workflow_version_id"])),
+        title=f"Webhook: {sch['name']}",
+        goal_text=f"Signed webhook execution for {sch['name']} ({occ_key})",
+        occurrence_id=occ_id,
+        employee_id=UUID(str(sch["employee_id"])) if sch["employee_id"] else None,
+        trigger_payload={"delivery_id": delivery_id.strip()},
+    )
+    if block_reason is not None or run_id is None or job_id is None:
+        occ_status = "blocked"
+        base_payload["reason"] = block_reason or "DISPATCH_BLOCKED"
+    else:
+        occ_status = "dispatched"
+        base_payload["run_id"] = str(run_id)
+        base_payload["job_id"] = str(job_id)
+
+    conn.execute(
+        text(
+            "UPDATE zo.trigger_occurrences SET status = :st, payload = CAST(:pl AS jsonb) "
+            "WHERE workspace_id = :ws AND id = :oid"
+        ),
+        {"ws": str(workspace_id), "oid": str(occ_id), "st": occ_status, "pl": json.dumps(base_payload)},
+    )
+    return {
+        "occurrence_id": occ_id,
+        "run_id": run_id,
+        "job_id": job_id,
+        "status": occ_status,
+        "reason": block_reason,
+    }
 
 
 def evaluate_goal_condition(condition_spec: dict[str, Any], observed: dict[str, Any]) -> bool:
@@ -496,6 +832,341 @@ def claim_and_run_due_goal_check(
         {"ws": str(workspace_id), "gid": str(goal_id), "cd": check_no, "na": next_at, "st": new_status},
     )
     return {"claimed": True, "check_id": UUID(str(chk["id"])), "check_no": check_no, "met": met, "status": new_status, "next_check_at": next_at}
+
+
+def claim_due_goal_check_and_enqueue_run(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    goal_id: UUID,
+    now_utc: datetime | None = None,
+) -> dict[str, Any]:
+    """Atomically claim a due finite goal check under FOR UPDATE SKIP LOCKED and enqueue its linked workflow run."""
+    now = now_utc or datetime.now(UTC)
+    gm = (
+        conn.execute(
+            text(
+                "SELECT id, owner_id, employee_id, workflow_version_id, name, condition_spec, "
+                "interval_seconds, deadline, max_checks, checks_done, next_check_at, status "
+                "FROM zo.goal_monitors WHERE workspace_id = :ws AND id = :gid FOR UPDATE SKIP LOCKED"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if gm is None:
+        return {"claimed": False, "reason": "LOCKED_OR_NOT_FOUND"}
+    if gm["status"] != "active":
+        return {"claimed": False, "status": str(gm["status"])}
+
+    # Check deadline or budget exhaustion first
+    if now >= gm["deadline"] or int(gm["checks_done"]) >= int(gm["max_checks"]):
+        conn.execute(
+            text(
+                "UPDATE zo.goal_monitors SET status = 'expired', next_check_at = NULL, revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :gid"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        )
+        return {"claimed": True, "status": "expired", "checks_done": int(gm["checks_done"])}
+
+    if gm["next_check_at"] is not None and gm["next_check_at"] > now:
+        return {"claimed": False, "reason": "NOT_DUE_YET"}
+
+    # Never overlap a second check while a previous linked check run is still pending
+    pending_exists = bool(
+        conn.execute(
+            text(
+                "SELECT EXISTS ("
+                "  SELECT 1 FROM zo.monitor_checks "
+                "  WHERE workspace_id = :ws AND goal_id = :gid AND status = 'pending'"
+                ")"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        ).scalar_one()
+    )
+    if pending_exists:
+        return {"claimed": False, "reason": "CHECK_IN_FLIGHT"}
+
+    max_check_no = int(
+        conn.execute(
+            text("SELECT COALESCE(MAX(check_no), 0) FROM zo.monitor_checks WHERE workspace_id = :ws AND goal_id = :gid"),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        ).scalar_one()
+    )
+    check_no = max_check_no + 1
+
+    run_id, job_id, block_reason = _enqueue_pinned_workflow_run(
+        conn,
+        workspace_id=workspace_id,
+        owner_id=UUID(str(gm["owner_id"])),
+        workflow_version_id=UUID(str(gm["workflow_version_id"])),
+        title=f"Goal check #{check_no}: {gm['name']}",
+        goal_text=f"Finite goal monitor check #{check_no} for {gm['name']}",
+        goal_id=goal_id,
+        employee_id=UUID(str(gm["employee_id"])) if gm["employee_id"] else None,
+        trigger_payload={"goal_id": str(goal_id), "check_no": check_no},
+    )
+
+    if block_reason is not None or run_id is None or job_id is None:
+        conn.execute(
+            text(
+                "INSERT INTO zo.monitor_checks "
+                "(workspace_id, goal_id, run_id, check_no, due_at, result, condition_result, status) "
+                "VALUES (:ws, :gid, NULL, :cn, :due, :res, CAST(:cr AS jsonb), 'blocked')"
+            ),
+            {
+                "ws": str(workspace_id),
+                "gid": str(goal_id),
+                "cn": check_no,
+                "due": now,
+                "res": "unknown",
+                "cr": json.dumps({"met": False, "reason": block_reason}),
+            },
+        )
+        conn.execute(
+            text(
+                "UPDATE zo.goal_monitors SET status = 'blocked', next_check_at = NULL, revision = revision + 1 "
+                "WHERE workspace_id = :ws AND id = :gid"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        )
+        return {"claimed": True, "status": "blocked", "reason": block_reason}
+
+    chk = (
+        conn.execute(
+            text(
+                "INSERT INTO zo.monitor_checks "
+                "(workspace_id, goal_id, run_id, check_no, due_at, status) "
+                "VALUES (:ws, :gid, :rid, :cn, :due, 'pending') RETURNING id"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id), "rid": str(run_id), "cn": check_no, "due": now},
+        )
+        .mappings()
+        .one()
+    )
+    next_at = now + timedelta(seconds=int(gm["interval_seconds"]))
+    conn.execute(
+        text(
+            "UPDATE zo.goal_monitors SET next_check_at = :na, revision = revision + 1 "
+            "WHERE workspace_id = :ws AND id = :gid"
+        ),
+        {"ws": str(workspace_id), "gid": str(goal_id), "na": next_at},
+    )
+    return {
+        "claimed": True,
+        "check_id": UUID(str(chk["id"])),
+        "check_no": check_no,
+        "run_id": run_id,
+        "job_id": job_id,
+        "status": "pending",
+        "next_check_at": next_at,
+    }
+
+
+def finalize_goal_check_from_run(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    run_id: UUID,
+    now_utc: datetime | None = None,
+) -> dict[str, Any] | None:
+    """Evaluate a pending goal monitor check strictly from its linked run's persisted output."""
+    now = now_utc or datetime.now(UTC)
+    chk = (
+        conn.execute(
+            text(
+                "SELECT id, goal_id, check_no, status "
+                "FROM zo.monitor_checks "
+                "WHERE workspace_id = :ws AND run_id = :rid AND status = 'pending' FOR UPDATE"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if chk is None:
+        return None
+
+    goal_id = UUID(str(chk["goal_id"]))
+    gm = (
+        conn.execute(
+            text(
+                "SELECT id, condition_spec, interval_seconds, deadline, max_checks, checks_done, status "
+                "FROM zo.goal_monitors WHERE workspace_id = :ws AND id = :gid FOR UPDATE"
+            ),
+            {"ws": str(workspace_id), "gid": str(goal_id)},
+        )
+        .mappings()
+        .first()
+    )
+    if gm is None:
+        return None
+
+    rrow = (
+        conn.execute(
+            text("SELECT status, verification, result_summary FROM zo.runs WHERE workspace_id = :ws AND id = :rid"),
+            {"ws": str(workspace_id), "rid": str(run_id)},
+        )
+        .mappings()
+        .first()
+    )
+    run_status = str(rrow["status"]) if rrow else "missing"
+    summary = dict(rrow["result_summary"]) if (rrow and isinstance(rrow["result_summary"], dict)) else {}
+
+    ds_rows = (
+        conn.execute(
+            text(
+                "SELECT values_json FROM zo.dataset_rows "
+                "WHERE workspace_id = :ws AND run_id = :rid ORDER BY created_at ASC"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id)},
+        )
+        .scalars()
+        .all()
+    )
+
+    new_checks_done = min(int(gm["max_checks"]), int(gm["checks_done"]) + 1)
+    met = False
+
+    if run_status in ("failed", "blocked", "cancelled", "expired", "missing"):
+        chk_status = "blocked" if run_status == "blocked" else "failed"
+        cond_res: dict[str, Any] = {"met": False, "run_status": run_status, "reason": "LINKED_RUN_DID_NOT_SUCCEED"}
+        result_label = "unknown" if run_status == "blocked" else "fail"
+    elif not ds_rows and not summary:
+        chk_status = "failed"
+        cond_res = {"met": False, "run_status": run_status, "reason": "MISSING_RUN_OUTPUT"}
+        result_label = "fail"
+    else:
+        observed_output: dict[str, Any] = {
+            "run_status": run_status,
+            "observed_count": int(summary.get("observed_count", len(ds_rows))),
+            "verified_count": int(summary.get("verified_count", 0)),
+            "failed_count": int(summary.get("failed_count", 0)),
+            "row_count": len(ds_rows),
+        }
+        if ds_rows and isinstance(ds_rows[0], dict):
+            for k, v in ds_rows[0].items():
+                observed_output.setdefault(str(k), v)
+        spec = dict(gm["condition_spec"]) if isinstance(gm["condition_spec"], dict) else {}
+        met = evaluate_goal_condition(spec, observed_output)
+        chk_status = "complete"
+        result_label = "pass"
+        cond_res = {"met": met, "observed": observed_output}
+
+    conn.execute(
+        text(
+            "UPDATE zo.monitor_checks SET status = :st, result = :res, condition_result = CAST(:cr AS jsonb) "
+            "WHERE workspace_id = :ws AND id = :cid"
+        ),
+        {"ws": str(workspace_id), "cid": str(chk["id"]), "st": chk_status, "res": result_label, "cr": json.dumps(cond_res)},
+    )
+
+    # Preserve user-initiated paused/stopped states; otherwise transition active -> met / expired / active
+    cur_status = str(gm["status"])
+    if cur_status == "active":
+        if met:
+            next_status = "met"
+            next_at: datetime | None = None
+        elif new_checks_done >= int(gm["max_checks"]) or now >= gm["deadline"]:
+            next_status = "expired"
+            next_at = None
+        else:
+            next_status = "active"
+            next_at = now + timedelta(seconds=int(gm["interval_seconds"]))
+    else:
+        next_status = cur_status
+        next_at = None
+
+    conn.execute(
+        text(
+            "UPDATE zo.goal_monitors SET checks_done = :cd, status = :st, next_check_at = :na, revision = revision + 1 "
+            "WHERE workspace_id = :ws AND id = :gid"
+        ),
+        {"ws": str(workspace_id), "gid": str(goal_id), "cd": new_checks_done, "st": next_status, "na": next_at},
+    )
+    return {
+        "goal_id": goal_id,
+        "check_id": UUID(str(chk["id"])),
+        "check_status": chk_status,
+        "goal_status": next_status,
+        "met": met,
+        "checks_done": new_checks_done,
+    }
+
+
+def ensure_agent_subtask(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    run_id: UUID,
+    agent_kind: str,
+    scope: dict[str, Any],
+    step_id: UUID | None = None,
+    parent_id: UUID | None = None,
+) -> UUID:
+    """Idempotently spawn or reuse a bounded specialist subtask for a real run stage (restart-safe)."""
+    if step_id is None:
+        existing = conn.execute(
+            text(
+                "SELECT id FROM zo.agent_subtasks "
+                "WHERE workspace_id = :ws AND run_id = :rid AND agent_kind = :ak AND step_id IS NULL "
+                "ORDER BY created_at DESC LIMIT 1"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id), "ak": agent_kind},
+        ).scalar_one_or_none()
+    else:
+        existing = conn.execute(
+            text(
+                "SELECT id FROM zo.agent_subtasks "
+                "WHERE workspace_id = :ws AND run_id = :rid AND agent_kind = :ak AND step_id = :sid "
+                "ORDER BY created_at DESC LIMIT 1"
+            ),
+            {"ws": str(workspace_id), "rid": str(run_id), "ak": agent_kind, "sid": str(step_id)},
+        ).scalar_one_or_none()
+    if existing is not None:
+        return UUID(str(existing))
+    return spawn_agent_subtask(
+        conn,
+        workspace_id=workspace_id,
+        run_id=run_id,
+        agent_kind=agent_kind,
+        scope=scope,
+        step_id=step_id,
+        parent_id=parent_id,
+    )
+
+
+def complete_agent_subtask(
+    conn: Connection,
+    *,
+    workspace_id: UUID,
+    subtask_id: UUID,
+    status: str = "completed",
+    result: dict[str, Any] | None = None,
+) -> None:
+    """Record actual stage result and terminal status on a specialist subtask."""
+    conn.execute(
+        text(
+            "UPDATE zo.agent_subtasks SET status = :st, result = CAST(:res AS jsonb), revision = revision + 1 "
+            "WHERE workspace_id = :ws AND id = :stid AND status IN ('pending', 'running')"
+        ),
+        {"ws": str(workspace_id), "stid": str(subtask_id), "st": status, "res": json.dumps(result or {})},
+    )
+
+
+def fail_open_subtasks(conn: Connection, *, workspace_id: UUID, run_id: UUID, reason: str) -> int:
+    """Mark pending/running subtasks failed when parent run blocks or fails."""
+    res = conn.execute(
+        text(
+            "UPDATE zo.agent_subtasks SET status = 'failed', "
+            "result = COALESCE(result, '{}'::jsonb) || CAST(:res AS jsonb), revision = revision + 1 "
+            "WHERE workspace_id = :ws AND run_id = :rid AND status IN ('pending', 'running')"
+        ),
+        {"ws": str(workspace_id), "rid": str(run_id), "res": json.dumps({"reason": reason})},
+    )
+    return int(res.rowcount or 0)
 
 
 def spawn_agent_subtask(
