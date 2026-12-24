@@ -35,7 +35,7 @@ export function validateContentSender(sender, state, ownExtensionId) {
   if (!sender.tab || sender.tab.id !== state.attachedTabId) {
     return { ok: false, code: 'HOSTILE_UNATTACHED_TAB' };
   }
-  let senderOrigin = null;
+  let senderOrigin;
   try {
     senderOrigin = sender.origin || (sender.url ? new URL(sender.url).origin : null);
   } catch {

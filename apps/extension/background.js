@@ -146,7 +146,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, code: 'NO_ACTIVE_TAB' });
         return;
       }
-      let origin = '';
+      let origin;
       try {
         const u = new URL(tab.url);
         if (u.protocol !== 'http:' && u.protocol !== 'https:') {
