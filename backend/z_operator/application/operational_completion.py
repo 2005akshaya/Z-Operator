@@ -21,7 +21,7 @@ from uuid import UUID
 from sqlalchemy import Connection, text
 
 from z_operator.api.security import canonical_json_sha256
-from z_operator.infrastructure.storage import LocalArtifactStore
+from z_operator.infrastructure.storage import ArtifactStore
 
 METHODOLOGY_VERSION = "roi_v1.0_gross_labor_only"
 TWO_PLACES = Decimal("0.01")
@@ -298,7 +298,7 @@ def execute_deletion_job(
     *,
     workspace_id: UUID,
     deletion_job_id: UUID,
-    artifact_store: LocalArtifactStore,
+    artifact_store: ArtifactStore,
 ) -> dict[str, Any]:
     """Execute a retention deletion job idempotently (retry-safe on crash/restart) and record redacted audit."""
     dj = (

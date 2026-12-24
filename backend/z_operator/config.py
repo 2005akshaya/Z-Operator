@@ -4,8 +4,9 @@ from __future__ import annotations
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -21,6 +22,13 @@ class Settings(BaseSettings):
     zo_plane: Literal["local", "cloud"] = "local"
     zo_api_host: str = "127.0.0.1"
     zo_api_port: int = 8000
+    zo_web_dist: Path | None = None
+    zo_artifact_backend: Literal["local", "supabase"] = "local"
+    zo_supabase_project_url: str = ""
+    zo_supabase_publishable_key: str = ""
+    zo_supabase_storage_bucket: str = ""
+    zo_supabase_storage_email: str = ""
+    zo_supabase_storage_password: SecretStr = SecretStr("")
 
     zo_allowed_origins: str = (
         "http://127.0.0.1:5173,http://localhost:5173,"
@@ -72,6 +80,17 @@ class Settings(BaseSettings):
         if "*" in origins:
             raise ValueError("Wildcard origin '*' is prohibited with credentialed sessions.")
         return frozenset(origins)
+
+    def validate_hosted_web(self) -> None:
+        if self.zo_env != "production" or not self.zo_cookie_secure:
+            raise ValueError("Serving the hosted web build requires production mode and Secure session cookies.")
+        origins = self.allowed_origins_set
+        if len(origins) != 1:
+            raise ValueError("Serving the hosted web build requires one exact HTTPS origin.")
+        origin = next(iter(origins))
+        url = urlsplit(origin)
+        if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
+            raise ValueError("Serving the hosted web build requires one exact HTTPS origin.")
 
 
 @lru_cache(maxsize=4)

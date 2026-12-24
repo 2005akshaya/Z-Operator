@@ -9,6 +9,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
+from z_operator.infrastructure.storage import ArtifactStorageError
+
 PROBLEM_BASE_URI = "https://z-operator.invalid/problems"
 
 
@@ -106,6 +108,16 @@ def _problem_response(
 
 
 def register_exception_handlers(app: FastAPI) -> None:
+    @app.exception_handler(ArtifactStorageError)
+    async def handle_storage_error(request: Request, _exc: ArtifactStorageError) -> JSONResponse:
+        return _problem_response(
+            request,
+            status=503,
+            code="STORAGE_UNAVAILABLE",
+            title="Storage unavailable",
+            detail="Private artifact storage is unavailable.",
+        )
+
     @app.exception_handler(ApiProblem)
     async def handle_api_problem(request: Request, exc: ApiProblem) -> JSONResponse:
         return _problem_response(

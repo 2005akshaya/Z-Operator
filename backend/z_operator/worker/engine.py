@@ -34,7 +34,7 @@ from z_operator.application.scheduling_monitoring import (
 from z_operator.application.voice import VoiceTranscriptionError, transcribe_audio_bytes
 from z_operator.config import get_settings
 from z_operator.infrastructure.db import DatabaseRegistry
-from z_operator.infrastructure.storage import LocalArtifactStore, get_artifact_store
+from z_operator.infrastructure.storage import DEFAULT_ARTIFACT_ROOT, ArtifactStore, LocalArtifactStore, get_artifact_store
 from z_operator.worker.synthetic_crm import (
     ADAPTER_ID,
     build_source_ref,
@@ -73,13 +73,15 @@ class WorkerEngine:
         self,
         db: DatabaseRegistry,
         *,
-        artifact_store: LocalArtifactStore | None = None,
+        artifact_store: ArtifactStore | None = None,
         worker_id: UUID | None = None,
         model_router: ModelRouter | None = None,
         allow_synthetic_adapters: bool | None = None,
     ) -> None:
         self.db = db
         self.artifact_store = artifact_store or get_artifact_store()
+        local_root = self.artifact_store.root if isinstance(self.artifact_store, LocalArtifactStore) else DEFAULT_ARTIFACT_ROOT
+        self.fixture_state_root = local_root.parent / "fixture-state"
         self.worker_id = worker_id or uuid4()
         settings = get_settings()
         self.local_fixture_port = settings.zo_r1_fixture_port if settings.zo_plane == "local" and settings.zo_env != "production" else None
@@ -219,7 +221,7 @@ class WorkerEngine:
         """Execute a previously claimed job under its tenant worker_tx. Returns True if committed."""
         try:
             if job.kind == "action.dispatch" and self.local_fixture_port is not None:
-                path = self.artifact_store.root.parent / "fixture-state" / f"{job.workspace_id}.sqlite"
+                path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                 return execute_fixture_dispatch(self.db, job, self.worker_id, self.local_fixture_port, path)
             local_run: LocalFixtureRun | None = None
             if job.kind == "run.execute" and self.local_fixture_port is not None:
@@ -234,7 +236,7 @@ class WorkerEngine:
                         # Chromium is never started while a database transaction is open.
                         bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
                         if local_run.write_requested:
-                            status_path = self.artifact_store.root.parent / "fixture-state" / f"{job.workspace_id}.sqlite"
+                            status_path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                             status_path.parent.mkdir(parents=True, exist_ok=True)
                             local_run.observed_status = asyncio.run(browser_fixture_status(
                                 bounded.port, status_path, submit=False, budget=bounded.timeout_seconds,

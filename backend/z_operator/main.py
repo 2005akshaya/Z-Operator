@@ -31,7 +31,9 @@ from z_operator.api.routes import (
     workflows,
     workspace,
 )
+from z_operator.api.web import CompiledWeb, WebMount
 from z_operator.config import Settings, get_settings
+from z_operator.infrastructure.storage import get_artifact_store
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -98,6 +100,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(employees_goals_agents.router)
     app.include_router(notifications_retention.router)
     app.include_router(roi_usage.router)
+
+    if cfg.zo_web_dist is not None:
+        cfg.validate_hosted_web()
+        app.router.routes.append(WebMount("/", app=CompiledWeb(cfg.zo_web_dist), name="web"))
+
+    if cfg.zo_artifact_backend == "supabase" and settings is None:
+        get_artifact_store()
 
     return app
 

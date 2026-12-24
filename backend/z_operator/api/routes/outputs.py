@@ -40,7 +40,7 @@ from z_operator.contracts.b2 import (
     VerificationRecheckRequest,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
-from z_operator.infrastructure.storage import MAX_UPLOAD_BYTES, LocalArtifactStore, get_artifact_store
+from z_operator.infrastructure.storage import MAX_UPLOAD_BYTES, ArtifactStore, get_artifact_store
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["outputs"])
 
@@ -324,7 +324,7 @@ async def upload_artifact(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
     db: DatabaseRegistry = Depends(get_db_registry),
-    store: LocalArtifactStore = Depends(get_artifact_store),
+    store: ArtifactStore = Depends(get_artifact_store),
 ) -> ArtifactDTO | JSONResponse:
     require_capability(principal, "task.write", "workflow.write", "run.control")
     if privacy not in ("public", "internal", "confidential", "restricted"):
@@ -431,7 +431,7 @@ def download_artifact(
     artifact_id: UUID,
     principal: WorkspacePrincipal = Depends(require_workspace_member),
     db: DatabaseRegistry = Depends(get_db_registry),
-    store: LocalArtifactStore = Depends(get_artifact_store),
+    store: ArtifactStore = Depends(get_artifact_store),
 ) -> Response:
     require_capability(principal, "task.read", "run.read", "data.read", "audit.read")
     with db.tenant_tx(
@@ -781,7 +781,7 @@ def download_report(
     report_id: UUID,
     principal: WorkspacePrincipal = Depends(require_workspace_member),
     db: DatabaseRegistry = Depends(get_db_registry),
-    store: LocalArtifactStore = Depends(get_artifact_store),
+    store: ArtifactStore = Depends(get_artifact_store),
 ) -> Response:
     require_capability(principal, "data.read", "report.read")
     with db.tenant_tx(

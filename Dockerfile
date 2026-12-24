@@ -1,0 +1,28 @@
+FROM node:24.18.0-bookworm-slim AS web-build
+WORKDIR /build
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY index.html tsconfig.json vite.config.ts ./
+COPY public/ public/
+COPY src/ src/
+RUN VITE_API_MODE=http npm run build
+
+FROM python:3.12-slim-bookworm
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 \
+    PATH="/app/.venv/bin:$PATH" \
+    ZO_ENV=production \
+    ZO_COOKIE_SECURE=true \
+    ZO_ALLOW_SELF_REGISTRATION=false \
+    ZO_ARTIFACT_BACKEND=supabase \
+    ZO_WEB_DIST=/app/dist
+COPY backend/pyproject.toml backend/uv.lock ./
+RUN python -m pip install --no-cache-dir uv==0.13.7 \
+    && uv sync --locked --no-dev --no-install-project
+COPY backend/z_operator/ z_operator/
+COPY backend/alembic.ini ./
+COPY backend/migrations/ migrations/
+COPY --from=web-build /build/dist/ dist/
+USER 10001
+EXPOSE 10000
+CMD ["uvicorn", "z_operator.main:app", "--host", "0.0.0.0", "--port", "10000"]

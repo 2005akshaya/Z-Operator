@@ -24,3 +24,18 @@ Ruff and mypy passed. From `backend`, `python -m pytest -q -o addopts='' --tb=sh
 1. Identify the owner-authorized Free projects and share redacted plan, quota and billing evidence or provide scoped account access. Keep API tokens and database credentials in the approved secret store.
 2. Choose a private source delivery method and implement same-origin serving, durable artifact persistence, a bounded worker or scheduler path, and the selected cloud-browser adapter. Keep live credentials and public exposure gated until review.
 3. Verify P06 and P12 with synthetic runs and independently observed local and hosted browser sessions. Verify P15 with restart, database and artifact persistence, and zero-charge evidence. Until these checks pass, the supported release profile is the restricted Windows local pilot.
+
+## Company account integration
+
+The company has no approved Free projects connected yet. The implementation remains in the D2 branch for later provisioning. The temporary Cloudflare Quick Tunnel used to review the Windows pilot was stopped.
+
+- The root Dockerfile builds the existing React app in HTTP mode and serves it from the FastAPI origin. The packaged defaults enable Secure cookies and disable self-registration. Set `ZO_ALLOWED_ORIGINS` to the verified HTTPS origin. The API and WebSocket namespaces remain outside SPA fallback. Review the platform's trusted proxy boundary and verify WSS during hosted acceptance.
+- Supply the four existing `ZO_DB_*_URL` settings from the approved secret store. Use provider-approved TLS settings, verify API and worker roles on the hosted PostgreSQL instance, and apply Alembic as the designated migrator before starting services. Check that the provider permits the required role setup. The image does not run migrations on startup.
+- Use the same Supabase Storage project and private bucket on the API and worker. Configure the `ZO_SUPABASE_*` variables from [the environment template](../../backend/.env.example). Set up a dedicated confirmed Supabase Auth user for artifact operations and use the publishable API key with that user's credentials. Scope `storage.buckets` SELECT to the dedicated bucket and storage user's ID. Scope `storage.objects` SELECT, INSERT and DELETE to that same bucket and user. Set its upload limit to 20 MiB. The runtime checks bucket privacy through the Storage API, authenticates with a short-lived user session, and streams bounded private reads through the existing authorized API. [Supabase Storage access control](https://supabase.com/docs/guides/storage/security/access-control)
+- Use the existing standalone PostgreSQL worker entry point `python -m z_operator.worker` when a verified worker service becomes available. Cloud-browser execution and the signed hosted due-tick path are still open. A Cloudflare account or token does not change browser capability flags.
+
+The storage test exercises the HTTP contract through a controlled transport. Live provider access, persistence, quotas, recovery of interrupted jobs and cleanup of blobs left after database failures require hosted acceptance. No provider account was created or billed, and no application source was uploaded.
+
+Local verification passed 10 selected tests against the isolated PostgreSQL 16 rehearsal setup. The checks covered same-origin routing and startup requirements, the private Storage HTTP contract, existing authentication and CSRF behavior, and fail-closed cloud capability routing. The frontend HTTP build, dependency lock check, Ruff and mypy also passed.
+
+`docker build --tag z-operator:d2-local-check .` completed locally. An offline container smoke confirmed the non-root user, compiled login page and JavaScript, API liveness and all 203 OpenAPI operations.
