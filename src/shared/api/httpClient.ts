@@ -2584,7 +2584,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}/occurrences`),
-      z.array(ScheduleOccurrenceSchema),
+      createArrayOrPageSchema(ScheduleOccurrenceSchema),
       { opts },
     );
   }
@@ -2649,7 +2649,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}/checks`),
-      z.array(MonitorCheckSchema),
+      createArrayOrPageSchema(MonitorCheckSchema),
       { opts },
     );
   }
@@ -2699,7 +2699,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/employees/${encodeURIComponent(employeeId)}/runs`),
-      z.array(RunSchema),
+      createArrayOrPageSchema(RunSchema),
       { opts },
     );
   }

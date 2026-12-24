@@ -15,6 +15,7 @@ from z_operator.application.model_router import ModelRouter
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import ensure_default_quota_window
 from z_operator.application.reports import generate_report_bytes
+from z_operator.application.scheduling_monitoring import propagate_parent_cancellation_to_subtasks
 from z_operator.application.voice import VoiceTranscriptionError, transcribe_audio_bytes
 from z_operator.config import get_settings
 from z_operator.infrastructure.db import DatabaseRegistry
@@ -516,6 +517,7 @@ class WorkerEngine:
             },
             bump_revision=True,
         )
+        propagate_parent_cancellation_to_subtasks(conn, workspace_id=workspace_id, run_id=run_id)
         return True
 
     def _block_run(
