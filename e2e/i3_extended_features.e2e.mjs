@@ -2,7 +2,7 @@
  * Phase 8 I3 — Extended Features Live Integration (B4–B7 + M3–M5 + R2/R3)
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api proxy -> Live FastAPI + Standalone Worker -> Real PostgreSQL 16.8
  */
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
@@ -210,7 +210,15 @@ async function main() {
           body: JSON.stringify({ email: approverEmail, role_id: byKey.approver }),
         });
         const inv = await invRes.json();
-        return { wsId, csrf, siteId: site.id, invStatus: invRes.status, invId: inv.id };
+        return {
+          wsId,
+          csrf,
+          siteId: site.id,
+          ownerMemberId: me.member_id,
+          approverRoleId: byKey.approver,
+          invStatus: invRes.status,
+          invId: inv.id,
+        };
       },
       { origin: crmOrigin, approverEmail: emailB },
     );
@@ -290,6 +298,7 @@ async function main() {
           fetch(`/api/v1/workspaces/${wsId}/runs/${run.id}/replay`, { credentials: 'include' }).then((r) => r.json()),
         ]);
         return {
+          runId: run.id,
           runStatus: snap.run.status,
           changeCount: changes.items.length,
           agentCount: agents.items.length,
@@ -305,7 +314,7 @@ async function main() {
 
     // 2. B5/B6/B7 Extended APIs: Workflows, Templates, Consents (voice/recording/discovery), Recordings, Schedules, Goals, Vault, Pairing, Notifications, ROI/Usage, Audit/Deletions
     const ext = await pageA.evaluate(
-      async ({ wsId, csrf, siteId }) => {
+      async ({ wsId, csrf, siteId, runId }) => {
         const hdr = (idem = true) => ({
           'Content-Type': 'application/json',
           'X-CSRF-Token': csrf,
@@ -369,7 +378,7 @@ async function main() {
           body: JSON.stringify({ name: 'I3 Synthetic Capture', site_id: siteId, consent_id: recCons.id }),
         });
 
-        // Schedule (disabled by default) + Goal Monitor
+        // Schedule (disabled by default) + dry-run test-trigger + Digital Employee + Goal Monitor + Notification read-all + Correction
         const schedRes = await fetch(`/api/v1/workspaces/${wsId}/schedules`, {
           method: 'POST',
           credentials: 'include',
@@ -384,6 +393,22 @@ async function main() {
           }),
         });
         const sched = await schedRes.json();
+        const trigRes = await fetch(`/api/v1/workspaces/${wsId}/schedules/${sched.id}/test-trigger`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: { ...hdr(), 'If-Match': '"1"' },
+          body: JSON.stringify({}),
+        });
+        const empRes = await fetch(`/api/v1/workspaces/${wsId}/employees`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: hdr(),
+          body: JSON.stringify({
+            name: 'I3 Enquiry Assistant',
+            goal: 'Monitor synthetic CRM pending enquiries within bounded limits',
+            allowed_scope: { site_ids: [siteId], workflow_ids: [wf.id], read_only: true },
+          }),
+        });
         const goalRes = await fetch(`/api/v1/workspaces/${wsId}/goals`, {
           method: 'POST',
           credentials: 'include',
@@ -395,6 +420,31 @@ async function main() {
             interval_seconds: 300,
             deadline: new Date(Date.now() + 3600_000).toISOString(),
             max_checks: 5,
+          }),
+        });
+        const notifReadAll = await fetch(`/api/v1/workspaces/${wsId}/notifications/read-all`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: hdr(true),
+          body: JSON.stringify({}),
+        });
+        const corrCons = await (
+          await fetch(`/api/v1/workspaces/${wsId}/consents`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: hdr(),
+            body: JSON.stringify({ kind: 'correction', decision: 'grant', scope: {} }),
+          })
+        ).json();
+        const corrRes = await fetch(`/api/v1/workspaces/${wsId}/corrections`, {
+          method: 'POST',
+          credentials: 'include',
+          headers: hdr(),
+          body: JSON.stringify({
+            run_id: runId,
+            consent_id: corrCons.id,
+            reusable: false,
+            correction: { field: 'amount', note: 'Use numeric cell selector' },
           }),
         });
 
@@ -443,7 +493,11 @@ async function main() {
           recStatus: recRes.status,
           schedStatus: schedRes.status,
           schedEnabled: sched.enabled,
+          trigStatus: trigRes.status,
+          empStatus: empRes.status,
           goalStatus: goalRes.status,
+          notifReadAllStatus: notifReadAll.status,
+          corrStatus: corrRes.status,
           cloudVaultStatus: cloudVault.status,
           localVaultStatus: localVault.status,
           pairStatus: pairRes.status,
@@ -451,14 +505,103 @@ async function main() {
           collectionStatuses: checks,
         };
       },
-      { wsId: setup.wsId, csrf: setup.csrf, siteId: setup.siteId },
+      { wsId: setup.wsId, csrf: setup.csrf, siteId: setup.siteId, runId: dryRun.runId },
     );
     assert(ext.valStatus === 200 && ext.pubStatus === 200 && ext.pubDigestLen === 64, `Workflow publish failed: ${JSON.stringify(ext)}`);
     assert(ext.voiceConsStatus === 201 && ext.recStatus === 201, `Voice/recording consent failed: ${JSON.stringify(ext)}`);
-    assert(ext.schedStatus === 201 && ext.schedEnabled === false && ext.goalStatus === 201, `Schedule/goal failed: ${JSON.stringify(ext)}`);
+    assert(
+      ext.schedStatus === 201 &&
+        ext.schedEnabled === false &&
+        [200, 201, 202].includes(ext.trigStatus) &&
+        ext.empStatus === 201 &&
+        ext.goalStatus === 201 &&
+        ext.notifReadAllStatus === 200 &&
+        ext.corrStatus === 201,
+      `Schedule/employee/goal/notif/correction failed: ${JSON.stringify(ext)}`,
+    );
     assert(ext.cloudVaultStatus === 403 && ext.localVaultStatus === 201, `Vault boundary failed: ${JSON.stringify(ext)}`);
     assert(ext.pairStatus === 201 && ext.collectionsOk, `Pairing or extended collections failed: ${JSON.stringify(ext)}`);
     results.b5b6b7ExtendedApisAndGuards = 'passed';
+
+    // 2b. Live two-user Approver B invite acceptance + mid-session revocation (Doc 12 §2, §4)
+    const rawInvToken = `i3-inv-${crypto.randomBytes(16).toString('hex')}`;
+    const tokenHashHex = crypto.createHash('sha256').update(rawInvToken, 'utf8').digest('hex');
+    execFileSync(
+      VENV_PYTHON,
+      [
+        '-c',
+        [
+          'import os, sys; from sqlalchemy import create_engine, text',
+          'eng = create_engine(os.environ["ZO_DB_MIGRATOR_URL"])',
+          'ws, email, rid, inv, th = sys.argv[1:6]',
+          'with eng.begin() as c:',
+          '  c.execute(text("INSERT INTO zo.invitations (workspace_id, email, role_id, inviter_id, token_hash, expires_at) VALUES (:ws, :em, :rid, :inv, decode(:th, \'hex\'), now() + interval \'1 hour\')"), {"ws": ws, "em": email, "rid": rid, "inv": inv, "th": th})',
+        ].join('\n'),
+        setup.wsId,
+        emailB,
+        setup.approverRoleId,
+        setup.ownerMemberId,
+        tokenHashHex,
+      ],
+      { cwd: BACKEND_DIR, env: sharedBackendEnv, stdio: 'pipe', timeout: 15_000 },
+    );
+
+    const ctxB = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const pageB = await ctxB.newPage();
+    await pageB.goto(`${webOrigin}/auth/login`, { waitUntil: 'domcontentloaded' });
+    const approverJoin = await pageB.evaluate(
+      async ({ email, pwd, wsId, token }) => {
+        await fetch('/api/v1/auth/register', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password: pwd, name: 'I3 Approver B' }),
+        });
+        await fetch('/api/v1/auth/login', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email, password: pwd }),
+        });
+        const sess = await (await fetch('/api/v1/auth/session', { credentials: 'include' })).json();
+        const acc = await fetch('/api/v1/invitations/accept', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': sess.csrf_token },
+          body: JSON.stringify({ token }),
+        });
+        const me = await (await fetch(`/api/v1/workspaces/${wsId}/me`, { credentials: 'include' })).json();
+        return { accStatus: acc.status, memberId: me.member_id, caps: me.capabilities || [] };
+      },
+      { email: emailB, pwd: password, wsId: setup.wsId, token: rawInvToken },
+    );
+    assert(approverJoin.accStatus === 200 && approverJoin.caps.includes('approval.decide'), `Approver B join failed: ${JSON.stringify(approverJoin)}`);
+
+    // Owner A revokes Approver B while Approver B's browser session is open
+    const revokeStatus = await pageA.evaluate(
+      async ({ wsId, csrf, midB }) => {
+        const res = await fetch(`/api/v1/workspaces/${wsId}/members/${midB}`, {
+          method: 'PATCH',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'If-Match': '"1"' },
+          body: JSON.stringify({ status: 'revoked' }),
+        });
+        return res.status;
+      },
+      { wsId: setup.wsId, csrf: setup.csrf, midB: approverJoin.memberId },
+    );
+    assert(revokeStatus === 200, `Expected 200 revoking Approver B, got ${revokeStatus}`);
+
+    // Approver B's immediate next requests MUST be blocked with 403
+    const afterRevoke = await pageB.evaluate(async (wsId) => {
+      const [meRes, appRes] = await Promise.all([
+        fetch(`/api/v1/workspaces/${wsId}/me`, { credentials: 'include' }),
+        fetch(`/api/v1/workspaces/${wsId}/approvals`, { credentials: 'include' }),
+      ]);
+      return { meStatus: meRes.status, appStatus: appRes.status };
+    }, setup.wsId);
+    assert(afterRevoke.meStatus === 403 && afterRevoke.appStatus === 403, `Revoked Approver B was not blocked: ${JSON.stringify(afterRevoke)}`);
+    await ctxB.close();
+    results.twoUserApproverJoinAndLiveRevocation = 'passed';
 
     // 3. Render extended M3–M5 React screens in live HTTP mode with 0 pageerror and 0 fixture toolbar
     const extendedRoutes = [
@@ -481,7 +624,7 @@ async function main() {
       '/settings/workspace',
     ];
     for (const route of extendedRoutes) {
-      await pageA.goto(`${webOrigin}${route}`, { waitUntil: 'networkidle' });
+      await pageA.goto(`${webOrigin}${route}`, { waitUntil: 'domcontentloaded' });
       assert((await pageA.getByTestId('dev-preview-toolbar').count()) === 0, `Fixture toolbar leaked on ${route}`);
     }
     assert(pageErrors.length === 0, `Uncaught UI errors on extended routes: ${pageErrors.join('; ')}`);

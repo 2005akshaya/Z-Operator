@@ -189,13 +189,34 @@ async function main() {
       return { status: res.status, body: await res.json() };
     });
     assert(sessA.status === 200 && typeof sessA.body.csrf_token === 'string' && sessA.body.csrf_token.length >= 16, 'CSRF session bootstrap failed');
-    const csrfA = sessA.body.csrf_token;
+    let csrfA = sessA.body.csrf_token;
     results.csrfSessionRestoreOnReload = 'passed';
 
-    // 5. Create Workspace A + verify authoritative /me capabilities, /members, and /devices over live HTTP
+    // 4b. Live POST /api/v1/auth/renew rotates session + CSRF token; old CSRF is rejected (403)
+    const renewRes = await pageA.evaluate(async (oldCsrf) => {
+      const r = await fetch('/api/v1/auth/renew', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'X-CSRF-Token': oldCsrf },
+      });
+      const body = await r.json();
+      const stale = await fetch('/api/v1/workspaces', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': oldCsrf, 'Idempotency-Key': crypto.randomUUID() },
+        body: JSON.stringify({ name: 'Should Fail Old CSRF', kind: 'organization' }),
+      });
+      return { status: r.status, newCsrf: body.csrf_token, staleStatus: stale.status };
+    }, csrfA);
+    assert(renewRes.status === 200 && renewRes.newCsrf && renewRes.newCsrf !== csrfA, `Session renew failed: ${JSON.stringify(renewRes)}`);
+    assert(renewRes.staleStatus === 403, `Expected 403 for rotated-out CSRF token, got ${renewRes.staleStatus}`);
+    csrfA = renewRes.newCsrf;
+    results.sessionRenewAndCsrfRotation = 'passed';
+
+    // 5. Create Workspace A & Workspace B + verify authoritative /me capabilities, /members, /devices, and live workspace switch
     const wsCreate = await pageA.evaluate(
-      async ({ csrf, slug }) => {
-        const res = await fetch('/api/v1/workspaces', {
+      async ({ csrf }) => {
+        const resA = await fetch('/api/v1/workspaces', {
           method: 'POST',
           credentials: 'include',
           headers: {
@@ -205,11 +226,21 @@ async function main() {
           },
           body: JSON.stringify({ name: 'I1 Live Workspace A', kind: 'organization' }),
         });
-        return { status: res.status, body: await res.json() };
+        const resB = await fetch('/api/v1/workspaces', {
+          method: 'POST',
+          credentials: 'include',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-CSRF-Token': csrf,
+            'Idempotency-Key': crypto.randomUUID(),
+          },
+          body: JSON.stringify({ name: 'I1 Live Workspace B', kind: 'organization' }),
+        });
+        return { status: resA.status, body: await resA.json(), statusB: resB.status, bodyB: await resB.json() };
       },
-      { csrf: csrfA, slug: `i1-ws-${suffix}` },
+      { csrf: csrfA },
     );
-    assert(wsCreate.status === 201, `Expected 201 creating workspace, got ${wsCreate.status}`);
+    assert(wsCreate.status === 201 && wsCreate.statusB === 201, `Expected 201 creating workspaces, got ${wsCreate.status}/${wsCreate.statusB}`);
     const wsIdA = wsCreate.body.id;
 
     const meA = await pageA.evaluate(async (wsId) => {

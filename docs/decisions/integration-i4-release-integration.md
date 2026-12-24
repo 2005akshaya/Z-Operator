@@ -75,6 +75,10 @@ Per Document 12 §2, UI implementation, live API, runtime, E2E verification, and
 | Check | Command | Result |
 |---|---|---|
 | Playwright Responsive (`1440`/`768`/`390`) + WCAG 2.2 AA (`axe-core`) + Preview/Prod Isolation | `npm run test:e2e` (`e2e/hardening.e2e.mjs`) | **Passed** (`0` overflow across 18 viewport checks, `0` axe violations / `163` passes, `devPreviewToolbarAbsent=true`, `httpAdapterActiveByDefault=true`, `internalSpecsNotServed=true`) |
+| I1 Live Foundation E2E (incl. `POST /auth/renew` CSRF rotation & 2 workspaces) | `node e2e\i1_live_foundation.e2e.mjs` | **Passed** (`9/9` checks) |
+| I2 Core Operator Live Full-Stack E2E (worker + R1 Chromium + `/ws/events` replay + XLSX/CSV) | `node e2e\i2_core_operator.e2e.mjs` | **Passed** (`5/5` checks, `2` rows, `13` WS events) |
+| I3 Extended Features Live E2E (incl. `Approver B` join + mid-session revocation `403` + `employees`/`test-trigger`/`corrections`/`read-all`) | `node e2e\i3_extended_features.e2e.mjs` | **Passed** (`5/5` suites, `17` live UI routes) |
+| I4 Release Audit E2E (live UI + `prefers-reduced-motion: reduce` + keyboard Tab + `1440`/`768`/`390` PNG screenshots) | `node e2e\i4_release_audit.e2e.mjs` | **Passed** (`0` `pageerror`s, `3` PNG screenshots saved in `docs/decisions/screenshots-i4/`) |
 | MV3 Extension Security Suite | `node --test tests\extension\mv3_security.test.mjs` | **Passed** (`4/4`) |
 | OpenAPI `203/203` Contract Verification | `.\.venv\Scripts\pytest.exe -v tests\test_b7_operational_completion.py -k "openapi"` | **Passed** (`1/1`, `203/203` routes) |
 | Frontend TypeScript + ESLint + Vitest | `npm run typecheck; npm run eslint; npm test` | **Passed** (`0` TS/ESLint errors, `6/6` files, `63/63` tests) |
