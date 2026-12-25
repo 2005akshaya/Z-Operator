@@ -62,6 +62,13 @@ class Settings(BaseSettings):
     zo_cloud_max_concurrent_sessions: int = Field(default=2, ge=1, le=10)
     zo_cloudflare_account_id: str | None = None
     zo_cloudflare_api_token: str | None = None
+    # Optional SMTP delivery for email verification & password reset (e.g., Gmail App Password / Brevo Free).
+    zo_smtp_host: str | None = None
+    zo_smtp_port: int = Field(default=587, ge=1, le=65535)
+    zo_smtp_username: str | None = None
+    zo_smtp_password: str | None = None
+    zo_smtp_from: str | None = None
+    zo_smtp_use_tls: bool = True
 
     @field_validator("zo_free_only")
     @classmethod

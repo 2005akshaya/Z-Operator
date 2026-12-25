@@ -54,3 +54,13 @@ services:
         sync: false
       - key: ZO_SUPABASE_STORAGE_PASSWORD
         sync: false
+      - key: ZO_SMTP_HOST
+        sync: false
+      - key: ZO_SMTP_PORT
+        value: "587"
+      - key: ZO_SMTP_USERNAME
+        sync: false
+      - key: ZO_SMTP_PASSWORD
+        sync: false
+      - key: ZO_SMTP_FROM
+        sync: false

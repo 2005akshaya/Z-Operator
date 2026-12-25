@@ -49,6 +49,7 @@ from z_operator.contracts.b1 import (
     WorkspaceDTO,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
+from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -117,6 +118,7 @@ def register(
         )
 
     pw_hash = hash_password(payload.password)
+    raw_verify: str | None = None
     with db.auth_tx() as conn:
         existing = conn.execute(
             text("SELECT id FROM zo.auth_get_user_by_email(:email)"),
@@ -145,6 +147,8 @@ def register(
                         "exp": datetime.now(UTC) + timedelta(hours=24),
                     },
                 )
+    if raw_verify is not None:
+        send_verification_email(settings, to_email=str(payload.email), token=raw_verify)
     # Generic anti-enumeration 202 response whether email was new or existing
     return AcceptedResponse(accepted=True)
 
@@ -390,8 +394,10 @@ def patch_me(
 def request_recovery(
     payload: RecoveryRequest,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
+    raw_token: str | None = None
     with db.auth_tx() as conn:
         user = conn.execute(
             text("SELECT id, status FROM zo.auth_get_user_by_email(:email)"),
@@ -407,6 +413,8 @@ def request_recovery(
                     "exp": datetime.now(UTC) + timedelta(hours=1),
                 },
             )
+    if raw_token is not None:
+        send_password_reset_email(settings, to_email=str(payload.email), token=raw_token)
     return AcceptedResponse(accepted=True)
 
 
