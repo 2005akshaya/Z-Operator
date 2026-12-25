@@ -270,16 +270,38 @@ def _load_plan_dto(conn: Connection, workspace_id: UUID, plan_id: UUID) -> PlanV
 
 # --- Dashboard ---
 
+def _parse_window_bound(raw: str | None, *, default: datetime, reference: datetime) -> datetime:
+    if raw is None or not raw.strip():
+        return default
+    val = raw.strip()
+    if len(val) >= 2 and val[-1].lower() in {"h", "d"} and val[:-1].isdigit():
+        qty = int(val[:-1])
+        if qty <= 0 or qty > 3650:
+            raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="Relative window out of range.")
+        return reference - (timedelta(hours=qty) if val[-1].lower() == "h" else timedelta(days=qty))
+    try:
+        parsed = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise ApiProblem(
+            status=422,
+            code="VALIDATION_FAILED",
+            title="Invalid datetime",
+            detail="Query parameter must be an ISO-8601 datetime or relative window (e.g. 24h, 7d, 30d).",
+        ) from exc
+
+
 @router.get("/dashboard", response_model=DashboardDTO)
 def get_dashboard(
-    from_ts: datetime | None = Query(default=None, alias="from"),
-    to_ts: datetime | None = Query(default=None, alias="to"),
+    from_raw: str | None = Query(default=None, alias="from"),
+    to_raw: str | None = Query(default=None, alias="to"),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> DashboardDTO:
     require_capability(principal, "task.read", "run.read", "audit.read")
-    window_end = to_ts or datetime.now(UTC)
-    window_start = from_ts or (window_end - timedelta(days=7))
+    now_utc = datetime.now(UTC)
+    window_end = _parse_window_bound(to_raw, default=now_utc, reference=now_utc)
+    window_start = _parse_window_bound(from_raw, default=window_end - timedelta(days=7), reference=window_end)
     if window_start >= window_end:
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="'from' must be earlier than 'to'.")
 

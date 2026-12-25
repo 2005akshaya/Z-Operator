@@ -1057,8 +1057,17 @@ export class HttpApiClient implements ApiClient {
     params?: { from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<Dashboard> {
+    const query: { from?: string; to?: string } = { ...params };
+    if (query.from) {
+      const m = /^(\d+)([hd])$/i.exec(query.from.trim());
+      if (m) {
+        const amount = Number(m[1]);
+        const unitMs = m[2].toLowerCase() === 'h' ? 3_600_000 : 86_400_000;
+        query.from = new Date(Date.now() - amount * unitMs).toISOString();
+      }
+    }
     return this.request('GET', this.wsPath(workspaceId, '/dashboard'), DashboardSchema, {
-      query: params,
+      query,
       opts,
     });
   }
