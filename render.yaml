@@ -1,0 +1,56 @@
+services:
+  - type: web
+    name: z-operator-pilot
+    runtime: docker
+    plan: free
+    region: singapore
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/v1/health/live
+    autoDeploy: false
+    envVars:
+      - key: ZO_ENV
+        value: production
+      - key: ZO_PLANE
+        value: cloud
+      - key: ZO_FREE_ONLY
+        value: "true"
+      - key: ZO_COOKIE_SECURE
+        value: "true"
+      - key: ZO_COOKIE_SAMESITE
+        value: lax
+      - key: ZO_ALLOW_SELF_REGISTRATION
+        value: "false"
+      - key: ZO_ALLOW_SYNTHETIC_ADAPTERS
+        value: "false"
+      - key: ZO_ALLOW_LIVE_PROVIDERS
+        value: "false"
+      - key: ZO_ALLOW_CLOUD_RUNNER
+        value: "false"
+      - key: ZO_ARTIFACT_BACKEND
+        value: supabase
+      - key: ZO_WEB_DIST
+        value: /app/dist
+      - key: ZO_SUPABASE_STORAGE_BUCKET
+        value: z-operator-artifacts
+      - key: ZO_CSRF_SECRET
+        generateValue: true
+      - key: ZO_CURSOR_SECRET
+        generateValue: true
+      - key: ZO_ALLOWED_ORIGINS
+        sync: false
+      - key: ZO_DB_MIGRATOR_URL
+        sync: false
+      - key: ZO_DB_API_URL
+        sync: false
+      - key: ZO_DB_AUTH_URL
+        sync: false
+      - key: ZO_DB_WORKER_URL
+        sync: false
+      - key: ZO_SUPABASE_PROJECT_URL
+        sync: false
+      - key: ZO_SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: ZO_SUPABASE_STORAGE_EMAIL
+        sync: false
+      - key: ZO_SUPABASE_STORAGE_PASSWORD
+        sync: false
