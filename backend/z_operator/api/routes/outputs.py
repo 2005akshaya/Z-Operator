@@ -50,6 +50,11 @@ def _req_id(request: Request) -> str | None:
     return str(val) if val else None
 
 
+def _validate_verification(value: str) -> None:
+    if value not in ("pass", "fail", "unknown"):
+        raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid verification", detail="Unsupported verification value.")
+
+
 def _row_to_dataset(r: Any) -> DatasetDTO:
     return DatasetDTO(
         id=r["id"],
@@ -130,8 +135,7 @@ def list_workspace_datasets(
         clauses.append("status = :st")
         params["st"] = status
     if verification is not None:
-        if verification not in ("pass", "fail", "unknown"):
-            raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid verification", detail="Unsupported verification value.")
+        _validate_verification(verification)
         filters["verification"] = verification
         clauses.append("verification = CAST(:vf AS zo.verification_state)")
         params["vf"] = verification
@@ -263,6 +267,7 @@ def list_dataset_rows(
     clauses = ["workspace_id = :ws", "dataset_id = :dsid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "dsid": str(dataset_id), "lim": limit + 1}
     if verification is not None:
+        _validate_verification(verification)
         clauses.append("verification = CAST(:vf AS zo.verification_state)")
         params["vf"] = verification
 
@@ -660,6 +665,7 @@ def list_workspace_reports(
         clauses.append("status = :st")
         params["st"] = status
     if verification is not None:
+        _validate_verification(verification)
         filters["verification"] = verification
         clauses.append("verification = CAST(:vf AS zo.verification_state)")
         params["vf"] = verification

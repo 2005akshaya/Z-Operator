@@ -17,6 +17,14 @@ function respond(...responses: unknown[]) {
 }
 afterEach(() => vi.unstubAllGlobals());
 describe('HTTP projections for populated responses', () => {
+  it('omits unfiltered dataset selectors and preserves explicit verification filters', async () => {
+    respond(page(), page());
+    await api.listDatasetRows(id, id, { status: 'all', verification: 'all', limit: 5 });
+    await api.listDatasetRows(id, id, { verification: 'unknown' });
+    const queries = vi.mocked(fetch).mock.calls.map(([url]) => new URL(String(url), window.location.origin).search);
+    expect(queries).toEqual(['?limit=5', '?verification=unknown']);
+  });
+
   it('unwraps resolutions, recording events and tested skill versions', async () => {
     respond(
       page({ ...base, exception_id: id, member_id: id, reason: 'Reviewed', operation: 'skip' }),

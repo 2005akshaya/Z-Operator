@@ -205,6 +205,10 @@ def test_e2e_synthetic_crm_extraction_and_all_report_formats(
         rows = client.get(f"/api/v1/workspaces/{ws_id}/datasets/{dataset_id}/rows").json()["items"]
         assert len(rows) == 3
         assert rows[0]["source_ref"]["origin"] == "http://127.0.0.1:4173"
+        for path in (f"datasets/{dataset_id}/rows", "reports"):
+            invalid = client.get(f"/api/v1/workspaces/{ws_id}/{path}", params={"verification": "all"})
+            assert invalid.status_code == 422
+            assert invalid.json()["code"] == "VALIDATION_FAILED"
 
         # 5. Generate & download reports in ALL 4 formats (xlsx, csv, pdf, json)
         for fmt in ("xlsx", "csv", "pdf", "json"):

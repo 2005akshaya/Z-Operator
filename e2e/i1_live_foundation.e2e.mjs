@@ -2,6 +2,7 @@
  * Phase 8 I1 — Live Foundation End-to-End Verification
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api proxy -> FastAPI -> Real PostgreSQL 16.8 (z_operator_test)
  */
+import { startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -64,20 +65,6 @@ function findBrowserExecutable() {
   return undefined;
 }
 
-async function waitForUrl(url, timeoutMs = 25_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok || res.status === 404) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
-
 function assert(cond, message) {
   if (!cond) throw new Error(`I1 ASSERTION FAILED: ${message}`);
 }
@@ -111,25 +98,16 @@ async function main() {
   const apiProc = spawn(
     VENV_PYTHON,
     ['-m', 'uvicorn', 'z_operator.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(apiPort)],
-    { cwd: BACKEND_DIR, env: backendEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: BACKEND_DIR, env: backendEnv, stdio: ['ignore', 'ignore', 'inherit'] },
   );
 
-  const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  const webProc = spawn(
-    process.execPath,
-    [viteBin, 'preview', '--port', String(webPort), '--host', '127.0.0.1', '--strictPort'],
-    {
-      cwd: ROOT,
-      env: { ...process.env, DISABLE_HMR: 'true', VITE_API_PROXY_TARGET: apiOrigin },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
+  const webProc = startPreview(ROOT, webPort, apiOrigin);
 
   let browser;
   const results = {};
 
   try {
-    await Promise.all([waitForUrl(`${apiOrigin}/api/v1/health/live`), waitForUrl(webOrigin)]);
+    await Promise.all([waitForUrl(apiProc, `${apiOrigin}/api/v1/health/live`), waitForUrl(webProc, webOrigin)]);
     browser = await chromium.launch({ executablePath, headless: true });
 
     const suffix = crypto.randomBytes(4).toString('hex');

@@ -2,6 +2,7 @@
  * Phase 8 I2 — Core Operator Live Full-Stack Integration
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api & WS proxy -> FastAPI + Standalone Worker + Playwright R1 -> PostgreSQL 16.8
  */
+import { startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -64,20 +65,6 @@ function findBrowserExecutable() {
   return undefined;
 }
 
-async function waitForUrl(url, timeoutMs = 25_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok || res.status === 404) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
-
 function assert(cond, message) {
   if (!cond) throw new Error(`I2 ASSERTION FAILED: ${message}`);
 }
@@ -115,31 +102,22 @@ async function main() {
   const apiProc = spawn(
     VENV_PYTHON,
     ['-m', 'uvicorn', 'z_operator.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(apiPort)],
-    { cwd: BACKEND_DIR, env: sharedBackendEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: BACKEND_DIR, env: sharedBackendEnv, stdio: ['ignore', 'ignore', 'inherit'] },
   );
 
   const workerProc = spawn(
     VENV_PYTHON,
     ['-m', 'z_operator.worker', '--poll-interval', '0.25'],
-    { cwd: BACKEND_DIR, env: sharedBackendEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: BACKEND_DIR, env: sharedBackendEnv, stdio: ['ignore', 'ignore', 'inherit'] },
   );
 
-  const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  const webProc = spawn(
-    process.execPath,
-    [viteBin, 'preview', '--port', String(webPort), '--host', '127.0.0.1', '--strictPort'],
-    {
-      cwd: ROOT,
-      env: { ...process.env, DISABLE_HMR: 'true', VITE_API_PROXY_TARGET: apiOrigin },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
+  const webProc = startPreview(ROOT, webPort, apiOrigin);
 
   let browser;
   const results = {};
 
   try {
-    await Promise.all([waitForUrl(`${apiOrigin}/api/v1/health/live`), waitForUrl(webOrigin)]);
+    await Promise.all([waitForUrl(apiProc, `${apiOrigin}/api/v1/health/live`), waitForUrl(webProc, webOrigin)]);
     browser = await chromium.launch({ executablePath, headless: true });
 
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -331,6 +309,7 @@ async function main() {
           verification: snap.run.verification,
           datasetId: dsId,
           rowCount: rows.items.length,
+          rowKeys: rows.items.map((row) => row.source_key),
           verOutcome: verList.items[0]?.outcome,
           evidenceCount: evList.items.length,
           replayCount: replay.items.length,
@@ -445,10 +424,22 @@ async function main() {
     results.xlsxAndCsvBinaryDownloads = 'passed';
 
     // 5. Render live React operator views against real backend with zero pageerror and zero fixture toolbar
+    const serverErrors = [];
+    page.on('response', (res) => {
+      const { pathname } = new URL(res.url());
+      if (pathname.startsWith('/api/v1/') && res.status() >= 500) serverErrors.push(`${res.status()} ${pathname}`);
+    });
     for (const route of ['/dashboard', `/runs/${core.runId}`, '/datasets', '/reports']) {
       await page.goto(`${webOrigin}${route}`, { waitUntil: 'networkidle' });
+      if (route === '/datasets') {
+        for (const key of core.rowKeys) {
+          await page.getByRole('cell', { name: key, exact: true }).first().waitFor({ state: 'visible' });
+        }
+        results.datasetRowsRendered = 'passed';
+      }
       assert((await page.getByTestId('dev-preview-toolbar').count()) === 0, `Fixture toolbar leaked on ${route}`);
     }
+    assert(serverErrors.length === 0, `API errors on core views: ${serverErrors.join('; ')}`);
     assert(pageErrors.length === 0, `Uncaught UI page errors: ${pageErrors.join('; ')}`);
     results.liveUiCoreRoutesRendered = 'passed';
 

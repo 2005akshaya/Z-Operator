@@ -1946,7 +1946,14 @@ export class HttpApiClient implements ApiClient {
       'GET',
       this.wsPath(workspaceId, `/datasets/${encodeURIComponent(datasetId)}/rows`),
       createPageSchema(wire.row),
-      { query: params, opts },
+      {
+        query: {
+          ...params,
+          status: params?.status === 'all' ? undefined : params?.status,
+          verification: params?.verification === 'all' ? undefined : params?.verification,
+        },
+        opts,
+      },
     );
   }
 

@@ -4,6 +4,7 @@
  * 2. Responsive PNG screenshots at desktop (1440), tablet (768), and mobile (390) with zero horizontal overflow
  * 3. Keyboard-only Tab focus traversal and prefers-reduced-motion: reduce verification
  */
+import { startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -15,7 +16,7 @@ const ROOT = process.cwd();
 const BACKEND_DIR = path.join(ROOT, 'backend');
 const BACKEND_ENV = path.join(BACKEND_DIR, '.env');
 const VENV_PYTHON = path.join(BACKEND_DIR, '.venv', 'Scripts', 'python.exe');
-const SHOT_DIR = path.join(ROOT, 'docs', 'decisions', 'screenshots-i4');
+const SHOT_DIR = process.env.ZO_I4_SCREENSHOT_DIR || path.join(ROOT, 'docs', 'decisions', 'screenshots-i4');
 
 function parseEnvFile(filePath) {
   const out = {};
@@ -67,20 +68,6 @@ function findBrowserExecutable() {
   return undefined;
 }
 
-async function waitForUrl(url, timeoutMs = 25_000) {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    try {
-      const res = await fetch(url);
-      if (res.ok || res.status === 404) return;
-    } catch {
-      // retry
-    }
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  throw new Error(`Timed out waiting for ${url}`);
-}
-
 function assert(cond, message) {
   if (!cond) throw new Error(`I4 AUDIT FAILED: ${message}`);
 }
@@ -113,24 +100,15 @@ async function main() {
   const apiProc = spawn(
     VENV_PYTHON,
     ['-m', 'uvicorn', 'z_operator.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(apiPort)],
-    { cwd: BACKEND_DIR, env: backendEnv, stdio: ['ignore', 'pipe', 'pipe'] },
+    { cwd: BACKEND_DIR, env: backendEnv, stdio: ['ignore', 'ignore', 'inherit'] },
   );
-  const viteBin = path.join(ROOT, 'node_modules', 'vite', 'bin', 'vite.js');
-  const webProc = spawn(
-    process.execPath,
-    [viteBin, 'preview', '--port', String(webPort), '--host', '127.0.0.1', '--strictPort'],
-    {
-      cwd: ROOT,
-      env: { ...process.env, DISABLE_HMR: 'true', VITE_API_PROXY_TARGET: apiOrigin },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    },
-  );
+  const webProc = startPreview(ROOT, webPort, apiOrigin);
 
   let browser;
   const screenshots = [];
 
   try {
-    await Promise.all([waitForUrl(`${apiOrigin}/api/v1/health/live`), waitForUrl(webOrigin)]);
+    await Promise.all([waitForUrl(apiProc, `${apiOrigin}/api/v1/health/live`), waitForUrl(webProc, webOrigin)]);
     browser = await chromium.launch({ executablePath, headless: true });
 
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
