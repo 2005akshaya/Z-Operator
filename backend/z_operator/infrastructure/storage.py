@@ -134,6 +134,8 @@ class SupabaseArtifactStore:
             with self._client.stream("GET", self._object_path(object_key, authenticated=True), headers=self._authorization()) as response:
                 if response.status_code == 404:
                     return None
+                if response.status_code == 400 and b"not_found" in response.read().lower():
+                    return None
                 response.raise_for_status()
                 blob = bytearray()
                 for chunk in response.iter_bytes(chunk_size=64 * 1024):
@@ -147,8 +149,9 @@ class SupabaseArtifactStore:
     def delete_object(self, object_key: str) -> None:
         try:
             response = self._client.delete(self._object_path(object_key), headers=self._authorization())
-            if response.status_code != 404:
-                response.raise_for_status()
+            if response.status_code == 404 or (response.status_code == 400 and b"not_found" in response.content.lower()):
+                return
+            response.raise_for_status()
         except httpx.HTTPError:
             raise ArtifactStorageError("Private artifact deletion failed.") from None
 
