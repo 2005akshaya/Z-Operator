@@ -39,3 +39,16 @@ The storage test exercises the HTTP contract through a controlled transport. Liv
 Local verification passed 10 selected tests against the isolated PostgreSQL 16 rehearsal setup. The checks covered same-origin routing and startup requirements, the private Storage HTTP contract, existing authentication and CSRF behavior, and fail-closed cloud capability routing. The frontend HTTP build, dependency lock check, Ruff and mypy also passed.
 
 `docker build --tag z-operator:d2-local-check .` completed locally. An offline container smoke confirmed the non-root user, compiled login page and JavaScript, API liveness and all 203 OpenAPI operations.
+
+## Live Hosted Control-Plane Verification (25 December 2026)
+
+- **Hosted Web + API (Render Free, `$0`):** `https://z-operator-pilot-c9bh.onrender.com` deployed from `2005akshaya/Z-Operator` `main` @ `4b17cba` using [render.yaml](../../render.yaml) & [Dockerfile](../../Dockerfile).
+- **Hosted Database + Private Storage (Supabase Free, `$0`, `ap-south-1`):** `z-operator-pilot` (`xxefcbvepqmnzwqxvlae`) migrated via Alembic (`0001–0007`) with `90/90` tables, `85/85` `FORCE RLS`, 7 least-privilege `zo_*` roles (`NOSUPERUSER NOBYPASSRLS`), IPv4 Supavisor TLS (`aws-1-ap-south-1.pooler.supabase.com:5432`), and private bucket `z-operator-artifacts` (`public=false`, `20 MiB` limit, scoped Auth user RLS) verified end-to-end (`put_bytes` -> `read_bytes` -> `delete_object` -> `None`).
+- **Live HTTPS Probes (`PASSED`):**
+  - `GET /api/v1/health/live` -> `200 {"ok":true}`
+  - `GET /api/v1/health/ready` -> `200 {"ok":true,"dependencies":{"postgres":"ready"}}`
+  - `GET /auth/login` (`Accept: text/html`) -> `200` (same-origin compiled HTTP SPA)
+  - `GET /assets/does-not-exist.js` -> `404`
+  - `GET /api/v1/auth/session` (unauthenticated) -> `401`, `Cache-Control: no-store`
+  - `POST /api/v1/auth/register` -> `403` (`ZO_ALLOW_SELF_REGISTRATION=false` production lockdown verified)
+- **Honest Remaining Hosted Gates:** Dedicated hosted worker / signed due-tick runner and live Cloudflare Browser Rendering (`P06`) remain gated; Render Free idle spin-down and Supabase Free inactivity pausing apply (`free_only=true`, `$0` spend).
