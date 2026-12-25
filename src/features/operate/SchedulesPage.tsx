@@ -31,7 +31,6 @@ export const SchedulesPage: React.FC = () => {
     time_of_day: string;
     timezone: string;
     end_date_label: string;
-    max_runs: number;
     misfire_policy: 'coalesce' | 'skip';
   } | null>(null);
   const [newOpen, setNewOpen] = useState(false);
@@ -93,7 +92,6 @@ export const SchedulesPage: React.FC = () => {
       time_of_day: activeSchedule.time_of_day,
       timezone: activeSchedule.timezone,
       end_date_label: activeSchedule.end_date_label,
-      max_runs: activeSchedule.max_runs ?? 1,
       misfire_policy: activeSchedule.misfire_policy,
     };
   }, [activeSchedule, editDraft]);
@@ -119,7 +117,7 @@ export const SchedulesPage: React.FC = () => {
           time_of_day: currentForm.time_of_day,
           timezone: currentForm.timezone,
           end_date_label: currentForm.end_date_label,
-          max_runs: currentForm.max_runs,
+          source: activeSchedule,
           misfire_policy: currentForm.misfire_policy,
         },
         { ifMatch: formatQuotedEtag(activeSchedule.revision) },
@@ -476,7 +474,7 @@ export const SchedulesPage: React.FC = () => {
                   value={currentForm.end_date_label}
                   disabled={!canManage}
                   onChange={(e) => setEditDraft({ ...currentForm, end_date_label: e.target.value })}
-                  helperText={`DST policy: ${activeSchedule.dst_policy} · ${activeSchedule.runs_completed} of ${activeSchedule.max_runs} runs completed`}
+                  helperText={`DST policy: ${activeSchedule.dst_policy} · ${activeSchedule.runs_completed} of ${activeSchedule.max_runs ?? 'unlimited'} runs completed`}
                 />
                 <Select
                   label="Missed run policy"

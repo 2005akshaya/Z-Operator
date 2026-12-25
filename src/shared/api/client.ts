@@ -248,6 +248,7 @@ export interface UpdateWorkflowPayload {
 }
 
 export interface UpdateWorkflowVersionPayload {
+  source?: WorkflowVersion;
   nodes: WorkflowNode[];
   input_fields?: string[];
   output_fields?: string[];
@@ -294,6 +295,7 @@ export interface CreateSchedulePayload {
 }
 
 export interface UpdateSchedulePayload extends Partial<CreateSchedulePayload> {
+  source?: Schedule;
   enabled?: boolean;
   status?: 'enabled' | 'paused' | 'disabled';
 }

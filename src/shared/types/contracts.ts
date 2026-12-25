@@ -904,6 +904,9 @@ export const WorkflowValidationSchema = z.object({
 export type WorkflowValidation = z.infer<typeof WorkflowValidationSchema>;
 
 export const WorkflowVersionSchema = z.object({
+  graph: z.looseObject({ nodes: z.array(z.record(z.string(), z.unknown())).optional() }).optional(),
+  input_schema: z.record(z.string(), z.unknown()).optional(),
+  output_schema: z.record(z.string(), z.unknown()).optional(),
   id: UuidSchema,
   workflow_id: UuidSchema,
   version: z.number().int().positive(),
@@ -987,6 +990,7 @@ export const RecordingSchema = z.object({
 export type Recording = z.infer<typeof RecordingSchema>;
 
 export const ScheduleSchema = z.object({
+  config: z.record(z.string(), z.unknown()).optional(),
   id: UuidSchema,
   workspace_id: UuidSchema,
   workflow_version_id: UuidSchema,

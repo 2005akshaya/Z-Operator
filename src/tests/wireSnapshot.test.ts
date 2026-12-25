@@ -206,6 +206,7 @@ it.each(Object.keys(submissions))('%s sends only the declared OpenAPI request ke
       updated_at: '2026-12-20T12:00:00Z',
     },
   ]);
+  vi.spyOn(client, 'getWorkflowVersion').mockResolvedValue(wire.version.parse(sample(schemas.WorkflowVersionDTO)));
   const workflow = wire.workflow.parse(sample(schemas.WorkflowDTO));
   vi.spyOn(client, 'listWorkflows').mockResolvedValue({
     items: [{ ...workflow, latest_version_id: id }],

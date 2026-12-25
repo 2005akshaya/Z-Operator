@@ -158,3 +158,60 @@ describe('HTTP projections for populated responses', () => {
     expect(wire.schedule.safeParse({ enabled: true }).success).toBe(false);
   });
 });
+
+describe('editing populated resources', () => {
+  const graph = {
+    schema_version: 1,
+    edges: [{ from: 'start', to: 'end' }],
+    nodes: [
+      { key: 'start', title: 'Start', kind: 'branch', site_id: id, branches: [{ op: 'exists', target: 'end' }] },
+      { key: 'end', kind: 'verify' },
+    ],
+  };
+  const version = {
+    ...base, workflow_id: id, version: 1, graph, status: 'draft', digest: null, published_at: null,
+    validation: {}, input_schema: { fields: [{ key: 'qty', type: 'integer', required: false, label: 'Quantity' }] },
+    output_schema: { fields: [] },
+  };
+  const config = { inputs: { qty: 42 }, concurrency_policy: 'allow', misfire_policy: 'coalesce_one' };
+  const schedule = {
+    ...base, name: 'Daily', workflow_version_id: id, employee_id: null, enabled: true,
+    trigger_type: 'cron', expression: '15 9 * * *', timezone: 'UTC', max_runs: null, config,
+  };
+
+  it('preserves graph edges, site scope, typed branches and absent defaults on edit', async () => {
+    const body = respond(version, version);
+    const nodes = wire.version.parse(version).nodes;
+    nodes[0].title = 'Renamed';
+    await api.updateWorkflowVersion(id, id, id, { nodes }, { ifMatch: '1' });
+    expect(body(1)).toEqual({ graph: { ...graph, nodes: [{ ...graph.nodes[0], title: 'Renamed' }, graph.nodes[1]] } });
+  });
+
+  it('copies typed schemas and graph metadata into a new draft', async () => {
+    const source = wire.version.parse(version);
+    const body = respond(version);
+    await api.createWorkflowVersion(id, id, {
+      source, nodes: source.nodes, input_fields: source.input_fields, output_fields: source.output_fields,
+    });
+    expect(body()).toEqual({ graph, input_schema: version.input_schema, output_schema: version.output_schema });
+  });
+
+  it('keeps inputs, concurrency and an unlimited run count when changing policy', async () => {
+    const body = respond(schedule);
+    const source = wire.schedule.parse(schedule);
+    await api.updateSchedule(id, id, {
+      source, trigger_type: 'cron', timezone: source.timezone, time_of_day: source.time_of_day,
+      end_date_label: source.end_date_label, misfire_policy: 'skip',
+    }, { ifMatch: '1' });
+    expect(body()).toEqual({ config: { ...config, misfire_policy: 'skip' } });
+  });
+
+  it('does not replace config or run limits when changing the time', async () => {
+    const body = respond(schedule);
+    const source = wire.schedule.parse({ ...schedule, max_runs: 25 });
+    await api.updateSchedule(id, id, {
+      source, trigger_type: 'cron', time_of_day: '11:45', misfire_policy: source.misfire_policy,
+    }, { ifMatch: '1' });
+    expect(body()).toEqual({ expression: '45 11 * * *' });
+  });
+});

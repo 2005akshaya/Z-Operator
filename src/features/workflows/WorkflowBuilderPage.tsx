@@ -223,7 +223,7 @@ export const WorkflowBuilderPage: React.FC = () => {
         activeWorkspaceId,
         id,
         activeVersion.id,
-        { nodes },
+        { nodes, source: activeVersion },
         { ifMatch: formatQuotedEtag(activeVersion.revision) },
       );
       setValidationResult(updated.validation);
@@ -254,7 +254,7 @@ export const WorkflowBuilderPage: React.FC = () => {
           activeWorkspaceId,
           id,
           activeVersion.id,
-          { nodes },
+          { nodes, source: activeVersion },
           { ifMatch: formatQuotedEtag(activeVersion.revision) },
         );
         setValidationResult(updated.validation);
@@ -298,7 +298,7 @@ export const WorkflowBuilderPage: React.FC = () => {
           activeWorkspaceId,
           id,
           activeVersion.id,
-          { nodes },
+          { nodes, source: activeVersion },
           { ifMatch: formatQuotedEtag(currentRev) },
         );
         currentRev = saved.revision;
@@ -338,6 +338,7 @@ export const WorkflowBuilderPage: React.FC = () => {
         activeWorkspaceId,
         id,
         {
+          source: activeVersion,
           nodes: activeVersion.nodes,
           input_fields: activeVersion.input_fields,
           output_fields: activeVersion.output_fields,

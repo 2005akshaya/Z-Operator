@@ -1,5 +1,5 @@
 import * as wire from './wireResponses';
-import { inputProblem, fields, scheduleBody, goalBody, grantBody } from './wireRequests';
+import { workflowBody, inputProblem, fields, scheduleBody, goalBody, grantBody } from './wireRequests';
 import { z } from 'zod';
 import {
   AcceptedOperationSchema,
@@ -2384,11 +2384,7 @@ export class HttpApiClient implements ApiClient {
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
       wire.version,
       {
-        body: {
-          graph: { schema_version: 1, nodes: payload.nodes },
-          input_schema: payload.input_fields && { fields: fields(payload.input_fields) },
-          output_schema: payload.output_fields && { fields: fields(payload.output_fields) },
-        },
+        body: workflowBody(payload),
         requireIdempotency: true,
         opts,
       },
@@ -2412,13 +2408,17 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public updateWorkflowVersion(
+  public async updateWorkflowVersion(
     workspaceId: string,
     workflowId: string,
     versionId: string,
     payload: UpdateWorkflowVersionPayload,
     opts?: RequestOptions,
   ): Promise<WorkflowVersion> {
+    const source = payload.source ?? await this.getWorkflowVersion(workspaceId, workflowId, versionId, { signal: opts?.signal });
+    if (source.id !== versionId || source.workflow_id !== workflowId || !source.graph) {
+      throw inputProblem('Reload this workflow version before saving.');
+    }
     return this.request(
       'PATCH',
       this.wsPath(
@@ -2427,11 +2427,7 @@ export class HttpApiClient implements ApiClient {
       ),
       wire.version,
       {
-        body: {
-          graph: { schema_version: 1, nodes: payload.nodes },
-          input_schema: payload.input_fields && { fields: fields(payload.input_fields) },
-          output_schema: payload.output_fields && { fields: fields(payload.output_fields) },
-        },
+        body: workflowBody({ ...payload, source }),
         opts,
       },
     );
@@ -2609,17 +2605,23 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public updateSchedule(
+  public async updateSchedule(
     workspaceId: string,
     scheduleId: string,
     payload: UpdateSchedulePayload,
     opts?: RequestOptions,
   ): Promise<Schedule> {
+    const source = payload.source ?? (payload.misfire_policy
+      ? await this.getSchedule(workspaceId, scheduleId, { signal: opts?.signal })
+      : undefined);
+    if (source && (source.id !== scheduleId || source.workspace_id !== workspaceId || (payload.misfire_policy && !source.config))) {
+      throw inputProblem('Reload this schedule before saving.');
+    }
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}`),
       wire.schedule,
-      { body: scheduleBody(payload), opts },
+      { body: scheduleBody({ ...payload, source }), opts },
     );
   }
 
