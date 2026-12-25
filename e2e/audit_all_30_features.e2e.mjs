@@ -141,9 +141,12 @@ async function main() {
     });
 
     const routes = [
+      '/onboarding',
+      '/workspaces',
       '/dashboard',
       '/tasks',
       '/tasks/new',
+      `/tasks/${ids.taskId}/edit`,
       `/tasks/${ids.taskId}/plan`,
       '/runs',
       '/approvals',
@@ -151,7 +154,7 @@ async function main() {
       '/reports',
       '/history',
       '/exceptions',
-      '/recovery',
+      '/changes',
       '/workflows',
       `/workflows/${ids.wfId}/edit`,
       '/templates',
@@ -159,29 +162,34 @@ async function main() {
       '/schedules',
       '/goals',
       '/employees',
-      '/discovery',
       '/skills',
-      '/notifications',
+      '/discovery',
+      '/corrections',
       '/analytics',
+      '/analytics/baselines',
+      '/notifications',
+      '/settings/notifications',
       '/settings/models',
-      '/settings/vault',
-      '/settings/devices',
+      '/vault',
+      '/connections',
       '/settings/team',
-      '/settings/workspace',
-      '/settings/audit',
+      '/settings/roles',
+      '/settings/security',
+      '/audit',
       '/settings/profile',
-      '/workspaces',
+      '/extension-preview',
     ];
 
     const uiAlerts = [];
     for (const r of routes) {
       currentRoute = r;
-      await page.goto(`${WEB}${r}`, { waitUntil: 'domcontentloaded' });
-      await page.waitForTimeout(1200);
+      await page.goto(`${WEB}${r}`, { waitUntil: 'networkidle' });
+      await page.waitForTimeout(800);
       const txt = await page.locator('body').innerText();
-      const m = txt.match(/(Validation failed|Precondition required|Invalid response|Contract mismatch|ZodError|422|428|500|400\s*·)[^\n]*/i);
+      const m = txt.match(/(Response contract validation failed|Validation failed \(|Precondition required \(|Invalid response|Contract mismatch|ZodError|INTERNAL_ERROR|BAD_REQUEST|FORBIDDEN|422\s*·|428\s*·|500\s*·|502\s*·|400\s*·|403\s*·|404\s*·)[^\n]*/i);
       if (m) {
-        uiAlerts.push({ route: r, snippet: m[0].slice(0, 200) });
+        const idx = txt.indexOf(m[0]);
+        uiAlerts.push({ route: r, snippet: txt.slice(idx, idx + 240).replace(/\n+/g, ' | ') });
       }
     }
 

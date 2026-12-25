@@ -2901,8 +2901,42 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
+  private readonly consentResponseSchema = z
+    .union([
+      ConsentRecordSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        created_at: z.string(),
+        kind: z.string(),
+        decision: z.enum(['grant', 'withdraw']),
+        scope: z.record(z.string(), z.unknown()).optional(),
+        expires_at: z.string().nullable().optional(),
+      }),
+    ])
+    .transform((raw): ConsentRecord => {
+      if ('granted' in raw) return raw;
+      const kindMap: Record<string, ConsentRecord['kind']> = {
+        voice: 'voice_capture',
+        voice_capture: 'voice_capture',
+        recording: 'tab_recording',
+        tab_recording: 'tab_recording',
+        discovery: 'discovery',
+        correction: 'correction_learning',
+        correction_learning: 'correction_learning',
+      };
+      return ConsentRecordSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        kind: kindMap[raw.kind] ?? 'discovery',
+        granted: raw.decision === 'grant',
+        scope_label: raw.scope?.provider ? `Provider: ${String(raw.scope.provider)}` : 'Workspace scope',
+        updated_at: raw.created_at,
+      });
+    });
+
   public listConsents(workspaceId: string, opts?: RequestOptions): Promise<ConsentRecord[]> {
-    return this.request('GET', this.wsPath(workspaceId, '/consents'), createArrayOrPageSchema(ConsentRecordSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/consents'), createArrayOrPageSchema(this.consentResponseSchema), {
       opts,
     });
   }
@@ -2933,13 +2967,54 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
+  private readonly deletionJobResponseSchema = z
+    .union([
+      DeletionJobSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        resource_kind: z.string(),
+        state: z.string(),
+        removed_count: z.number().int().nonnegative().default(0),
+        reason: z.string(),
+        created_at: z.string(),
+      }),
+    ])
+    .transform((raw): DeletionJob => {
+      const state: DeletionJob['state'] =
+        raw.state === 'pending' || raw.state === 'running' || raw.state === 'completed' || raw.state === 'failed'
+          ? raw.state
+          : 'failed';
+      return DeletionJobSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        resource_kind: raw.resource_kind,
+        state,
+        removed_count: raw.removed_count,
+        reason: raw.reason,
+        created_at: raw.created_at,
+      });
+    });
+
   public requestDeletion(
     workspaceId: string,
     payload: { resource_kind: string; reason: string },
     opts?: RequestOptions,
   ): Promise<DeletionJob> {
-    return this.request('POST', this.wsPath(workspaceId, '/deletions'), DeletionJobSchema, {
-      body: payload,
+    const wireKindMap: Record<string, string> = {
+      ephemeral_frames: 'artifact',
+      artifact: 'artifact',
+      recording: 'recording',
+      voice_transcript: 'voice_transcript',
+      discovery_signals: 'discovery_signals',
+      dataset: 'dataset',
+      report: 'report',
+    };
+    return this.request('POST', this.wsPath(workspaceId, '/deletions'), this.deletionJobResponseSchema, {
+      body: {
+        resource_kind: wireKindMap[payload.resource_kind] ?? 'artifact',
+        reason: payload.reason,
+      },
       requireIdempotency: true,
       opts,
     });
@@ -3071,6 +3146,29 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
+  private readonly notificationPreferenceResponseSchema = z
+    .object({
+      channel: z.enum(['in_app', 'email', 'webhook']),
+      label: z.string(),
+      enabled: z.boolean(),
+      available: z.boolean(),
+      availability_note: z.string(),
+      config: z.object({
+        frequency: z.enum(['instant', 'digest']),
+        target_label: z.string().nullable().optional(),
+      }),
+      revision: z.string(),
+    })
+    .transform((raw): NotificationPreference =>
+      NotificationPreferenceSchema.parse({
+        ...raw,
+        config: {
+          frequency: raw.config.frequency,
+          ...(raw.config.target_label ? { target_label: raw.config.target_label } : {}),
+        },
+      }),
+    );
+
   public listNotificationPreferences(
     workspaceId: string,
     opts?: RequestOptions,
@@ -3078,7 +3176,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, '/notification-preferences'),
-      createArrayOrPageSchema(NotificationPreferenceSchema),
+      createArrayOrPageSchema(this.notificationPreferenceResponseSchema),
       { opts },
     );
   }
@@ -3092,7 +3190,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PUT',
       this.wsPath(workspaceId, `/notification-preferences/${encodeURIComponent(channel)}`),
-      NotificationPreferenceSchema,
+      this.notificationPreferenceResponseSchema,
       { body: payload, opts },
     );
   }
@@ -3369,12 +3467,248 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
+  private readonly workspaceMemberResponseSchema = z
+    .union([
+      WorkspaceMemberSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        user_id: z.string().nullable().optional(),
+        name: z.string().optional(),
+        email: z.string(),
+        status: z.enum(['active', 'invited', 'suspended', 'revoked', 'pending', 'accepted', 'expired']).default('active'),
+        roles: z
+          .array(
+            z.object({
+              id: z.string(),
+              key: z.string(),
+              label: z.string(),
+            }),
+          )
+          .optional(),
+        role_id: z.string().optional(),
+        revision: z.string().optional(),
+        updated_at: z.string().optional(),
+        created_at: z.string().optional(),
+      }),
+    ])
+    .transform((raw): WorkspaceMember => {
+      if ('role_ids' in raw) return raw;
+      const roles = raw.roles ?? [];
+      const roleIds = roles.length > 0 ? roles.map((r) => r.id) : raw.role_id ? [raw.role_id] : [];
+      const roleLabel = roles.length > 0 ? roles.map((r) => r.label).join(', ') : 'Invited member';
+      const statusMap: Record<string, WorkspaceMember['status']> = {
+        active: 'active',
+        invited: 'invited',
+        pending: 'invited',
+        accepted: 'active',
+        suspended: 'suspended',
+        revoked: 'revoked',
+        expired: 'revoked',
+      };
+      return WorkspaceMemberSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        user_id: raw.user_id ?? null,
+        name: raw.name ?? raw.email,
+        email: raw.email,
+        role_ids: roleIds,
+        role_label: roleLabel,
+        status: statusMap[raw.status] ?? 'active',
+        is_owner: roles.some((r) => r.key === 'owner'),
+        invitation_id: raw.role_id ? raw.id : null,
+        revision: raw.revision ?? '1',
+        updated_at: raw.updated_at ?? raw.created_at ?? new Date().toISOString(),
+      });
+    });
+
+  private readonly roleDefinitionResponseSchema = z
+    .union([
+      RoleDefinitionSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        key: z.string(),
+        label: z.string(),
+        builtin: z.boolean(),
+        permissions: z.array(z.string()),
+        revision: z.string(),
+      }),
+    ])
+    .transform((raw): RoleDefinition => {
+      if ('description' in raw) return raw;
+      return RoleDefinitionSchema.parse({
+        ...raw,
+        description: raw.builtin
+          ? `Built-in ${raw.label} role`
+          : `Custom role (${raw.permissions.length} permissions)`,
+      });
+    });
+
+  private readonly resourceGrantResponseSchema = z
+    .union([
+      ResourceGrantSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        member_id: z.string(),
+        resource_kind: z.enum(['site', 'workflow', 'credential', 'schedule', 'employee']),
+        resource_id: z.string(),
+        capability: z.string(),
+        expires_at: z.string().nullable(),
+        created_at: z.string(),
+      }),
+    ])
+    .transform((raw): ResourceGrant => {
+      if ('member_name' in raw) return raw;
+      return ResourceGrantSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        member_id: raw.member_id,
+        member_name: `Member ${raw.member_id.slice(0, 8)}`,
+        resource_kind: raw.resource_kind,
+        resource_id: raw.resource_id,
+        resource_label: `${raw.resource_kind} ${raw.resource_id.slice(0, 8)}`,
+        capability: raw.capability,
+        expires_at: raw.expires_at,
+        created_at: raw.created_at,
+      });
+    });
+
+  private readonly policySnapshotResponseSchema = z
+    .union([
+      PolicySnapshotSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        created_at: z.string(),
+        version: z.number().int().positive(),
+        rules: z.object({
+          allowed_site_ids: z.array(z.string()).optional(),
+          separate_reviewer: z.boolean().optional(),
+        }),
+        digest: z.string(),
+      }),
+    ])
+    .transform((raw): PolicySnapshot => {
+      if ('active' in raw) return raw;
+      const separate = raw.rules.separate_reviewer ?? true;
+      const siteCount = raw.rules.allowed_site_ids?.length ?? 0;
+      return PolicySnapshotSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        version: raw.version,
+        active: true,
+        sensitive_write_rule: separate ? 'Separate reviewer required' : 'Explicit approval required',
+        site_scope_rule: siteCount > 0 ? `${siteCount} approved site(s)` : 'Approved workspace sites only',
+        retention_rule: 'Workspace retention policy',
+        cloud_egress_rule: 'Denied by default for confidential/restricted',
+        separate_approver_required: separate,
+        created_by: 'Workspace admin',
+        created_at: raw.created_at,
+      });
+    });
+
+  private readonly workspaceSettingsResponseSchema = z
+    .union([
+      WorkspaceSettingsSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        created_at: z.string(),
+        updated_at: z.string(),
+        revision: z.string(),
+        policy_id: z.string(),
+        privacy_default: z.enum(['public', 'internal', 'confidential', 'restricted']),
+        retention: z.record(z.string(), z.number().int().nonnegative()),
+        timezone: z.string(),
+        max_runs: z.number().int().positive(),
+        free_only: z.literal(true),
+      }),
+    ])
+    .transform((raw): WorkspaceSettings => {
+      if ('retention_days' in raw) return raw;
+      const firstPositiveRetention = Object.values(raw.retention).find((v) => v > 0);
+      const retentionDays =
+        raw.retention.default ??
+        raw.retention.artifacts ??
+        raw.retention.days ??
+        firstPositiveRetention ??
+        30;
+      return WorkspaceSettingsSchema.parse({
+        workspace_id: raw.workspace_id,
+        privacy_default: raw.privacy_default,
+        retention_days: Math.max(1, retentionDays),
+        timezone: raw.timezone,
+        max_runs_per_day: Math.max(1, raw.max_runs),
+        free_only: raw.free_only,
+        cloud_egress_default:
+          raw.privacy_default === 'restricted' || raw.privacy_default === 'confidential'
+            ? 'denied'
+            : 'explicit_consent',
+        revision: raw.revision,
+        updated_at: raw.updated_at,
+      });
+    });
+
+  private readonly auditEventResponseSchema = z
+    .union([
+      AuditEventSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        actor_id: z.string().nullable(),
+        device_id: z.string().nullable(),
+        operation: z.string(),
+        resource_kind: z.string(),
+        resource_id: z.string().nullable(),
+        outcome: z.string(),
+        correlation_id: z.string(),
+        occurred_at: z.string(),
+        details: z.record(z.string(), z.unknown()).optional(),
+      }),
+    ])
+    .transform((raw): AuditEvent => {
+      if ('actor_label' in raw) return raw;
+      const outcomeMap: Record<string, AuditEvent['outcome']> = {
+        allowed: 'allowed',
+        success: 'allowed',
+        ok: 'allowed',
+        denied: 'denied',
+        blocked: 'denied',
+        failed: 'denied',
+        recorded: 'recorded',
+        revoked: 'revoked',
+      };
+      const reasonCode =
+        typeof raw.details?.reason_code === 'string'
+          ? raw.details.reason_code
+          : typeof raw.details?.code === 'string'
+            ? raw.details.code
+            : null;
+      return AuditEventSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        actor_id: raw.actor_id,
+        actor_label: raw.actor_id ? `Member ${raw.actor_id.slice(0, 8)}` : 'System',
+        device_id: raw.device_id,
+        operation: raw.operation,
+        resource_kind: raw.resource_kind,
+        resource_id: raw.resource_id,
+        outcome: outcomeMap[raw.outcome.toLowerCase()] ?? 'recorded',
+        correlation_id: raw.correlation_id,
+        occurred_at: raw.occurred_at,
+        reason_code: reasonCode,
+        summary: `${raw.operation} on ${raw.resource_kind}`,
+      });
+    });
+
   public listMembers(
     workspaceId: string,
     params?: { status?: string },
     opts?: RequestOptions,
   ): Promise<Page<WorkspaceMember>> {
-    return this.request('GET', this.wsPath(workspaceId, '/members'), createPageSchema(WorkspaceMemberSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/members'), createPageSchema(this.workspaceMemberResponseSchema), {
       query: params,
       opts,
     });
@@ -3385,7 +3719,7 @@ export class HttpApiClient implements ApiClient {
     payload: CreateInvitationPayload,
     opts?: RequestOptions,
   ): Promise<WorkspaceMember> {
-    return this.request('POST', this.wsPath(workspaceId, '/invitations'), WorkspaceMemberSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/invitations'), this.workspaceMemberResponseSchema, {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -3410,7 +3744,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/members/${encodeURIComponent(memberId)}`),
-      WorkspaceMemberSchema,
+      this.workspaceMemberResponseSchema,
       { body: payload, opts },
     );
   }
@@ -3424,17 +3758,17 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PUT',
       this.wsPath(workspaceId, `/members/${encodeURIComponent(memberId)}/roles`),
-      WorkspaceMemberSchema,
+      this.workspaceMemberResponseSchema,
       { body: payload, opts },
     );
   }
 
   public listRoles(workspaceId: string, opts?: RequestOptions): Promise<Page<RoleDefinition>> {
-    return this.request('GET', this.wsPath(workspaceId, '/roles'), createPageSchema(RoleDefinitionSchema), { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/roles'), createPageSchema(this.roleDefinitionResponseSchema), { opts });
   }
 
   public createRole(workspaceId: string, payload: CreateRolePayload, opts?: RequestOptions): Promise<RoleDefinition> {
-    return this.request('POST', this.wsPath(workspaceId, '/roles'), RoleDefinitionSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/roles'), this.roleDefinitionResponseSchema, {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -3447,7 +3781,7 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateRolePayload,
     opts?: RequestOptions,
   ): Promise<RoleDefinition> {
-    return this.request('PATCH', this.wsPath(workspaceId, `/roles/${encodeURIComponent(roleId)}`), RoleDefinitionSchema, {
+    return this.request('PATCH', this.wsPath(workspaceId, `/roles/${encodeURIComponent(roleId)}`), this.roleDefinitionResponseSchema, {
       body: payload,
       opts,
     });
@@ -3461,7 +3795,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, '/resource-grants'),
-      createPageSchema(ResourceGrantSchema),
+      createPageSchema(this.resourceGrantResponseSchema),
       { query: params, opts },
     );
   }
@@ -3471,7 +3805,7 @@ export class HttpApiClient implements ApiClient {
     payload: CreateResourceGrantPayload,
     opts?: RequestOptions,
   ): Promise<ResourceGrant> {
-    return this.request('POST', this.wsPath(workspaceId, '/resource-grants'), ResourceGrantSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/resource-grants'), this.resourceGrantResponseSchema, {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -3507,8 +3841,13 @@ export class HttpApiClient implements ApiClient {
     });
   }
 
-  public listPolicies(workspaceId: string, opts?: RequestOptions): Promise<Page<PolicySnapshot>> {
-    return this.request('GET', this.wsPath(workspaceId, '/policies'), createPageSchema(PolicySnapshotSchema), { opts });
+  public async listPolicies(workspaceId: string, opts?: RequestOptions): Promise<Page<PolicySnapshot>> {
+    const page = await this.request('GET', this.wsPath(workspaceId, '/policies'), createPageSchema(this.policySnapshotResponseSchema), { opts });
+    const maxVersion = page.items.reduce((acc, p) => Math.max(acc, p.version), 0);
+    return {
+      ...page,
+      items: page.items.map((p) => ({ ...p, active: p.version === maxVersion })),
+    };
   }
 
   public createPolicy(
@@ -3516,15 +3855,20 @@ export class HttpApiClient implements ApiClient {
     payload: CreatePolicyPayload,
     opts?: RequestOptions,
   ): Promise<PolicySnapshot> {
-    return this.request('POST', this.wsPath(workspaceId, '/policies'), PolicySnapshotSchema, {
-      body: payload,
+    return this.request('POST', this.wsPath(workspaceId, '/policies'), this.policySnapshotResponseSchema, {
+      body: {
+        expected_policy_id: payload.expected_policy_id,
+        rules: {
+          separate_reviewer: payload.separate_approver_required ?? true,
+        },
+      },
       requireIdempotency: true,
       opts,
     });
   }
 
   public getWorkspaceSettings(workspaceId: string, opts?: RequestOptions): Promise<WorkspaceSettings> {
-    return this.request('GET', this.wsPath(workspaceId, '/settings'), WorkspaceSettingsSchema, { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/settings'), this.workspaceSettingsResponseSchema, { opts });
   }
 
   public updateWorkspaceSettings(
@@ -3532,14 +3876,23 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateWorkspaceSettingsPayload,
     opts?: RequestOptions,
   ): Promise<WorkspaceSettings> {
-    return this.request('PATCH', this.wsPath(workspaceId, '/settings'), WorkspaceSettingsSchema, {
-      body: payload,
+    const body: Record<string, unknown> = {};
+    if (payload.privacy_default !== undefined) body.privacy_default = payload.privacy_default;
+    if (payload.retention_days !== undefined) {
+      body.retention = { default: payload.retention_days, artifacts: payload.retention_days };
+    }
+    if (payload.timezone !== undefined) body.timezone = payload.timezone;
+    if (payload.max_runs_per_day !== undefined) {
+      body.max_runs = Math.min(10, Math.max(1, payload.max_runs_per_day));
+    }
+    return this.request('PATCH', this.wsPath(workspaceId, '/settings'), this.workspaceSettingsResponseSchema, {
+      body,
       opts,
     });
   }
 
   public listDeletions(workspaceId: string, opts?: RequestOptions): Promise<DeletionJob[]> {
-    return this.request('GET', this.wsPath(workspaceId, '/deletions'), createArrayOrPageSchema(DeletionJobSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/deletions'), createArrayOrPageSchema(this.deletionJobResponseSchema), {
       opts,
     });
   }
@@ -3548,7 +3901,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/deletions/${encodeURIComponent(deletionId)}`),
-      DeletionJobSchema,
+      this.deletionJobResponseSchema,
       { opts },
     );
   }
@@ -3559,7 +3912,7 @@ export class HttpApiClient implements ApiClient {
     opts?: RequestOptions,
   ): Promise<Page<AuditEvent>> {
     const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
-    return this.request('GET', this.wsPath(workspaceId, '/audit'), createPageSchema(AuditEventSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/audit'), createPageSchema(this.auditEventResponseSchema), {
       query,
       opts,
     });
