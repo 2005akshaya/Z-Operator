@@ -218,7 +218,7 @@ export const EmployeesPage: React.FC = () => {
     e.preventDefault();
     if (!activeWorkspaceId || !newName.trim() || !newGoal.trim()) return;
     const chosenWorkflow = workflows.find((w) => w.latest_version_id === newWorkflowVersionId) ?? workflows[0];
-    if (!chosenWorkflow) {
+    if (!chosenWorkflow?.latest_version_id) {
       pushToast({
         tone: 'warning',
         title: 'Create a workflow first',
@@ -710,7 +710,7 @@ export const EmployeesPage: React.FC = () => {
               options={
                 workflows.length > 0
                   ? workflows.map((wf) => ({
-                      value: wf.latest_version_id,
+                      value: wf.latest_version_id ?? '',
                       label: `${wf.name} (v${wf.latest_version_number})`,
                     }))
                   : [{ value: '', label: 'No workflows available' }]

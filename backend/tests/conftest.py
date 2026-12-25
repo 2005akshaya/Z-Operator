@@ -12,7 +12,13 @@ from z_operator.config import Settings, get_settings
 from z_operator.infrastructure.db import DatabaseRegistry, reset_db_registry
 from z_operator.main import create_app
 
-ENV_PATH = Path(__file__).resolve().parent.parent / ".env"
+BACKEND_ROOT = Path(__file__).resolve().parent.parent
+ENV_PATH = BACKEND_ROOT / ".env"
+
+# Use the repository's local runner installation when no browser path is configured.
+browser_cache = BACKEND_ROOT / "data" / "playwright"
+if any(browser_cache.glob("chromium-*")):
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(browser_cache))
 
 
 @pytest.fixture(scope="session")

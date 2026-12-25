@@ -1,33 +1,15 @@
 import React, { useMemo, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
-import {
-  AlertCircle,
-  ArrowLeft,
-  CheckCircle2,
-  ExternalLink,
-  RotateCcw,
-  ShieldCheck,
-  XCircle,
-} from 'lucide-react';
+import { AlertCircle, ArrowLeft, CheckCircle2, ExternalLink, RotateCcw, ShieldCheck, XCircle } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
 import { hasCapability } from '../../shared/security/rbac';
-import {
-  generateIdempotencyKey,
-  type ChangeReceipt,
-  type Problem,
-} from '../../shared/types/contracts';
+import { generateIdempotencyKey, type ChangeReceipt, type Problem } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import { Banner, InlineProblem, StatusChip } from '../../shared/ui/StatusIndicators';
-import {
-  Card,
-  ConfirmationDialog,
-  EmptyState,
-  PageHeader,
-  SkeletonBlock,
-} from '../../shared/ui/Surfaces';
+import { Card, ConfirmationDialog, EmptyState, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
 
 function ChangeStatusChip({ status }: { status: ChangeReceipt['status'] }) {
@@ -57,7 +39,7 @@ export const GuardedRecoveryPage: React.FC = () => {
 
   const [selectedChangeId, setSelectedChangeId] = useState<string | null>(null);
   const [creatingPreview, setCreatingPreview] = useState(false);
-  const [confirmExecuteOpen, setConfirmExecuteOpen] = useState(false);
+  const [reviewed, setReviewed] = useState<{ id: string; revision: string; digest?: string } | null>(null);
   const [executing, setExecuting] = useState(false);
   const [rejecting, setRejecting] = useState(false);
   const [mutationProblem, setMutationProblem] = useState<Problem | null>(null);
@@ -83,7 +65,8 @@ export const GuardedRecoveryPage: React.FC = () => {
     return changes[0];
   }, [changes, selectedChangeId, routeRecoveryId]);
 
-  const recoveryIdToLoad = activeChange?.recovery_id ?? routeRecoveryId ?? null;
+  const [previewId, setPreviewId] = useState<string | null>(null);
+  const recoveryIdToLoad = previewId ?? activeChange?.recovery_id ?? routeRecoveryId ?? null;
 
   const recoveryQuery = useQuery({
     queryKey: ['recovery', activeWorkspaceId, recoveryIdToLoad],
@@ -91,13 +74,14 @@ export const GuardedRecoveryPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId && recoveryIdToLoad),
   });
 
-  const activeRecovery = recoveryQuery.data ?? null;
+  const activeRecovery = recoveryQuery.data?.change_id === activeChange?.id ? (recoveryQuery.data ?? null) : null;
 
-  const activeProblem =
-    mutationProblem ?? (isApiError(changesQuery.error) ? changesQuery.error.problem : null);
+  const activeProblem = mutationProblem ?? (isApiError(changesQuery.error) ? changesQuery.error.problem : null);
 
   const handleSelectChange = (change: ChangeReceipt) => {
     setSelectedChangeId(change.id);
+    setPreviewId(null);
+    setReviewed(null);
     setMutationProblem(null);
   };
 
@@ -106,9 +90,11 @@ export const GuardedRecoveryPage: React.FC = () => {
     setCreatingPreview(true);
     setMutationProblem(null);
     try {
-      await apiClient.createRecovery(activeWorkspaceId, activeChange.id, {
+      const preview = await apiClient.createRecovery(activeWorkspaceId, activeChange.id, {
         idempotencyKey: generateIdempotencyKey(),
       });
+      setPreviewId(preview.id);
+      queryClient.setQueryData(['recovery', activeWorkspaceId, preview.id], preview);
       await queryClient.invalidateQueries({ queryKey: ['changes', activeWorkspaceId] });
       pushToast({
         tone: 'info',
@@ -127,21 +113,26 @@ export const GuardedRecoveryPage: React.FC = () => {
     setExecuting(true);
     setMutationProblem(null);
     try {
-      let recoveryToRun = activeRecovery;
-      if (!recoveryToRun || recoveryToRun.change_id !== activeChange.id) {
-        recoveryToRun = await apiClient.createRecovery(activeWorkspaceId, activeChange.id, {
-          idempotencyKey: generateIdempotencyKey(),
-        });
-      }
+      const recoveryToRun = activeRecovery;
+      if (
+        !reviewed ||
+        reviewed.id !== recoveryToRun?.id ||
+        reviewed.digest !== recoveryToRun.digest ||
+        reviewed.revision !== recoveryToRun.revision ||
+        !canExecuteCompensation
+      )
+        return;
+      if (!recoveryToRun || recoveryToRun.change_id !== activeChange.id || recoveryToRun.status !== 'preview') return;
       await apiClient.executeRecovery(activeWorkspaceId, recoveryToRun.id, {
         ifMatch: recoveryToRun.revision,
+        reviewedDigest: reviewed.digest,
         idempotencyKey: generateIdempotencyKey(),
       });
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ['changes', activeWorkspaceId] }),
         queryClient.invalidateQueries({ queryKey: ['recovery', activeWorkspaceId, recoveryToRun.id] }),
       ]);
-      setConfirmExecuteOpen(false);
+      setReviewed(null);
       pushToast({
         tone: 'success',
         title: `Compensating run launched for ${activeChange.code}`,
@@ -149,7 +140,7 @@ export const GuardedRecoveryPage: React.FC = () => {
       });
     } catch (err) {
       if (isApiError(err)) setMutationProblem(err.problem);
-      setConfirmExecuteOpen(false);
+      setReviewed(null);
     } finally {
       setExecuting(false);
     }
@@ -202,6 +193,8 @@ export const GuardedRecoveryPage: React.FC = () => {
       canRequestRecovery &&
       activeChange.reversible &&
       !activeChange.conflict_detected &&
+      activeRecovery?.status === 'preview' &&
+      !activeRecovery.conflict_detected &&
       activeChange.status === 'eligible',
   );
 
@@ -261,9 +254,7 @@ export const GuardedRecoveryPage: React.FC = () => {
           <Card padding="md" className="lg:col-span-5 space-y-3">
             <div>
               <h2 className="text-[16px] font-semibold text-[#14283C]">Change receipts</h2>
-              <p className="text-[12px] text-[#526779] mt-0.5 tabular-nums">
-                {changes.length} recorded write receipts
-              </p>
+              <p className="text-[12px] text-[#526779] mt-0.5 tabular-nums">{changes.length} recorded write receipts</p>
             </div>
 
             <div className="space-y-2.5">
@@ -276,9 +267,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                     aria-current={selected ? 'true' : undefined}
                     onClick={() => handleSelectChange(chg)}
                     className={`w-full text-left rounded-[10px] border p-3.5 transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-[#007C76] bg-[#DBF4EF]/55'
-                        : 'border-[#E1EAF0] bg-white hover:border-[#B5C6D0]'
+                      selected ? 'border-[#007C76] bg-[#DBF4EF]/55' : 'border-[#E1EAF0] bg-white hover:border-[#B5C6D0]'
                     }`}
                   >
                     <div className="flex items-center justify-between gap-2">
@@ -328,7 +317,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-[#EDF2F6] text-[#14283C]">
-                      {activeChange.rows.map((row) => (
+                      {(activeRecovery?.rows ?? activeChange.rows).map((row) => (
                         <tr key={`${row.record}-${row.field}`}>
                           <td className="py-3 px-3 font-semibold font-mono text-[13px]">{row.record}</td>
                           <td className="py-3 px-3">{row.earlier_value}</td>
@@ -340,9 +329,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                                   : 'text-[#14283C]'
                               }
                             >
-                              {row.conflict && (
-                                <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                              )}
+                              {row.conflict && <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />}
                               <span>{row.current_value}</span>
                             </span>
                           </td>
@@ -355,7 +342,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                 <div>
                   <h3 className="text-[15px] font-semibold text-[#14283C]">Proposed inverse</h3>
                   <p className="text-[13px] leading-[21px] text-[#526779] mt-1">
-                    {activeChange.proposed_inverse}
+                    {activeRecovery?.proposed_inverse ?? activeChange.proposed_inverse}
                   </p>
                 </div>
 
@@ -426,7 +413,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                     leftIcon={<RotateCcw className="h-4 w-4" />}
                     disabled={!canExecuteCompensation}
                     disabledReason={disabledExecuteReason}
-                    onClick={() => setConfirmExecuteOpen(true)}
+                    onClick={() => setReviewed(activeRecovery)}
                   >
                     Execute compensation
                   </Button>
@@ -470,8 +457,15 @@ export const GuardedRecoveryPage: React.FC = () => {
       )}
 
       <ConfirmationDialog
-        open={confirmExecuteOpen}
-        onClose={() => setConfirmExecuteOpen(false)}
+        open={Boolean(
+          reviewed &&
+            activeRecovery &&
+            reviewed.id === activeRecovery.id &&
+            reviewed.revision === activeRecovery.revision &&
+            reviewed.digest === activeRecovery.digest &&
+            canExecuteCompensation,
+        )}
+        onClose={() => setReviewed(null)}
         onConfirm={() => void handleExecuteCompensation()}
         title={`Execute compensating recovery for ${activeChange?.code ?? ''}?`}
         description="Z-Operator will revalidate that each current value still matches the verified after-state, then launch a new authorized compensating run. The original run history remains untouched."

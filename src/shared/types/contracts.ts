@@ -229,7 +229,7 @@ export type Device = z.infer<typeof DeviceSchema>;
 export const PairingSchema = z.object({
   id: UuidSchema,
   workspace_id: UuidSchema,
-  created_at: TimestampSchema,
+  created_at: TimestampSchema.nullable(),
   challenge: z.string(),
   expires_at: TimestampSchema,
   device_id: UuidSchema.nullable(),
@@ -482,9 +482,9 @@ export type SimulationDiffRow = z.infer<typeof SimulationDiffRowSchema>;
 export const SimulationSchema = z.object({
   id: UuidSchema,
   workspace_id: UuidSchema,
-  task_id: UuidSchema,
-  plan_id: UuidSchema,
-  plan_version: z.number().int().positive(),
+  task_id: UuidSchema.nullable(),
+  plan_id: UuidSchema.nullable(),
+  plan_version: z.number().int().positive().nullable(),
   created_at: TimestampSchema,
   status: z.enum(['ready', 'blocked']),
   external_writes_performed: z.literal(0),
@@ -542,7 +542,7 @@ export type BrowserSession = z.infer<typeof BrowserSessionSchema>;
 
 export const FormMappingSchema = z.object({
   id: UuidSchema,
-  run_id: UuidSchema,
+  run_id: UuidSchema.nullable(),
   revision: UnsignedIntStringSchema,
   field_name: z.string(),
   field_label: z.string(),
@@ -569,10 +569,10 @@ export type ModelRouteRecord = z.infer<typeof ModelRouteRecordSchema>;
 export const AgentSubtaskSchema = z.object({
   id: UuidSchema,
   run_id: UuidSchema,
-  role: z.enum(['supervisor', 'navigator', 'extractor', 'verifier', 'reporter']),
+  role: z.enum(['supervisor','planner','recovery','navigator','extractor','verifier','reporter']),
   label: z.string(),
   scope_note: z.string(),
-  status: z.enum(['waiting', 'running', 'completed', 'cancelled']),
+  status: z.enum(['waiting','running','completed','cancelled','failed']),
 });
 export type AgentSubtask = z.infer<typeof AgentSubtaskSchema>;
 
@@ -588,18 +588,18 @@ export const ApprovalRequestSchema = z.object({
   id: UuidSchema,
   code: z.string(),
   workspace_id: UuidSchema,
-  run_id: UuidSchema,
-  plan_version: z.number().int().positive(),
+  run_id: UuidSchema.nullable(),
+  plan_version: z.number().int().positive().nullable(),
   revision: UnsignedIntStringSchema,
   title: z.string(),
   summary: z.string(),
   origin: z.string(),
   risk: RiskClassSchema,
-  status: z.enum(['pending', 'approved', 'rejected', 'revision_requested', 'expired']),
+  status: z.enum(['pending','approved','rejected','revision_requested','expired','revoked','consumed']),
   nonce: z.string(),
   plan_digest: Sha256HexSchema,
-  digest_matches: z.boolean(),
-  affected_count: z.number().int().positive(),
+  digest_matches: z.boolean().nullable(),
+  affected_count: z.number().int().nonnegative(),
   assigned_to: z.string(),
   evidence_snapshot_at: TimestampSchema,
   expires_at: TimestampSchema,
@@ -677,12 +677,12 @@ export const ReportSchema = z.object({
   workspace_id: UuidSchema,
   run_id: UuidSchema,
   run_code: z.string(),
-  plan_version: z.number().int().positive(),
-  dataset_id: UuidSchema,
+  plan_version: z.number().int().positive().nullable(),
+  dataset_id: UuidSchema.nullable(),
   dataset_name: z.string(),
   filename: z.string(),
   format: ReportFormatSchema,
-  status: z.enum(['pending', 'ready', 'failed']),
+  status: z.enum(['pending','ready','failed','deleted']),
   verification: VerificationStateSchema,
   partially_verified: z.boolean(),
   observed_rows: z.number().int().nonnegative(),
@@ -693,7 +693,7 @@ export const ReportSchema = z.object({
   include_verification_summary: z.boolean(),
   formula_sanitized: z.boolean(),
   created_at: TimestampSchema,
-  revision: UnsignedIntStringSchema,
+  revision: UnsignedIntStringSchema.nullable(),
   preview_rows: z.array(ReportPreviewRowSchema),
 });
 export type Report = z.infer<typeof ReportSchema>;
@@ -743,22 +743,22 @@ export const VerificationReportSchema = z.object({
   observed_count: z.number().int(),
   verified_count: z.number().int(),
   unknown_count: z.number().int(),
-  checked_at: TimestampSchema,
+  checked_at: TimestampSchema.nullable(),
   checks: z.array(VerificationCheckSchema),
 });
 export type VerificationReport = z.infer<typeof VerificationReportSchema>;
 
 export const EvidenceItemSchema = z.object({
   id: UuidSchema,
-  artifact_id: UuidSchema,
+  artifact_id: UuidSchema.nullable(),
   run_id: UuidSchema,
-  kind: z.enum(['source_snapshot', 'verification_receipt', 'report_checksum', 'redacted_dom']),
+  kind: z.string(),
   title: z.string(),
   source_origin: z.string(),
   captured_at: TimestampSchema,
   sha256: Sha256HexSchema,
   redacted: z.boolean(),
-  size_bytes: z.number().int().nonnegative(),
+  size_bytes: z.number().int().nonnegative().nullable(),
   summary: z.string(),
 });
 export type EvidenceItem = z.infer<typeof EvidenceItemSchema>;
@@ -776,7 +776,7 @@ export type ArtifactDownload = z.infer<typeof ArtifactDownloadSchema>;
 export const ExceptionResolutionSchema = z.object({
   id: UuidSchema,
   exception_id: UuidSchema,
-  action: z.enum(['reconcile', 'correct', 'retry', 'skip']),
+  action: z.enum(['assign','escalate','correct','reconcile','retry','skip']),
   actor_name: z.string(),
   note: z.string(),
   corrected_fields: z.record(z.string(), z.string()).optional(),
@@ -794,7 +794,7 @@ export const ExceptionItemSchema = z.object({
   summary: z.string(),
   detail: z.string(),
   category: z.enum(['reconcile', 'blocked', 'correct']),
-  status: z.enum(['open', 'reconciled', 'resolved', 'skipped']),
+  status: z.enum(['open','assigned','resolving','reconciled','resolved','skipped']),
   effect_state: EffectStateSchema,
   retry_allowed: z.boolean(),
   missing_field: z.string().nullable(),
@@ -833,12 +833,13 @@ export const ChangeReceiptSchema = z.object({
   conflict_reason: z.string().nullable(),
   recovery_id: UuidSchema.nullable(),
   recovery_run_id: UuidSchema.nullable(),
-  revision: UnsignedIntStringSchema,
+  revision: UnsignedIntStringSchema.nullable(),
   rows: z.array(RecoveryDiffRowSchema),
 });
 export type ChangeReceipt = z.infer<typeof ChangeReceiptSchema>;
 
 export const RecoveryPreviewSchema = z.object({
+  digest: Sha256HexSchema.optional(),
   id: UuidSchema,
   workspace_id: UuidSchema,
   change_id: UuidSchema,
@@ -860,6 +861,7 @@ export type RecoveryPreview = z.infer<typeof RecoveryPreviewSchema>;
 // --- Milestone 4: Workflow Reuse & Intelligence (W01–W04, S01–S02, I01–I04, R03) ---
 
 export const WorkflowNodeKindSchema = z.enum([
+  'observe','scroll','click','type','select','read','screenshot','download','auth_handoff','submit','checkpoint',
   'navigate',
   'extract',
   'branch',
@@ -897,7 +899,7 @@ export const WorkflowValidationSchema = z.object({
   valid: z.boolean(),
   issues: z.array(WorkflowValidationIssueSchema),
   warnings: z.array(z.string()),
-  checked_at: TimestampSchema,
+  checked_at: TimestampSchema.nullable(),
 });
 export type WorkflowValidation = z.infer<typeof WorkflowValidationSchema>;
 
@@ -924,8 +926,8 @@ export const WorkflowSchema = z.object({
   description: z.string(),
   status: z.enum(['draft', 'published', 'archived']),
   site_origin: z.string(),
-  latest_version_id: UuidSchema,
-  latest_version_number: z.number().int().positive(),
+  latest_version_id: UuidSchema.nullable(),
+  latest_version_number: z.number().int().nonnegative(),
   published_version_number: z.number().int().positive().nullable(),
   risk: RiskClassSchema,
   step_count: z.number().int().nonnegative(),
@@ -941,7 +943,7 @@ export const WorkflowTemplateSchema = z.object({
   workflow_version_id: UuidSchema,
   code_letter: z.string().min(1).max(2),
   name: z.string(),
-  category: z.enum(['CRM', 'Finance', 'Forms', 'Quality']),
+  category: z.string(),
   description: z.string(),
   tags: z.array(z.string()),
   risk_label: z.enum(['Read', 'Review']),
@@ -958,7 +960,7 @@ export const RecordingEventSchema = z.object({
   id: UuidSchema,
   recording_id: UuidSchema,
   seq: UnsignedIntStringSchema,
-  action_kind: z.enum(['navigate', 'click', 'read', 'extract', 'input_placeholder']),
+  action_kind: z.string(),
   title: z.string(),
   target_summary: z.string(),
   value_placeholder: z.string().nullable(),
@@ -997,7 +999,7 @@ export const ScheduleSchema = z.object({
   timezone: z.string(),
   next_due_label: z.string(),
   end_date_label: z.string(),
-  max_runs: z.number().int().positive(),
+  max_runs: z.number().int().positive().nullable(),
   runs_completed: z.number().int().nonnegative(),
   misfire_policy: z.enum(['coalesce', 'skip']),
   dst_policy: z.literal('skip_nonexistent_first'),
@@ -1025,11 +1027,11 @@ export const ScheduleWebhookKeySchema = z.object({
   key_version: z.number().int().positive(),
   secret: z.string(),
   signature_header: z.string(),
-  created_at: TimestampSchema,
+  created_at: TimestampSchema.nullable(),
 });
 export type ScheduleWebhookKey = z.infer<typeof ScheduleWebhookKeySchema>;
 
-export const GoalConditionOpSchema = z.enum(['eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains']);
+export const GoalConditionOpSchema = z.enum(['exists','eq', 'ne', 'gt', 'gte', 'lt', 'lte', 'contains']);
 export type GoalConditionOp = z.infer<typeof GoalConditionOpSchema>;
 
 export const GoalMonitorSchema = z.object({
@@ -1046,7 +1048,7 @@ export const GoalMonitorSchema = z.object({
   current_metric_value: z.number().int().nonnegative(),
   target_baseline_value: z.number().int().positive(),
   metric_unit_label: z.string(),
-  interval_minutes: z.number().int().positive(),
+  interval_minutes: z.number().positive(),
   next_check_label: z.string(),
   deadline_label: z.string(),
   max_checks: z.number().int().positive(),
@@ -1077,10 +1079,10 @@ export const DigitalEmployeeSchema = z.object({
   name: z.string(),
   goal: z.string(),
   summary_line: z.string(),
-  workflow_version_id: UuidSchema,
+  workflow_version_id: UuidSchema.nullable(),
   workflow_version_label: z.string(),
   site_origin: z.string(),
-  browser_mode: BrowserModeSchema,
+  browser_mode: BrowserModeSchema.nullable(),
   remaining_checks: z.number().int().nonnegative(),
   max_steps: z.number().int().positive(),
   max_items: z.number().int().positive(),
@@ -1118,7 +1120,7 @@ export const SkillSchema = z.object({
   site_origin: z.string(),
   name: z.string(),
   subtitle: z.string(),
-  latest_version_number: z.number().int().positive(),
+  latest_version_number: z.number().int().nonnegative(),
   status: z.enum(['approved', 'draft', 'disabled', 'archived']),
   revision: UnsignedIntStringSchema,
   updated_at: TimestampSchema,
@@ -1141,8 +1143,8 @@ export const DiscoveryCandidateSchema = z.object({
   title: z.string(),
   rationale: z.string(),
   site_origin: z.string(),
-  repeat_count: z.number().int().positive(),
-  estimated_minutes_saved: z.number().int().positive(),
+  repeat_count: z.number().int().nonnegative(),
+  estimated_minutes_saved: z.number().nonnegative(),
   proposed_steps: z.array(z.string()),
   status: z.enum(['new', 'accepted', 'dismissed', 'expired']),
   workflow_id: UuidSchema.nullable(),

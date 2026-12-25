@@ -158,7 +158,7 @@ export const ReportsPage: React.FC = () => {
     setMutationProblem(null);
     try {
       await apiClient.deleteReport(activeWorkspaceId, deleteTarget.id, {
-        ifMatch: deleteTarget.revision,
+        ifMatch: deleteTarget.revision ?? undefined,
         idempotencyKey: generateIdempotencyKey(),
       });
       if (selectedReportId === deleteTarget.id) {

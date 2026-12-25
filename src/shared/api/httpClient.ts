@@ -1,46 +1,29 @@
+import * as wire from './wireResponses';
+import { inputProblem, fields, scheduleBody, goalBody, grantBody } from './wireRequests';
 import { z } from 'zod';
 import {
   AcceptedOperationSchema,
-  AgentSubtaskSchema,
-  ApprovalRequestSchema,
   ArtifactDownloadSchema,
   ArtifactSchema,
   AuditEventSchema,
-  BrowserSessionSchema,
-  ChangeReceiptSchema,
   ClarificationSchema,
   CommandReceiptSchema,
   ConsentRecordSchema,
-  CorrectionRecordSchema,
   createPageSchema,
-  CredentialGrantSchema,
-  CredentialRefSchema,
   DashboardSchema,
-  DatasetRowSchema,
-  DatasetSchema,
   DeletionJobSchema,
-  DeviceSchema,
   DeviceSessionSchema,
-  DigitalEmployeeSchema,
-  DiscoveryCandidateSchema,
   EventPageSchema,
-  EvidenceItemSchema,
-  ExceptionItemSchema,
-  ExceptionResolutionSchema,
   formatQuotedEtag,
-  FormMappingSchema,
   FrameSchema,
   generateIdempotencyKey,
-  GoalMonitorSchema,
   HealthLiveSchema,
   ModelPreferenceSchema,
   ModelRouteRecordSchema,
   ModelSchema,
-  MonitorCheckSchema,
   NotificationPreferenceSchema,
   NotificationSchema,
   OperationSchema,
-  PairingSchema,
   PlanConfirmationSchema,
   PlanSchema,
   PlanVersionWireSchema,
@@ -48,42 +31,24 @@ import {
   ProblemSchema,
   ProviderConnectionSchema,
   QuotaSchema,
-  RecordingEventSchema,
-  RecordingSchema,
-  RecoveryPreviewSchema,
-  ReplayFrameSchema,
   ReportDownloadSchema,
-  ReportSchema,
   ResourceGrantSchema,
   RoiBaselineSchema,
   RoiExportResultSchema,
   RoiSummarySchema,
   RoleDefinitionSchema,
   RunEventSchema,
-  RunItemSchema,
   RunSchema,
   RunSnapshotSchema,
-  RunStepSchema,
-  ScheduleOccurrenceSchema,
-  ScheduleSchema,
-  ScheduleWebhookKeySchema,
   SessionSchema,
-  SimulationSchema,
   SiteSchema,
-  SkillSchema,
-  SkillVersionSchema,
   StreamTicketSchema,
   TaskIntentWireSchema,
   TaskSchema,
   UsageRecordSchema,
   UserSchema,
-  VerificationReportSchema,
   VoiceTranscriptionSchema,
   VoiceWireSchema,
-  WorkflowSchema,
-  WorkflowTemplateSchema,
-  WorkflowValidationSchema,
-  WorkflowVersionSchema,
   WorkspaceMemberSchema,
   WorkspaceMembershipSchema,
   WorkspaceSchema,
@@ -232,15 +197,9 @@ import {
   type UpdateWorkspaceSettingsPayload,
 } from './client';
 
-const MOCK_KEY_PATTERNS = [
-  /^ed25519-(extension|companion|preview)-pub/i,
-  /^ed25519:local-pilot-demo-public-key$/i,
-];
+const MOCK_KEY_PATTERNS = [/^ed25519-(extension|companion|preview)-pub/i, /^ed25519:local-pilot-demo-public-key$/i];
 
-const MOCK_SIGNATURE_PATTERNS = [
-  /^sig-verified-local$/i,
-  /^sig-preview-verified$/i,
-];
+const MOCK_SIGNATURE_PATTERNS = [/^sig-verified-local$/i, /^sig-preview-verified$/i];
 
 function isMockCryptographicMaterial(value: string, patterns: RegExp[]): boolean {
   const trimmed = value.trim();
@@ -387,9 +346,7 @@ function normalizeWireProvider(raw: z.infer<typeof WireProviderSchema>): Provide
         : 'unverified';
   const quotaEntries = Object.entries(raw.quota_config);
   const quotaSummary =
-    quotaEntries.length > 0
-      ? quotaEntries.map(([k, v]) => `${k}: ${v}`).join(', ')
-      : 'Free-only quota active';
+    quotaEntries.length > 0 ? quotaEntries.map(([k, v]) => `${k}: ${v}`).join(', ') : 'Free-only quota active';
 
   return ProviderConnectionSchema.parse({
     provider: raw.provider,
@@ -404,10 +361,7 @@ function normalizeWireProvider(raw: z.infer<typeof WireProviderSchema>): Provide
   });
 }
 
-function normalizeWireRouteRecord(
-  raw: z.infer<typeof WireRouteRecordSchema>,
-  fallbackRunId: string,
-): ModelRouteRecord {
+function normalizeWireRouteRecord(raw: z.infer<typeof WireRouteRecordSchema>, fallbackRunId: string): ModelRouteRecord {
   const isLocal = raw.route_reason.includes('ollama') || raw.privacy === 'restricted';
   const provider = raw.route_reason.includes('gemini')
     ? 'gemini'
@@ -559,10 +513,7 @@ function normalizeVoiceWire(wire: VoiceWire): VoiceTranscription {
 }
 
 function createArrayOrPageSchema<T extends z.ZodTypeAny>(itemSchema: T) {
-  return z.union([
-    z.array(itemSchema),
-    createPageSchema(itemSchema).transform((page) => page.items),
-  ]);
+  return z.union([z.array(itemSchema), createPageSchema(itemSchema).transform((page) => page.items)]);
 }
 
 /**
@@ -931,11 +882,7 @@ export class HttpApiClient implements ApiClient {
     return this.request('GET', this.wsPath(workspaceId, '/me'), WorkspaceMembershipSchema, { opts });
   }
 
-  public updateWorkspace(
-    workspaceId: string,
-    payload: { name?: string },
-    opts?: RequestOptions,
-  ): Promise<Workspace> {
+  public updateWorkspace(workspaceId: string, payload: { name?: string }, opts?: RequestOptions): Promise<Workspace> {
     return this.request('PATCH', this.wsPath(workspaceId, '/'), WorkspaceSchema, {
       body: payload,
       opts,
@@ -943,7 +890,7 @@ export class HttpApiClient implements ApiClient {
   }
 
   public acceptInvitation(token: string, opts?: RequestOptions): Promise<WorkspaceMember> {
-    return this.request('POST', '/api/v1/invitations/accept', WorkspaceMemberSchema, {
+    return this.request('POST', '/api/v1/invitations/accept', this.workspaceMemberResponseSchema, {
       body: { token },
       opts,
     });
@@ -977,7 +924,7 @@ export class HttpApiClient implements ApiClient {
     params?: { cursor?: string; limit?: number },
     opts?: RequestOptions,
   ): Promise<Page<Device>> {
-    return this.request('GET', this.wsPath(workspaceId, '/devices'), createPageSchema(DeviceSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/devices'), createPageSchema(wire.device), {
       query: params,
       opts,
     });
@@ -1002,7 +949,7 @@ export class HttpApiClient implements ApiClient {
         }),
       );
     }
-    return this.request('POST', this.wsPath(workspaceId, '/devices/pairings'), PairingSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/devices/pairings'), wire.pairing(workspaceId), {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -1018,7 +965,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/devices/pairings/${encodeURIComponent(pairingId)}/approve`),
-      PairingSchema,
+      wire.pairing(workspaceId),
       {
         body: payload,
         requireIdempotency: true,
@@ -1066,7 +1013,9 @@ export class HttpApiClient implements ApiClient {
     params?: { from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<Dashboard> {
-    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
+    const query = params
+      ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) }
+      : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/dashboard'), DashboardSchema, {
       query,
       opts,
@@ -1086,117 +1035,31 @@ export class HttpApiClient implements ApiClient {
 
   private readonly roiSummaryResponseSchema = RoiSummarySchema.extend({
     coverage: RoiSummarySchema.shape.coverage.optional(),
-  }).transform((raw): RoiSummary =>
-    RoiSummarySchema.parse({
-      ...raw,
-      coverage: raw.coverage ?? {
-        expected_count: null,
-        observed_count: raw.completed + raw.partial + raw.failed,
-        verified_count: raw.completed,
-        failed_count: raw.failed,
-        skipped_count: 0,
-        unknown_count: raw.partial,
-        partial: raw.partial > 0,
-        limitations: [],
-      },
-    }),
-  );
-
-  private readonly workflowResponseSchema = z
-    .union([
-      WorkflowSchema,
-      z.object({
-        id: z.string(),
-        workspace_id: z.string(),
-        created_at: z.string(),
-        updated_at: z.string(),
-        revision: z.string(),
-        name: z.string(),
-        description: z.string().default(''),
-        status: z.enum(['draft', 'published', 'archived']),
-      }),
-    ])
-    .transform((raw): Workflow => {
-      if ('latest_version_id' in raw) return raw;
-      return WorkflowSchema.parse({
-        id: raw.id,
-        workspace_id: raw.workspace_id,
-        name: raw.name,
-        description: raw.description,
-        status: raw.status,
-        site_origin: 'configured-site',
-        latest_version_id: raw.id,
-        latest_version_number: 1,
-        published_version_number: raw.status === 'published' ? 1 : null,
-        risk: 'read_only',
-        step_count: 0,
-        revision: raw.revision,
-        created_at: raw.created_at,
-        updated_at: raw.updated_at,
-      });
-    });
-
-  private readonly workflowVersionResponseSchema = z
-    .union([
-      WorkflowVersionSchema,
-      z.object({
-        id: z.string(),
-        workflow_id: z.string(),
-        version: z.number().int().positive(),
-        status: z.enum(['draft', 'published', 'retired']),
-        digest: z.string().nullable().default(null),
-        published_at: z.string().nullable().default(null),
-        revision: z.string(),
-        updated_at: z.string(),
-        graph: z.record(z.string(), z.unknown()).optional(),
-        input_schema: z.record(z.string(), z.unknown()).optional(),
-        output_schema: z.record(z.string(), z.unknown()).optional(),
-        validation: z.record(z.string(), z.unknown()).optional(),
-      }),
-    ])
-    .transform((raw): WorkflowVersion => {
-      if ('nodes' in raw) return raw;
-      const rawNodes = Array.isArray(raw.graph?.nodes) ? (raw.graph.nodes as Array<Record<string, unknown>>) : [];
-      const nodes = rawNodes.map((n, idx) => ({
-        id: String(n.id ?? n.key ?? `node_${idx + 1}`),
-        title: String(n.title ?? n.key ?? `Step ${idx + 1}`),
-        action: 'extract' as const,
-        risk: 'read_only' as const,
-        target: String(n.site_id ?? 'configured-site'),
-        depends_on: Array.isArray(n.depends_on) ? n.depends_on.map(String) : [],
-      }));
-      const rawIn = Array.isArray(raw.input_schema?.fields) ? (raw.input_schema.fields as Array<Record<string, unknown>>) : [];
-      const rawOut = Array.isArray(raw.output_schema?.fields) ? (raw.output_schema.fields as Array<Record<string, unknown>>) : [];
-      const rawErrs = Array.isArray(raw.validation?.errors) ? (raw.validation.errors as unknown[]) : [];
-      return WorkflowVersionSchema.parse({
-        id: raw.id,
-        workflow_id: raw.workflow_id,
-        version: raw.version,
-        status: raw.status,
-        digest: raw.digest,
-        published_at: raw.published_at,
-        revision: raw.revision,
-        nodes,
-        input_fields: rawIn.map((f) => String(f.key ?? f.name ?? 'input')),
-        output_fields: rawOut.map((f) => String(f.key ?? f.name ?? 'output')),
-        validation: {
-          valid: Boolean(raw.validation?.valid ?? rawErrs.length === 0),
-          issues: rawErrs.map((e, i) => ({
-            code: `VAL_${i + 1}`,
-            severity: 'error' as const,
-            message: String(e),
-          })),
+  }).transform(
+    (raw): RoiSummary =>
+      RoiSummarySchema.parse({
+        ...raw,
+        coverage: raw.coverage ?? {
+          expected_count: null,
+          observed_count: raw.completed + raw.partial + raw.failed,
+          verified_count: raw.completed,
+          failed_count: raw.failed,
+          skipped_count: 0,
+          unknown_count: raw.partial,
+          partial: raw.partial > 0,
+          limitations: [],
         },
-        updated_at: raw.updated_at,
-      });
-    });
+      }),
+  );
 
   public getRoiSummary(
     workspaceId: string,
     params?: { from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<RoiSummary> {
-    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
+    const query = params
+      ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) }
+      : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/roi/summary'), this.roiSummaryResponseSchema, {
       query,
       opts,
@@ -1280,9 +1143,14 @@ export class HttpApiClient implements ApiClient {
   }
 
   public getTask(workspaceId: string, taskId: string, opts?: RequestOptions): Promise<Task> {
-    return this.request('GET', this.wsPath(workspaceId, `/tasks/${encodeURIComponent(taskId)}`), this.taskResponseSchema, {
-      opts,
-    });
+    return this.request(
+      'GET',
+      this.wsPath(workspaceId, `/tasks/${encodeURIComponent(taskId)}`),
+      this.taskResponseSchema,
+      {
+        opts,
+      },
+    );
   }
 
   public createTask(workspaceId: string, payload: CreateTaskPayload, opts?: RequestOptions): Promise<Task> {
@@ -1315,7 +1183,11 @@ export class HttpApiClient implements ApiClient {
         artifact_id: ref.id,
       }));
     }
-    if (payload.output_fields !== undefined || payload.output_format !== undefined || payload.output_filter !== undefined) {
+    if (
+      payload.output_fields !== undefined ||
+      payload.output_format !== undefined ||
+      payload.output_filter !== undefined
+    ) {
       patchBody.output_spec = {
         fields: (payload.output_fields ?? []).map((f) => ({
           key: f.name,
@@ -1470,11 +1342,7 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public deleteVoiceTranscription(
-    workspaceId: string,
-    transcriptionId: string,
-    opts?: RequestOptions,
-  ): Promise<void> {
+  public deleteVoiceTranscription(workspaceId: string, transcriptionId: string, opts?: RequestOptions): Promise<void> {
     return this.request(
       'DELETE',
       this.wsPath(workspaceId, `/voice/transcriptions/${encodeURIComponent(transcriptionId)}`),
@@ -1483,11 +1351,7 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public listClarifications(
-    workspaceId: string,
-    taskId: string,
-    opts?: RequestOptions,
-  ): Promise<Clarification[]> {
+  public listClarifications(workspaceId: string, taskId: string, opts?: RequestOptions): Promise<Clarification[]> {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/tasks/${encodeURIComponent(taskId)}/clarifications`),
@@ -1533,8 +1397,7 @@ export class HttpApiClient implements ApiClient {
     taskId: string,
     opts?: RequestOptions & { workflowVersionId?: string; expectedIntentRevision?: string },
   ): Promise<Plan> {
-    const expectedRevision =
-      opts?.expectedIntentRevision ?? opts?.ifMatch?.replace(/^"|"$/g, '') ?? '1';
+    const expectedRevision = opts?.expectedIntentRevision ?? opts?.ifMatch?.replace(/^"|"$/g, '') ?? '1';
     const res = await this.request(
       'POST',
       this.wsPath(workspaceId, `/tasks/${encodeURIComponent(taskId)}/plan`),
@@ -1623,7 +1486,7 @@ export class HttpApiClient implements ApiClient {
     const res = await this.request(
       'POST',
       this.wsPath(workspaceId, '/simulations'),
-      z.union([AcceptedOperationSchema, SimulationSchema]),
+      z.union([AcceptedOperationSchema, wire.simulation]),
       {
         body: { plan_id: payload.plan_id },
         requireIdempotency: true,
@@ -1634,17 +1497,19 @@ export class HttpApiClient implements ApiClient {
       const op = await this.pollOperation(workspaceId, res.operation_id, opts);
       const simId = op.result_resource_id ?? res.resource_id;
       if (simId) {
-        return this.getSimulation(workspaceId, simId, opts);
+        const simulation = await this.getSimulation(workspaceId, simId, opts);
+        return { ...simulation, task_id: payload.task_id };
       }
+      throw new Error('Simulation completed without a resource ID.');
     }
-    return res as Simulation;
+    return { ...res, task_id: payload.task_id };
   }
 
   public getSimulation(workspaceId: string, simulationId: string, opts?: RequestOptions): Promise<Simulation> {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/simulations/${encodeURIComponent(simulationId)}`),
-      SimulationSchema,
+      wire.simulation,
       { opts },
     );
   }
@@ -1704,7 +1569,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/steps`),
-      createArrayOrPageSchema(RunStepSchema),
+      createArrayOrPageSchema(wire.step),
       { opts },
     );
   }
@@ -1713,7 +1578,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/items`),
-      createPageSchema(RunItemSchema),
+      createPageSchema(wire.item),
       { opts },
     );
   }
@@ -1794,7 +1659,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/sessions`),
-      createArrayOrPageSchema(BrowserSessionSchema),
+      createArrayOrPageSchema(wire.session),
       { opts },
     );
   }
@@ -1805,21 +1670,17 @@ export class HttpApiClient implements ApiClient {
     payload: ReserveSessionPayload,
     opts?: RequestOptions,
   ): Promise<BrowserSession> {
-    return this.request(
-      'POST',
-      this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/sessions`),
-      BrowserSessionSchema,
-      { body: payload, requireIdempotency: true, opts },
-    );
+    return this.request('POST', this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/sessions`), wire.session, {
+      body: payload,
+      requireIdempotency: true,
+      opts,
+    });
   }
 
   public getSession(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession> {
-    return this.request(
-      'GET',
-      this.wsPath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`),
-      BrowserSessionSchema,
-      { opts },
-    );
+    return this.request('GET', this.wsPath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}`), wire.session, {
+      opts,
+    });
   }
 
   public getSessionFrame(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<Frame> {
@@ -1836,12 +1697,12 @@ export class HttpApiClient implements ApiClient {
     sessionId: string,
     payload: ReleaseSessionPayload,
     opts?: RequestOptions,
-  ): Promise<AcceptedOperation> {
+  ): Promise<BrowserSession> {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/release`),
-      AcceptedOperationSchema,
-      { body: payload, requireIdempotency: true, opts },
+      wire.session,
+      { body: { reason: payload.reason }, requireIdempotency: true, opts },
     );
   }
 
@@ -1930,11 +1791,7 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public deleteArtifact(
-    workspaceId: string,
-    artifactId: string,
-    opts?: RequestOptions,
-  ): Promise<AcceptedOperation> {
+  public deleteArtifact(workspaceId: string, artifactId: string, opts?: RequestOptions): Promise<AcceptedOperation> {
     return this.request(
       'DELETE',
       this.wsPath(workspaceId, `/artifacts/${encodeURIComponent(artifactId)}`),
@@ -1943,21 +1800,28 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public captureSessionFrame(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession> {
-    return this.request(
+  public async captureSessionFrame(
+    workspaceId: string,
+    sessionId: string,
+    opts?: RequestOptions,
+  ): Promise<BrowserSession> {
+    const session = await this.getSession(workspaceId, sessionId, opts);
+    if (!session.current_url) throw inputProblem('An active session origin is required for capture.');
+    const observation = await this.request(
       'POST',
       this.wsPath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/capture`),
-      BrowserSessionSchema,
-      { requireIdempotency: true, opts },
+      z.object({ observation_id: z.string(), session_id: z.literal(sessionId), observed_at: z.string() }),
+      { body: { origin: session.current_url, page_ref: session.id }, requireIdempotency: true, opts },
     );
+    return { ...session, last_frame_at: observation.observed_at };
   }
 
   public triggerAuthHandoff(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession> {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/sessions/${encodeURIComponent(sessionId)}/auth-handoff`),
-      BrowserSessionSchema,
-      { requireIdempotency: true, opts },
+      wire.session,
+      { body: { reason: 'User requested authentication handoff' }, requireIdempotency: true, opts },
     );
   }
 
@@ -1965,7 +1829,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/form-mappings`),
-      createArrayOrPageSchema(FormMappingSchema),
+      createArrayOrPageSchema(wire.mapping(runId)),
       { opts },
     );
   }
@@ -1979,8 +1843,11 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/form-mappings/${encodeURIComponent(mappingId)}`),
-      FormMappingSchema,
-      { body: payload, opts },
+      wire.mapping(),
+      {
+        body: { value_ref: payload.input_reference ? { key: payload.input_reference } : null, status: payload.status },
+        opts,
+      },
     );
   }
 
@@ -1995,16 +1862,14 @@ export class HttpApiClient implements ApiClient {
       createArrayOrPageSchema(z.union([ModelRouteRecordSchema, WireRouteRecordSchema])),
       { opts },
     );
-    return raw.map((item) =>
-      'route_reason' in item ? normalizeWireRouteRecord(item, runId) : item,
-    );
+    return raw.map((item) => ('route_reason' in item ? normalizeWireRouteRecord(item, runId) : item));
   }
 
   public listRunAgents(workspaceId: string, runId: string, opts?: RequestOptions): Promise<AgentSubtask[]> {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/agents`),
-      createArrayOrPageSchema(AgentSubtaskSchema),
+      createArrayOrPageSchema(wire.agent),
       { opts },
     );
   }
@@ -2014,35 +1879,42 @@ export class HttpApiClient implements ApiClient {
     params?: { status?: 'pending' | 'history' },
     opts?: RequestOptions,
   ): Promise<Page<ApprovalRequest>> {
-    return this.request(
-      'GET',
-      this.wsPath(workspaceId, '/approvals'),
-      createPageSchema(ApprovalRequestSchema),
-      { query: params, opts },
-    );
+    return this.request('GET', this.wsPath(workspaceId, '/approvals'), createPageSchema(wire.approval), {
+      query: params,
+      opts,
+    });
   }
 
   public getApproval(workspaceId: string, approvalId: string, opts?: RequestOptions): Promise<ApprovalRequest> {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/approvals/${encodeURIComponent(approvalId)}`),
-      ApprovalRequestSchema,
+      wire.approval,
       { opts },
     );
   }
 
-  public decideApproval(
+  public async decideApproval(
     workspaceId: string,
     approvalId: string,
     payload: ApprovalDecisionPayload,
     opts?: RequestOptions,
   ): Promise<ApprovalRequest> {
-    return this.request(
+    const receipt = await this.request(
       'POST',
       this.wsPath(workspaceId, `/approvals/${encodeURIComponent(approvalId)}/decisions`),
-      ApprovalRequestSchema,
-      { body: payload, requireIdempotency: true, opts },
+      z.object({
+        request_id: z.literal(approvalId),
+        digest: z.literal(payload.plan_digest),
+        decision: z.literal(payload.decision),
+      }),
+      {
+        body: { decision: payload.decision, reason: payload.reason, digest: payload.plan_digest },
+        requireIdempotency: true,
+        opts,
+      },
     );
+    return this.getApproval(workspaceId, receipt.request_id, { signal: opts?.signal });
   }
 
   // --- Milestone 3: Datasets, Reports, History/Replay, Evidence/Verification, Exceptions & Recovery ---
@@ -2055,11 +1927,11 @@ export class HttpApiClient implements ApiClient {
     const path = params?.run_id
       ? this.wsPath(workspaceId, `/runs/${encodeURIComponent(params.run_id)}/datasets`)
       : this.wsPath(workspaceId, '/datasets');
-    return this.request('GET', path, createPageSchema(DatasetSchema), { opts });
+    return this.request('GET', path, createPageSchema(wire.dataset), { opts });
   }
 
   public getDataset(workspaceId: string, datasetId: string, opts?: RequestOptions): Promise<Dataset> {
-    return this.request('GET', this.wsPath(workspaceId, `/datasets/${encodeURIComponent(datasetId)}`), DatasetSchema, {
+    return this.request('GET', this.wsPath(workspaceId, `/datasets/${encodeURIComponent(datasetId)}`), wire.dataset, {
       opts,
     });
   }
@@ -2073,40 +1945,48 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/datasets/${encodeURIComponent(datasetId)}/rows`),
-      createPageSchema(DatasetRowSchema),
+      createPageSchema(wire.row),
       { query: params, opts },
     );
   }
 
-  public listReports(
-    workspaceId: string,
-    params?: { run_id?: string },
-    opts?: RequestOptions,
-  ): Promise<Page<Report>> {
+  public listReports(workspaceId: string, params?: { run_id?: string }, opts?: RequestOptions): Promise<Page<Report>> {
     const path = params?.run_id
       ? this.wsPath(workspaceId, `/runs/${encodeURIComponent(params.run_id)}/reports`)
       : this.wsPath(workspaceId, '/reports');
-    return this.request('GET', path, createPageSchema(ReportSchema), { opts });
+    return this.request('GET', path, createPageSchema(wire.report), { opts });
   }
 
   public getReport(workspaceId: string, reportId: string, opts?: RequestOptions): Promise<Report> {
-    return this.request('GET', this.wsPath(workspaceId, `/reports/${encodeURIComponent(reportId)}`), ReportSchema, {
+    return this.request('GET', this.wsPath(workspaceId, `/reports/${encodeURIComponent(reportId)}`), wire.report, {
       opts,
     });
   }
 
-  public createReport(
+  public async createReport(
     workspaceId: string,
     runId: string,
     payload: CreateReportPayload,
     opts?: RequestOptions,
   ): Promise<Report> {
-    return this.request(
+    const accepted = await this.request(
       'POST',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/reports`),
-      ReportSchema,
-      { body: payload, requireIdempotency: true, opts },
+      AcceptedOperationSchema,
+      {
+        body: {
+          dataset_id: payload.dataset_id,
+          format: payload.format,
+          parameters: { fields: fields(payload.output_fields), format: payload.format },
+        },
+        requireIdempotency: true,
+        opts,
+      },
     );
+    const op = await this.pollOperation(workspaceId, accepted.operation_id, opts);
+    const id = op.result_resource_id ?? accepted.resource_id;
+    if (!id) throw new Error('Completed report operation returned no report ID.');
+    return this.getReport(workspaceId, id, { signal: opts?.signal });
   }
 
   private async downloadBinary(
@@ -2157,10 +2037,7 @@ export class HttpApiClient implements ApiClient {
     }
 
     const mimeType = (response.headers.get('Content-Type') ?? 'application/octet-stream').split(';')[0].trim();
-    const filename = extractFilenameFromDisposition(
-      response.headers.get('Content-Disposition'),
-      fallbackFilename,
-    );
+    const filename = extractFilenameFromDisposition(response.headers.get('Content-Disposition'), fallbackFilename);
     const buffer = await response.arrayBuffer();
     const blob = new Blob([buffer], { type: mimeType });
     const sha256 = await computeSha256Hex(buffer);
@@ -2178,11 +2055,7 @@ export class HttpApiClient implements ApiClient {
     return { blob, filename, mimeType, sha256, textPreview };
   }
 
-  public async downloadReport(
-    workspaceId: string,
-    reportId: string,
-    opts?: RequestOptions,
-  ): Promise<ReportDownload> {
+  public async downloadReport(workspaceId: string, reportId: string, opts?: RequestOptions): Promise<ReportDownload> {
     const path = this.wsPath(workspaceId, `/reports/${encodeURIComponent(reportId)}/download`);
     const result = await this.downloadBinary(path, `report-${reportId.slice(0, 8)}.bin`, opts);
     if (result.mimeType === 'application/json') {
@@ -2215,7 +2088,10 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/replay`),
-      createArrayOrPageSchema(ReplayFrameSchema),
+      z.union([
+        z.array(wire.replay),
+        EventPageSchema.extend({ items: z.array(wire.replay) }).transform((page) => page.items),
+      ]),
       { opts },
     );
   }
@@ -2224,7 +2100,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/evidence`),
-      createArrayOrPageSchema(EvidenceItemSchema),
+      createArrayOrPageSchema(wire.evidence),
       { opts },
     );
   }
@@ -2233,18 +2109,24 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/verification`),
-      VerificationReportSchema,
+      wire.verification(runId),
       { opts },
     );
   }
 
-  public recheckRunVerification(workspaceId: string, runId: string, opts?: RequestOptions): Promise<VerificationReport> {
-    return this.request(
+  public async recheckRunVerification(
+    workspaceId: string,
+    runId: string,
+    opts?: RequestOptions,
+  ): Promise<VerificationReport> {
+    const accepted = await this.request(
       'POST',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}/verification`),
-      VerificationReportSchema,
+      AcceptedOperationSchema,
       { body: { method: 'read_only_recheck' }, requireIdempotency: true, opts },
     );
+    await this.pollOperation(workspaceId, accepted.operation_id, opts);
+    return this.getRunVerification(workspaceId, runId, { signal: opts?.signal });
   }
 
   public rerunFromHistory(workspaceId: string, runId: string, opts?: RequestOptions): Promise<Run> {
@@ -2284,7 +2166,7 @@ export class HttpApiClient implements ApiClient {
     params?: { status?: string; run_id?: string },
     opts?: RequestOptions,
   ): Promise<Page<ExceptionItem>> {
-    return this.request('GET', this.wsPath(workspaceId, '/exceptions'), createPageSchema(ExceptionItemSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/exceptions'), createPageSchema(wire.exception), {
       query: params,
       opts,
     });
@@ -2294,7 +2176,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/exceptions/${encodeURIComponent(exceptionId)}`),
-      ExceptionItemSchema,
+      wire.exception,
       { opts },
     );
   }
@@ -2307,23 +2189,28 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/exceptions/${encodeURIComponent(exceptionId)}/resolutions`),
-      z.array(ExceptionResolutionSchema),
+      createArrayOrPageSchema(wire.resolution),
       { opts },
     );
   }
 
-  public resolveException(
+  public async resolveException(
     workspaceId: string,
     exceptionId: string,
     payload: ResolveExceptionPayload,
     opts?: RequestOptions,
   ): Promise<{ exception: ExceptionItem; resolution: ExceptionResolution }> {
-    return this.request(
+    const resolution = await this.request(
       'POST',
       this.wsPath(workspaceId, `/exceptions/${encodeURIComponent(exceptionId)}/resolutions`),
-      z.object({ exception: ExceptionItemSchema, resolution: ExceptionResolutionSchema }),
-      { body: payload, requireIdempotency: true, opts },
+      wire.resolution,
+      {
+        body: { operation: payload.action, reason: payload.note, patch: payload.corrected_fields },
+        requireIdempotency: true,
+        opts,
+      },
     );
+    return { resolution, exception: await this.getException(workspaceId, exceptionId, { signal: opts?.signal }) };
   }
 
   public listChanges(
@@ -2334,14 +2221,14 @@ export class HttpApiClient implements ApiClient {
     const path = params?.run_id
       ? this.wsPath(workspaceId, `/runs/${encodeURIComponent(params.run_id)}/changes`)
       : this.wsPath(workspaceId, '/changes');
-    return this.request('GET', path, createPageSchema(ChangeReceiptSchema), { opts });
+    return this.request('GET', path, createPageSchema(wire.change), { opts });
   }
 
   public createRecovery(workspaceId: string, changeId: string, opts?: RequestOptions): Promise<RecoveryPreview> {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/changes/${encodeURIComponent(changeId)}/recoveries`),
-      RecoveryPreviewSchema,
+      wire.recovery,
       { body: {}, requireIdempotency: true, opts },
     );
   }
@@ -2350,22 +2237,29 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/recoveries/${encodeURIComponent(recoveryId)}`),
-      RecoveryPreviewSchema,
+      wire.recovery,
       { opts },
     );
   }
 
-  public executeRecovery(
+  public async executeRecovery(
     workspaceId: string,
     recoveryId: string,
     opts?: RequestOptions,
   ): Promise<{ recovery: RecoveryPreview; run: Run }> {
-    return this.request(
+    if (!opts?.reviewedDigest) throw inputProblem('Review the recovery preview before executing.');
+    const accepted = await this.request(
       'POST',
       this.wsPath(workspaceId, `/recoveries/${encodeURIComponent(recoveryId)}/execute`),
-      z.object({ recovery: RecoveryPreviewSchema, run: RunSchema }),
-      { requireIdempotency: true, opts },
+      AcceptedOperationSchema,
+      { body: { digest: opts.reviewedDigest }, requireIdempotency: true, opts },
     );
+    const op = await this.pollOperation(workspaceId, accepted.operation_id, opts);
+    const read = { signal: opts.signal };
+    const recovery = await this.getRecovery(workspaceId, recoveryId, read);
+    const runId = recovery.executed_run_id ?? op.result_resource_id;
+    if (!runId) throw new Error('Recovery operation returned no run ID.');
+    return { recovery, run: await this.getRun(workspaceId, runId, read) };
   }
 
   public rejectRecovery(
@@ -2377,31 +2271,46 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/recoveries/${encodeURIComponent(recoveryId)}/reject`),
-      RecoveryPreviewSchema,
+      wire.recovery,
       { body: payload, requireIdempotency: true, opts },
     );
   }
 
   // --- Milestone 4: Workflows, Templates, Recordings, Schedules, Goals, Employees, Skills, Discovery & Corrections ---
 
-  public listWorkflows(
+  public async listWorkflows(
     workspaceId: string,
     params?: { status?: string },
     opts?: RequestOptions,
   ): Promise<Page<Workflow>> {
-    return this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(this.workflowResponseSchema), {
+    const page = await this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(wire.workflow), {
       query: { status: params?.status },
       opts,
     });
+    const items = await Promise.all(
+      page.items.map(async (workflow) => {
+        if (workflow.latest_version_id) return workflow;
+        const versions = await this.listWorkflowVersions(workspaceId, workflow.id, { signal: opts?.signal });
+        const latest = versions
+          .filter(v => params?.status !== 'published' || v.status === 'published')
+          .sort((a, b) => b.version - a.version)[0];
+        if (!latest) return workflow;
+        return {
+          ...workflow,
+          latest_version_id: latest.id,
+          latest_version_number: latest.version,
+          step_count: latest.nodes.length,
+          published_version_number:
+            Math.max(...versions.filter((v) => v.status === 'published').map((v) => v.version), 0) || null,
+        };
+      }),
+    );
+    return { ...page, items };
   }
 
-  public createWorkflow(
-    workspaceId: string,
-    payload: CreateWorkflowPayload,
-    opts?: RequestOptions,
-  ): Promise<Workflow> {
-    return this.request('POST', this.wsPath(workspaceId, '/workflows'), this.workflowResponseSchema, {
-      body: payload,
+  public createWorkflow(workspaceId: string, payload: CreateWorkflowPayload, opts?: RequestOptions): Promise<Workflow> {
+    return this.request('POST', this.wsPath(workspaceId, '/workflows'), wire.workflow, {
+      body: { name: payload.name, description: payload.description },
       requireIdempotency: true,
       opts,
     });
@@ -2411,7 +2320,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}`),
-      this.workflowResponseSchema,
+      wire.workflow,
       { opts },
     );
   }
@@ -2425,7 +2334,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}`),
-      WorkflowSchema,
+      wire.workflow,
       { body: payload, opts },
     );
   }
@@ -2439,7 +2348,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/clone`),
-      WorkflowSchema,
+      wire.workflow,
       { body: payload, requireIdempotency: true, opts },
     );
   }
@@ -2452,7 +2361,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
-      createArrayOrPageSchema(this.workflowVersionResponseSchema),
+      createArrayOrPageSchema(wire.version),
       { opts },
     );
   }
@@ -2466,8 +2375,16 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
-      this.workflowVersionResponseSchema,
-      { body: payload, requireIdempotency: true, opts },
+      wire.version,
+      {
+        body: {
+          graph: { schema_version: 1, nodes: payload.nodes },
+          input_schema: payload.input_fields && { fields: fields(payload.input_fields) },
+          output_schema: payload.output_fields && { fields: fields(payload.output_fields) },
+        },
+        requireIdempotency: true,
+        opts,
+      },
     );
   }
 
@@ -2479,8 +2396,11 @@ export class HttpApiClient implements ApiClient {
   ): Promise<WorkflowVersion> {
     return this.request(
       'GET',
-      this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}`),
-      this.workflowVersionResponseSchema,
+      this.wsPath(
+        workspaceId,
+        `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}`,
+      ),
+      wire.version,
       { opts },
     );
   }
@@ -2494,9 +2414,19 @@ export class HttpApiClient implements ApiClient {
   ): Promise<WorkflowVersion> {
     return this.request(
       'PATCH',
-      this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}`),
-      WorkflowVersionSchema,
-      { body: payload, opts },
+      this.wsPath(
+        workspaceId,
+        `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}`,
+      ),
+      wire.version,
+      {
+        body: {
+          graph: { schema_version: 1, nodes: payload.nodes },
+          input_schema: payload.input_fields && { fields: fields(payload.input_fields) },
+          output_schema: payload.output_fields && { fields: fields(payload.output_fields) },
+        },
+        opts,
+      },
     );
   }
 
@@ -2512,7 +2442,7 @@ export class HttpApiClient implements ApiClient {
         workspaceId,
         `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}/validate`,
       ),
-      WorkflowValidationSchema,
+      wire.validation,
       { body: {}, requireIdempotency: true, opts },
     );
   }
@@ -2529,7 +2459,7 @@ export class HttpApiClient implements ApiClient {
         workspaceId,
         `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}/publish`,
       ),
-      WorkflowVersionSchema,
+      wire.version,
       { body: {}, requireIdempotency: true, opts },
     );
   }
@@ -2539,7 +2469,7 @@ export class HttpApiClient implements ApiClient {
     params?: { category?: string; search?: string },
     opts?: RequestOptions,
   ): Promise<Page<WorkflowTemplate>> {
-    return this.request('GET', this.wsPath(workspaceId, '/templates'), createPageSchema(WorkflowTemplateSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/templates'), createPageSchema(wire.template), {
       query: { category: params?.category, search: params?.search },
       opts,
     });
@@ -2550,7 +2480,7 @@ export class HttpApiClient implements ApiClient {
     payload: CreateTemplatePayload,
     opts?: RequestOptions,
   ): Promise<WorkflowTemplate> {
-    return this.request('POST', this.wsPath(workspaceId, '/templates'), WorkflowTemplateSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/templates'), wire.template, {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -2566,7 +2496,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/templates/${encodeURIComponent(templateId)}`),
-      WorkflowTemplateSchema,
+      wire.template,
       { body: payload, opts },
     );
   }
@@ -2580,22 +2510,26 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/templates/${encodeURIComponent(templateId)}/instantiate`),
-      WorkflowSchema,
+      wire.workflow,
       { body: payload, requireIdempotency: true, opts },
     );
   }
 
   public listRecordings(workspaceId: string, opts?: RequestOptions): Promise<Page<Recording>> {
-    return this.request('GET', this.wsPath(workspaceId, '/recordings'), createPageSchema(RecordingSchema), { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/recordings'), createPageSchema(wire.recording), { opts });
   }
 
-  public createRecording(
+  public async createRecording(
     workspaceId: string,
     payload: CreateRecordingPayload,
     opts?: RequestOptions,
   ): Promise<Recording> {
-    return this.request('POST', this.wsPath(workspaceId, '/recordings'), RecordingSchema, {
-      body: payload,
+    const consent = (await this.listConsents(workspaceId, { signal: opts?.signal })).find(
+      (c) => c.kind === 'tab_recording',
+    );
+    if (!consent?.granted) throw inputProblem('Active tab recording consent is required.');
+    return this.request('POST', this.wsPath(workspaceId, '/recordings'), wire.recording, {
+      body: { ...payload, consent_id: consent.id },
       requireIdempotency: true,
       opts,
     });
@@ -2609,7 +2543,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/recordings/${encodeURIComponent(recordingId)}/events`),
-      z.array(RecordingEventSchema),
+      createArrayOrPageSchema(wire.event),
       { opts },
     );
   }
@@ -2618,45 +2552,42 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/recordings/${encodeURIComponent(recordingId)}/stop`),
-      RecordingSchema,
+      wire.recording,
       { body: {}, requireIdempotency: true, opts },
     );
   }
 
-  public convertRecording(
+  public async convertRecording(
     workspaceId: string,
     recordingId: string,
     payload: ConvertRecordingPayload,
     opts?: RequestOptions,
   ): Promise<{ recording: Recording; workflow: Workflow }> {
-    return this.request(
+    const workflow = await this.request(
       'POST',
       this.wsPath(workspaceId, `/recordings/${encodeURIComponent(recordingId)}/convert`),
-      z.object({ recording: RecordingSchema, workflow: WorkflowSchema }),
-      { body: payload, requireIdempotency: true, opts },
+      wire.workflow,
+      { body: { name: payload.name }, requireIdempotency: true, opts },
     );
+    const page = await this.listRecordings(workspaceId, { signal: opts?.signal });
+    const recording = page.items.find((r) => r.id === recordingId);
+    if (!recording) throw new Error('Workflow created, but the converted recording could not be reloaded.');
+    return { recording, workflow };
   }
 
   public deleteRecording(workspaceId: string, recordingId: string, opts?: RequestOptions): Promise<void> {
-    return this.request(
-      'DELETE',
-      this.wsPath(workspaceId, `/recordings/${encodeURIComponent(recordingId)}`),
-      null,
-      { opts },
-    );
+    return this.request('DELETE', this.wsPath(workspaceId, `/recordings/${encodeURIComponent(recordingId)}`), null, {
+      opts,
+    });
   }
 
   public listSchedules(workspaceId: string, opts?: RequestOptions): Promise<Page<Schedule>> {
-    return this.request('GET', this.wsPath(workspaceId, '/schedules'), createPageSchema(ScheduleSchema), { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/schedules'), createPageSchema(wire.schedule), { opts });
   }
 
-  public createSchedule(
-    workspaceId: string,
-    payload: CreateSchedulePayload,
-    opts?: RequestOptions,
-  ): Promise<Schedule> {
-    return this.request('POST', this.wsPath(workspaceId, '/schedules'), ScheduleSchema, {
-      body: payload,
+  public createSchedule(workspaceId: string, payload: CreateSchedulePayload, opts?: RequestOptions): Promise<Schedule> {
+    return this.request('POST', this.wsPath(workspaceId, '/schedules'), wire.schedule, {
+      body: scheduleBody(payload),
       requireIdempotency: true,
       opts,
     });
@@ -2666,7 +2597,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}`),
-      ScheduleSchema,
+      wire.schedule,
       { opts },
     );
   }
@@ -2680,18 +2611,15 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}`),
-      ScheduleSchema,
-      { body: payload, opts },
+      wire.schedule,
+      { body: scheduleBody(payload), opts },
     );
   }
 
   public deleteSchedule(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<void> {
-    return this.request(
-      'DELETE',
-      this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}`),
-      null,
-      { opts },
-    );
+    return this.request('DELETE', this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}`), null, {
+      opts,
+    });
   }
 
   public listScheduleOccurrences(
@@ -2702,7 +2630,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}/occurrences`),
-      createArrayOrPageSchema(ScheduleOccurrenceSchema),
+      createArrayOrPageSchema(wire.occurrence),
       { opts },
     );
   }
@@ -2711,12 +2639,12 @@ export class HttpApiClient implements ApiClient {
     workspaceId: string,
     scheduleId: string,
     opts?: RequestOptions,
-  ): Promise<{ occurrence: ScheduleOccurrence; simulation: Simulation }> {
+  ): Promise<{ occurrence: ScheduleOccurrence; simulation?: Simulation }> {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}/test-trigger`),
-      z.object({ occurrence: ScheduleOccurrenceSchema, simulation: SimulationSchema }),
-      { body: {}, requireIdempotency: true, opts },
+      wire.occurrence.transform((occurrence) => ({ occurrence })),
+      { body: { dry_run: true }, requireIdempotency: true, opts },
     );
   }
 
@@ -2728,25 +2656,25 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/schedules/${encodeURIComponent(scheduleId)}/webhook-key`),
-      ScheduleWebhookKeySchema,
+      wire.webhook,
       { body: {}, opts },
     );
   }
 
   public listGoals(workspaceId: string, opts?: RequestOptions): Promise<Page<GoalMonitor>> {
-    return this.request('GET', this.wsPath(workspaceId, '/goals'), createPageSchema(GoalMonitorSchema), { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/goals'), createPageSchema(wire.goal), { opts });
   }
 
   public createGoal(workspaceId: string, payload: CreateGoalPayload, opts?: RequestOptions): Promise<GoalMonitor> {
-    return this.request('POST', this.wsPath(workspaceId, '/goals'), GoalMonitorSchema, {
-      body: payload,
+    return this.request('POST', this.wsPath(workspaceId, '/goals'), wire.goal, {
+      body: goalBody(payload),
       requireIdempotency: true,
       opts,
     });
   }
 
   public getGoal(workspaceId: string, goalId: string, opts?: RequestOptions): Promise<GoalMonitor> {
-    return this.request('GET', this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}`), GoalMonitorSchema, {
+    return this.request('GET', this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}`), wire.goal, {
       opts,
     });
   }
@@ -2757,8 +2685,8 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateGoalPayload,
     opts?: RequestOptions,
   ): Promise<GoalMonitor> {
-    return this.request('PATCH', this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}`), GoalMonitorSchema, {
-      body: payload,
+    return this.request('PATCH', this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}`), wire.goal, {
+      body: goalBody(payload),
       opts,
     });
   }
@@ -2767,24 +2695,43 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/goals/${encodeURIComponent(goalId)}/checks`),
-      createArrayOrPageSchema(MonitorCheckSchema),
+      createArrayOrPageSchema(wire.monitor),
       { opts },
     );
   }
 
   public listEmployees(workspaceId: string, opts?: RequestOptions): Promise<Page<DigitalEmployee>> {
-    return this.request('GET', this.wsPath(workspaceId, '/employees'), createPageSchema(DigitalEmployeeSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/employees'), createPageSchema(wire.employee), {
       opts,
     });
   }
 
-  public createEmployee(
+  public async createEmployee(
     workspaceId: string,
     payload: CreateEmployeePayload,
     opts?: RequestOptions,
   ): Promise<DigitalEmployee> {
-    return this.request('POST', this.wsPath(workspaceId, '/employees'), DigitalEmployeeSchema, {
-      body: payload,
+    const [workflows, sites] = await Promise.all([
+      this.listWorkflows(workspaceId, {}, opts),
+      this.listSites(workspaceId, { enabled: true }, opts),
+    ]);
+    const workflow = workflows.items.find((w) => w.latest_version_id === payload.workflow_version_id);
+    const site = sites.items.find((s) => s.origin === payload.site_origin && s.enabled);
+    if (!workflow || !site) throw inputProblem('Select a workflow and enabled workspace site.');
+    return this.request('POST', this.wsPath(workspaceId, '/employees'), wire.employee, {
+      body: {
+        name: payload.name,
+        goal: payload.goal,
+        allowed_scope: { workflow_ids: [workflow.id], site_ids: [site.id], read_only: true },
+        limits: {
+          max_steps: payload.max_steps ?? 40,
+          max_items: payload.max_items ?? 500,
+          max_pages: 10,
+          timeout_seconds: 600,
+          max_model_calls: 20,
+          max_browser_seconds: 480,
+        },
+      },
       requireIdempotency: true,
       opts,
     });
@@ -2794,7 +2741,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/employees/${encodeURIComponent(employeeId)}`),
-      DigitalEmployeeSchema,
+      wire.employee,
       { opts },
     );
   }
@@ -2808,8 +2755,8 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/employees/${encodeURIComponent(employeeId)}`),
-      DigitalEmployeeSchema,
-      { body: payload, opts },
+      wire.employee,
+      { body: { name: payload.name, goal: payload.goal, status: payload.status }, opts },
     );
   }
 
@@ -2823,12 +2770,12 @@ export class HttpApiClient implements ApiClient {
   }
 
   public listSkills(workspaceId: string, opts?: RequestOptions): Promise<Page<Skill>> {
-    return this.request('GET', this.wsPath(workspaceId, '/skills'), createPageSchema(SkillSchema), { opts });
+    return this.request('GET', this.wsPath(workspaceId, '/skills'), createPageSchema(wire.skill), { opts });
   }
 
   public createSkill(workspaceId: string, payload: CreateSkillPayload, opts?: RequestOptions): Promise<Skill> {
-    return this.request('POST', this.wsPath(workspaceId, '/skills'), SkillSchema, {
-      body: payload,
+    return this.request('POST', this.wsPath(workspaceId, '/skills'), wire.skill, {
+      body: { site_id: payload.site_id, name: payload.name },
       requireIdempotency: true,
       opts,
     });
@@ -2840,7 +2787,7 @@ export class HttpApiClient implements ApiClient {
     payload: { name?: string; status?: 'disabled' | 'archived' },
     opts?: RequestOptions,
   ): Promise<Skill> {
-    return this.request('PATCH', this.wsPath(workspaceId, `/skills/${encodeURIComponent(skillId)}`), SkillSchema, {
+    return this.request('PATCH', this.wsPath(workspaceId, `/skills/${encodeURIComponent(skillId)}`), wire.skill, {
       body: payload,
       opts,
     });
@@ -2850,7 +2797,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/skills/${encodeURIComponent(skillId)}/versions`),
-      z.array(SkillVersionSchema),
+      createArrayOrPageSchema(wire.skillVersion),
       { opts },
     );
   }
@@ -2864,8 +2811,16 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/skills/${encodeURIComponent(skillId)}/versions`),
-      SkillVersionSchema,
-      { body: payload, requireIdempotency: true, opts },
+      wire.skillVersion,
+      {
+        body: {
+          correction_id: payload.correction_id,
+          matcher: { task_kind: payload.task_kind, field_keys: payload.field_keys },
+          rules: { summary: payload.rule_summary },
+        },
+        requireIdempotency: true,
+        opts,
+      },
     );
   }
 
@@ -2878,7 +2833,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(versionId)}/test`),
-      SkillVersionSchema,
+      wire.skillVersion,
       { body: {}, requireIdempotency: true, opts },
     );
   }
@@ -2896,7 +2851,7 @@ export class HttpApiClient implements ApiClient {
         workspaceId,
         `/skills/${encodeURIComponent(skillId)}/versions/${encodeURIComponent(versionId)}/approve`,
       ),
-      SkillVersionSchema,
+      wire.skillVersion,
       { body: payload, requireIdempotency: true, opts },
     );
   }
@@ -2936,35 +2891,40 @@ export class HttpApiClient implements ApiClient {
     });
 
   public listConsents(workspaceId: string, opts?: RequestOptions): Promise<ConsentRecord[]> {
-    return this.request('GET', this.wsPath(workspaceId, '/consents'), createArrayOrPageSchema(this.consentResponseSchema), {
+    return this.request(
+      'GET',
+      this.wsPath(workspaceId, '/consents'),
+      createArrayOrPageSchema(this.consentResponseSchema),
+      {
+        opts,
+      },
+    );
+  }
+
+  public listDiscoveryCandidates(workspaceId: string, opts?: RequestOptions): Promise<Page<DiscoveryCandidate>> {
+    return this.request('GET', this.wsPath(workspaceId, '/discovery/candidates'), createPageSchema(wire.candidate), {
       opts,
     });
   }
 
-  public listDiscoveryCandidates(
-    workspaceId: string,
-    opts?: RequestOptions,
-  ): Promise<Page<DiscoveryCandidate>> {
-    return this.request(
-      'GET',
-      this.wsPath(workspaceId, '/discovery/candidates'),
-      createPageSchema(DiscoveryCandidateSchema),
-      { opts },
-    );
-  }
-
-  public decideDiscoveryCandidate(
+  public async decideDiscoveryCandidate(
     workspaceId: string,
     candidateId: string,
     payload: { decision: 'accept' | 'dismiss'; name?: string },
     opts?: RequestOptions,
   ): Promise<{ candidate: DiscoveryCandidate; workflow?: Workflow }> {
-    return this.request(
+    const candidate = await this.request(
       'POST',
       this.wsPath(workspaceId, `/discovery/candidates/${encodeURIComponent(candidateId)}/decision`),
-      z.object({ candidate: DiscoveryCandidateSchema, workflow: WorkflowSchema.optional() }),
+      wire.candidate,
       { body: payload, requireIdempotency: true, opts },
     );
+    return {
+      candidate,
+      workflow: candidate.workflow_id
+        ? await this.getWorkflow(workspaceId, candidate.workflow_id, { signal: opts?.signal })
+        : undefined,
+    };
   }
 
   private readonly deletionJobResponseSchema = z
@@ -3021,18 +2981,33 @@ export class HttpApiClient implements ApiClient {
   }
 
   public listCorrections(workspaceId: string, opts?: RequestOptions): Promise<Page<CorrectionRecord>> {
-    return this.request('GET', this.wsPath(workspaceId, '/corrections'), createPageSchema(CorrectionRecordSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/corrections'), createPageSchema(wire.correction), {
       opts,
     });
   }
 
-  public createCorrection(
+  public async createCorrection(
     workspaceId: string,
     payload: CreateCorrectionPayload,
     opts?: RequestOptions,
   ): Promise<CorrectionRecord> {
-    return this.request('POST', this.wsPath(workspaceId, '/corrections'), CorrectionRecordSchema, {
-      body: payload,
+    const consent = (await this.listConsents(workspaceId, { signal: opts?.signal })).find(
+      (c) => c.kind === 'correction_learning',
+    );
+    if (!consent?.granted) throw inputProblem('Active correction learning consent is required.');
+    return this.request('POST', this.wsPath(workspaceId, '/corrections'), wire.correction, {
+      body: {
+        run_id: payload.run_id,
+        consent_id: consent.id,
+        reusable: payload.persistence === 'reusable_rule',
+        correction: {
+          incorrect_mapping: payload.incorrect_mapping,
+          correct_mapping: payload.correct_mapping,
+          persistence: payload.persistence,
+          scope_label: payload.scope_label,
+          site_origin: payload.site_origin,
+        },
+      },
       requireIdempotency: true,
       opts,
     });
@@ -3047,7 +3022,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/corrections/${encodeURIComponent(correctionId)}`),
-      CorrectionRecordSchema,
+      wire.correction,
       { body: payload, opts },
     );
   }
@@ -3063,7 +3038,9 @@ export class HttpApiClient implements ApiClient {
     params?: { from?: string; to?: string; metric?: string },
     opts?: RequestOptions,
   ): Promise<Page<UsageRecord>> {
-    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
+    const query = params
+      ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) }
+      : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/usage'), createPageSchema(UsageRecordSchema), {
       query,
       opts,
@@ -3112,7 +3089,11 @@ export class HttpApiClient implements ApiClient {
     payload: { from?: string; to?: string; workflow_id?: string; format: ReportFormat },
     opts?: RequestOptions,
   ): Promise<RoiExportResult> {
-    const body = { ...payload, from: this.normalizeWindowParam(payload.from), to: this.normalizeWindowParam(payload.to) };
+    const body = {
+      ...payload,
+      from: this.normalizeWindowParam(payload.from),
+      to: this.normalizeWindowParam(payload.to),
+    };
     return this.request('POST', this.wsPath(workspaceId, '/roi/export'), RoiExportResultSchema, {
       body,
       requireIdempotency: true,
@@ -3159,20 +3140,18 @@ export class HttpApiClient implements ApiClient {
       }),
       revision: z.string(),
     })
-    .transform((raw): NotificationPreference =>
-      NotificationPreferenceSchema.parse({
-        ...raw,
-        config: {
-          frequency: raw.config.frequency,
-          ...(raw.config.target_label ? { target_label: raw.config.target_label } : {}),
-        },
-      }),
+    .transform(
+      (raw): NotificationPreference =>
+        NotificationPreferenceSchema.parse({
+          ...raw,
+          config: {
+            frequency: raw.config.frequency,
+            ...(raw.config.target_label ? { target_label: raw.config.target_label } : {}),
+          },
+        }),
     );
 
-  public listNotificationPreferences(
-    workspaceId: string,
-    opts?: RequestOptions,
-  ): Promise<NotificationPreference[]> {
+  public listNotificationPreferences(workspaceId: string, opts?: RequestOptions): Promise<NotificationPreference[]> {
     return this.request(
       'GET',
       this.wsPath(workspaceId, '/notification-preferences'),
@@ -3340,7 +3319,7 @@ export class HttpApiClient implements ApiClient {
     params?: { site_id?: string },
     opts?: RequestOptions,
   ): Promise<Page<CredentialRef>> {
-    return this.request('GET', this.wsPath(workspaceId, '/credentials'), createPageSchema(CredentialRefSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/credentials'), createPageSchema(wire.credential), {
       query: params,
       opts,
     });
@@ -3351,8 +3330,13 @@ export class HttpApiClient implements ApiClient {
     payload: CreateCredentialPayload,
     opts?: RequestOptions,
   ): Promise<CredentialRef> {
-    return this.request('POST', this.wsPath(workspaceId, '/credentials'), CredentialRefSchema, {
-      body: payload,
+    return this.request('POST', this.wsPath(workspaceId, '/credentials'), wire.credential, {
+      body: {
+        site_id: payload.site_id,
+        label: payload.alias,
+        storage_mode: payload.storage_mode === 'cloud_vault' ? 'encrypted_cloud' : 'local_keyring',
+        opaque_ref: payload.alias,
+      },
       requireIdempotency: true,
       opts,
     });
@@ -3367,8 +3351,8 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/credentials/${encodeURIComponent(credentialId)}`),
-      CredentialRefSchema,
-      { body: payload, opts },
+      wire.credential,
+      { body: { label: payload.alias }, opts },
     );
   }
 
@@ -3381,7 +3365,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/credentials/${encodeURIComponent(credentialId)}/enroll`),
-      CredentialRefSchema,
+      wire.credential,
       { body: payload ?? {}, requireIdempotency: true, opts },
     );
   }
@@ -3400,7 +3384,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/credentials/${encodeURIComponent(credentialId)}/grants`),
-      createPageSchema(CredentialGrantSchema),
+      createPageSchema(wire.grant),
       { opts },
     );
   }
@@ -3414,8 +3398,8 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/credentials/${encodeURIComponent(credentialId)}/grants`),
-      CredentialGrantSchema,
-      { body: payload, requireIdempotency: true, opts },
+      wire.grant,
+      { body: grantBody(payload), requireIdempotency: true, opts },
     );
   }
 
@@ -3436,7 +3420,7 @@ export class HttpApiClient implements ApiClient {
     );
   }
 
-  public exchangeDevicePairing(
+  public async exchangeDevicePairing(
     workspaceId: string,
     pairingId: string,
     payload: { challenge: string; public_key: string; signature: string; client_nonce: string },
@@ -3459,12 +3443,21 @@ export class HttpApiClient implements ApiClient {
         }),
       );
     }
-    return this.request(
+    const result = await this.request(
       'POST',
       this.wsPath(workspaceId, `/devices/pairings/${encodeURIComponent(pairingId)}/exchange`),
-      DeviceSessionSchema,
+      z.object({ device_id: z.string(), scopes: z.array(z.string()), expires_at: z.string() }),
       { body: payload, opts },
     );
+    const devices = await this.listDevices(workspaceId, {}, { signal: opts?.signal });
+    const device = devices.items.find((d) => d.id === result.device_id);
+    if (!device) throw new Error('Paired device unavailable.');
+    return DeviceSessionSchema.parse({
+      device,
+      token_type: 'Bearer',
+      expires_at: result.expires_at,
+      scopes: result.scopes,
+    });
   }
 
   private readonly workspaceMemberResponseSchema = z
@@ -3476,7 +3469,9 @@ export class HttpApiClient implements ApiClient {
         user_id: z.string().nullable().optional(),
         name: z.string().optional(),
         email: z.string(),
-        status: z.enum(['active', 'invited', 'suspended', 'revoked', 'pending', 'accepted', 'expired']).default('active'),
+        status: z
+          .enum(['active', 'invited', 'suspended', 'revoked', 'pending', 'accepted', 'expired'])
+          .default('active'),
         roles: z
           .array(
             z.object({
@@ -3539,9 +3534,7 @@ export class HttpApiClient implements ApiClient {
       if ('description' in raw) return raw;
       return RoleDefinitionSchema.parse({
         ...raw,
-        description: raw.builtin
-          ? `Built-in ${raw.label} role`
-          : `Custom role (${raw.permissions.length} permissions)`,
+        description: raw.builtin ? `Built-in ${raw.label} role` : `Custom role (${raw.permissions.length} permissions)`,
       });
     });
 
@@ -3630,11 +3623,7 @@ export class HttpApiClient implements ApiClient {
       if ('retention_days' in raw) return raw;
       const firstPositiveRetention = Object.values(raw.retention).find((v) => v > 0);
       const retentionDays =
-        raw.retention.default ??
-        raw.retention.artifacts ??
-        raw.retention.days ??
-        firstPositiveRetention ??
-        30;
+        raw.retention.default ?? raw.retention.artifacts ?? raw.retention.days ?? firstPositiveRetention ?? 30;
       return WorkspaceSettingsSchema.parse({
         workspace_id: raw.workspace_id,
         privacy_default: raw.privacy_default,
@@ -3708,10 +3697,15 @@ export class HttpApiClient implements ApiClient {
     params?: { status?: string },
     opts?: RequestOptions,
   ): Promise<Page<WorkspaceMember>> {
-    return this.request('GET', this.wsPath(workspaceId, '/members'), createPageSchema(this.workspaceMemberResponseSchema), {
-      query: params,
-      opts,
-    });
+    return this.request(
+      'GET',
+      this.wsPath(workspaceId, '/members'),
+      createPageSchema(this.workspaceMemberResponseSchema),
+      {
+        query: params,
+        opts,
+      },
+    );
   }
 
   public createInvitation(
@@ -3727,12 +3721,10 @@ export class HttpApiClient implements ApiClient {
   }
 
   public deleteInvitation(workspaceId: string, invitationId: string, opts?: RequestOptions): Promise<void> {
-    return this.request(
-      'DELETE',
-      this.wsPath(workspaceId, `/invitations/${encodeURIComponent(invitationId)}`),
-      null,
-      { requireIdempotency: true, opts },
-    );
+    return this.request('DELETE', this.wsPath(workspaceId, `/invitations/${encodeURIComponent(invitationId)}`), null, {
+      requireIdempotency: true,
+      opts,
+    });
   }
 
   public updateMember(
@@ -3764,12 +3756,17 @@ export class HttpApiClient implements ApiClient {
   }
 
   public listRoles(workspaceId: string, opts?: RequestOptions): Promise<Page<RoleDefinition>> {
-    return this.request('GET', this.wsPath(workspaceId, '/roles'), createPageSchema(this.roleDefinitionResponseSchema), { opts });
+    return this.request(
+      'GET',
+      this.wsPath(workspaceId, '/roles'),
+      createPageSchema(this.roleDefinitionResponseSchema),
+      { opts },
+    );
   }
 
   public createRole(workspaceId: string, payload: CreateRolePayload, opts?: RequestOptions): Promise<RoleDefinition> {
     return this.request('POST', this.wsPath(workspaceId, '/roles'), this.roleDefinitionResponseSchema, {
-      body: payload,
+      body: { key: payload.key, label: payload.label, permissions: payload.permissions },
       requireIdempotency: true,
       opts,
     });
@@ -3781,10 +3778,15 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateRolePayload,
     opts?: RequestOptions,
   ): Promise<RoleDefinition> {
-    return this.request('PATCH', this.wsPath(workspaceId, `/roles/${encodeURIComponent(roleId)}`), this.roleDefinitionResponseSchema, {
-      body: payload,
-      opts,
-    });
+    return this.request(
+      'PATCH',
+      this.wsPath(workspaceId, `/roles/${encodeURIComponent(roleId)}`),
+      this.roleDefinitionResponseSchema,
+      {
+        body: { label: payload.label, permissions: payload.permissions },
+        opts,
+      },
+    );
   }
 
   public listResourceGrants(
@@ -3813,12 +3815,10 @@ export class HttpApiClient implements ApiClient {
   }
 
   public deleteResourceGrant(workspaceId: string, grantId: string, opts?: RequestOptions): Promise<void> {
-    return this.request(
-      'DELETE',
-      this.wsPath(workspaceId, `/resource-grants/${encodeURIComponent(grantId)}`),
-      null,
-      { requireIdempotency: true, opts },
-    );
+    return this.request('DELETE', this.wsPath(workspaceId, `/resource-grants/${encodeURIComponent(grantId)}`), null, {
+      requireIdempotency: true,
+      opts,
+    });
   }
 
   public createSite(workspaceId: string, payload: CreateSitePayload, opts?: RequestOptions): Promise<Site> {
@@ -3842,7 +3842,12 @@ export class HttpApiClient implements ApiClient {
   }
 
   public async listPolicies(workspaceId: string, opts?: RequestOptions): Promise<Page<PolicySnapshot>> {
-    const page = await this.request('GET', this.wsPath(workspaceId, '/policies'), createPageSchema(this.policySnapshotResponseSchema), { opts });
+    const page = await this.request(
+      'GET',
+      this.wsPath(workspaceId, '/policies'),
+      createPageSchema(this.policySnapshotResponseSchema),
+      { opts },
+    );
     const maxVersion = page.items.reduce((acc, p) => Math.max(acc, p.version), 0);
     return {
       ...page,
@@ -3892,9 +3897,14 @@ export class HttpApiClient implements ApiClient {
   }
 
   public listDeletions(workspaceId: string, opts?: RequestOptions): Promise<DeletionJob[]> {
-    return this.request('GET', this.wsPath(workspaceId, '/deletions'), createArrayOrPageSchema(this.deletionJobResponseSchema), {
-      opts,
-    });
+    return this.request(
+      'GET',
+      this.wsPath(workspaceId, '/deletions'),
+      createArrayOrPageSchema(this.deletionJobResponseSchema),
+      {
+        opts,
+      },
+    );
   }
 
   public getDeletion(workspaceId: string, deletionId: string, opts?: RequestOptions): Promise<DeletionJob> {
@@ -3911,7 +3921,9 @@ export class HttpApiClient implements ApiClient {
     params?: { resource_kind?: string; from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<Page<AuditEvent>> {
-    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
+    const query = params
+      ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) }
+      : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/audit'), createPageSchema(this.auditEventResponseSchema), {
       query,
       opts,

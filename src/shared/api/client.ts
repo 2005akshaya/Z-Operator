@@ -102,6 +102,7 @@ export type PreviewScenarioId =
   | 'cross_tenant_denied';
 
 export interface RequestOptions {
+  reviewedDigest?: string;
   idempotencyKey?: string;
   ifMatch?: string;
   signal?: AbortSignal;
@@ -571,7 +572,7 @@ export interface ApiClient {
   reserveRunSession(workspaceId: string, runId: string, payload: ReserveSessionPayload, opts?: RequestOptions): Promise<BrowserSession>;
   getSession(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession>;
   getSessionFrame(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<Frame>;
-  releaseSession(workspaceId: string, sessionId: string, payload: ReleaseSessionPayload, opts?: RequestOptions): Promise<AcceptedOperation>;
+  releaseSession(workspaceId: string, sessionId: string, payload: ReleaseSessionPayload, opts?: RequestOptions): Promise<AcceptedOperation | BrowserSession>;
   captureSessionFrame(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession>;
   triggerAuthHandoff(workspaceId: string, sessionId: string, opts?: RequestOptions): Promise<BrowserSession>;
   uploadArtifact(workspaceId: string, payload: UploadArtifactPayload, opts?: RequestOptions): Promise<Artifact>;
@@ -660,7 +661,7 @@ export interface ApiClient {
   updateSchedule(workspaceId: string, scheduleId: string, payload: UpdateSchedulePayload, opts?: RequestOptions): Promise<Schedule>;
   deleteSchedule(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<void>;
   listScheduleOccurrences(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<ScheduleOccurrence[]>;
-  testTriggerSchedule(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<{ occurrence: ScheduleOccurrence; simulation: Simulation }>;
+  testTriggerSchedule(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<{ occurrence: ScheduleOccurrence; simulation?: Simulation }>;
   generateScheduleWebhookKey(workspaceId: string, scheduleId: string, opts?: RequestOptions): Promise<ScheduleWebhookKey>;
 
   listGoals(workspaceId: string, opts?: RequestOptions): Promise<Page<GoalMonitor>>;

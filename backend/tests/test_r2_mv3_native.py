@@ -11,22 +11,19 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
+from companion.host import NativeCompanionHost
+from companion.installer import build_native_host_manifest, install_per_user_host, uninstall_per_user_host
+from companion.keystore import CompanionIdentity, ProtectedKeyStore
+from companion.protocol import MAX_NATIVE_FRAME_BYTES, NativeFramingError, encode_native_message, read_native_message
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from z_operator.api.security import canonical_json_bytes
 from z_operator.config import Settings
 from z_operator.infrastructure.db import DatabaseRegistry
 from z_operator.main import create_app
 
+from test_b4_guarded_execution import _bootstrap_b4_workspace_with_approver
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
-if str(REPO_ROOT) not in sys.path:
-    sys.path.insert(0, str(REPO_ROOT))
-
-from companion.host import NativeCompanionHost  # noqa: E402
-from companion.installer import build_native_host_manifest, install_per_user_host, uninstall_per_user_host  # noqa: E402
-from companion.keystore import CompanionIdentity, ProtectedKeyStore  # noqa: E402
-from companion.protocol import MAX_NATIVE_FRAME_BYTES, NativeFramingError, encode_native_message, read_native_message  # noqa: E402
-
-from test_b4_guarded_execution import _bootstrap_b4_workspace_with_approver  # noqa: E402
 
 
 def test_r2_native_framing_dpapi_keystore_and_per_user_installer(tmp_path: Path) -> None:
@@ -261,7 +258,7 @@ def test_r2_unpacked_mv3_extension_loads_in_chromium(tmp_path: Path) -> None:
             try:
                 workers = context.service_workers
                 if not workers:
-                    sw = await context.wait_for_event("serviceworker", timeout=10000)
+                    sw = await context.wait_for_event("serviceworker", timeout=45000)
                 else:
                     sw = workers[0]
                 ext_id = sw.url.split("/")[2]

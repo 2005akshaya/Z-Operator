@@ -105,7 +105,7 @@ export const TemplatesPage: React.FC = () => {
     if (!activeWorkspaceId || !tplName.trim()) return;
     const wfList = workflowsQuery.data?.items ?? [];
     const chosenWf = wfList.find((w) => w.id === tplWorkflowId) ?? wfList[0];
-    if (!chosenWf) return;
+    if (!chosenWf?.latest_version_id) return;
     setBusy(true);
     setActionProblem(null);
     try {

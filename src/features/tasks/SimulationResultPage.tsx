@@ -32,7 +32,7 @@ export const SimulationResultPage: React.FC = () => {
         title="Dry-run simulation result"
         subtitle={
           sim
-            ? `Plan version ${sim.plan_version} · Read-only preview created ${formatTimestamp(sim.created_at)}`
+            ? `${sim.plan_version ? 'Plan version '+sim.plan_version : 'Simulation'} · Read-only preview created ${formatTimestamp(sim.created_at)}`
             : 'Inspect predicted effects without writing to external sites.'
         }
         meta={
@@ -52,7 +52,7 @@ export const SimulationResultPage: React.FC = () => {
             <Button
               variant="primary"
               leftIcon={<ArrowLeft className="h-4 w-4" />}
-              onClick={() => navigate(`/tasks/${sim.task_id}/plan`)}
+              onClick={() => sim.task_id ? navigate(`/tasks/${sim.task_id}/plan`) : navigate(-1)}
             >
               Return to plan review
             </Button>

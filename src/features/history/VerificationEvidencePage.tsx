@@ -95,7 +95,7 @@ export const VerificationEvidencePage: React.FC = () => {
       pushToast({
         tone: 'info',
         title: 'Read-only verification recheck complete',
-        description: `Independent checks refreshed at ${refreshed.checked_at.slice(11, 19)} UTC without mutating external state.`,
+        description: `Independent checks refreshed at ${refreshed.checked_at?.slice(11, 19) ?? "—"} UTC without mutating external state.`,
       });
     } catch (err) {
       if (isApiError(err)) setMutationProblem(err.problem);
@@ -106,6 +106,7 @@ export const VerificationEvidencePage: React.FC = () => {
 
   const handleDownloadEvidence = async (item: EvidenceItem) => {
     if (!activeWorkspaceId) return;
+    if (!item.artifact_id) return;
     setDownloadingId(item.artifact_id);
     setMutationProblem(null);
     try {
@@ -200,7 +201,7 @@ export const VerificationEvidencePage: React.FC = () => {
                   : 'warning'
             }
             title={verification.summary_title}
-            description={`${verification.summary_detail} Last verified ${verification.checked_at.slice(11, 19)} UTC.`}
+            description={`${verification.summary_detail} Last verified ${verification.checked_at?.slice(11, 19) ?? "—"} UTC.`}
           />
 
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
@@ -275,14 +276,15 @@ export const VerificationEvidencePage: React.FC = () => {
                   <p className="text-[13px] text-[#526779] mt-0.5">{item.summary}</p>
                   <p className="text-[11px] font-mono text-[#526779] mt-1 break-all">
                     Origin: {item.source_origin} · SHA-256: {item.sha256.slice(0, 24)}… ·{' '}
-                    {Math.max(1, Math.round(item.size_bytes / 1024))} KB
+                    {item.size_bytes == null ? 'Size unavailable' : Math.ceil(item.size_bytes / 1024) + ' KB'}
                   </p>
                 </div>
                 <Button
                   variant="secondary"
                   size="sm"
                   leftIcon={<Download className="h-3.5 w-3.5" />}
-                  loading={downloadingId === item.artifact_id}
+                  disabled={!item.artifact_id}
+                  loading={Boolean(item.artifact_id && downloadingId === item.artifact_id)}
                   onClick={() => void handleDownloadEvidence(item)}
                 >
                   Inspect receipt

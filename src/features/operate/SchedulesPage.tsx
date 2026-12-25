@@ -17,7 +17,6 @@ import { Input, Select } from '../../shared/ui/FormControls';
 import { Banner, InlineProblem, StatusBadge } from '../../shared/ui/StatusIndicators';
 import { Card, ConfirmDialog, EmptyState, Modal, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
-import { M4_FIXTURE_IDS } from '../../shared/api/milestone4Fixtures';
 
 export const SchedulesPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
@@ -41,13 +40,25 @@ export const SchedulesPage: React.FC = () => {
   const [newTime, setNewTime] = useState('09:00');
   const [newTz, setNewTz] = useState('Asia/Kolkata');
   const [newMaxRuns, setNewMaxRuns] = useState(7);
-  const [newEndDate, setNewEndDate] = useState('31 Dec');
-  const [newWorkflowVerId, setNewWorkflowVerId] = useState<string>(M4_FIXTURE_IDS.wfVerCrmV2Published);
+  const [newEndDate, setNewEndDate] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
 
   const [webhookKeyOnce, setWebhookKeyOnce] = useState<ScheduleWebhookKey | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<Schedule | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionProblem, setActionProblem] = useState<unknown>(null);
+
+  const [newWorkflowVerId, setNewWorkflowVerId] = useState('');
+  const published = useQuery({
+    queryKey: ['published-workflows', activeWorkspaceId],
+    queryFn: ({ signal }) => apiClient.listWorkflows(activeWorkspaceId!, { status: 'published' }, { signal }),
+    enabled: Boolean(activeWorkspaceId && newOpen),
+  });
+  const versions = (published.data?.items ?? []).flatMap((w) =>
+    w.latest_version_id && w.latest_version_number === w.published_version_number
+      ? [{ value: w.latest_version_id, label: w.name + ' · v' + w.latest_version_number }]
+      : [],
+  );
+  const versionId = versions.find((v) => v.value === newWorkflowVerId)?.value ?? versions[0]?.value ?? '';
 
   const canManage = hasCapability(capabilities, 'schedule.manage');
 
@@ -82,7 +93,7 @@ export const SchedulesPage: React.FC = () => {
       time_of_day: activeSchedule.time_of_day,
       timezone: activeSchedule.timezone,
       end_date_label: activeSchedule.end_date_label,
-      max_runs: activeSchedule.max_runs,
+      max_runs: activeSchedule.max_runs ?? 1,
       misfire_policy: activeSchedule.misfire_policy,
     };
   }, [activeSchedule, editDraft]);
@@ -104,6 +115,7 @@ export const SchedulesPage: React.FC = () => {
         activeSchedule.id,
         {
           trigger_label: currentForm.trigger_label,
+          trigger_type: activeSchedule.trigger_type,
           time_of_day: currentForm.time_of_day,
           timezone: currentForm.timezone,
           end_date_label: currentForm.end_date_label,
@@ -187,14 +199,14 @@ export const SchedulesPage: React.FC = () => {
 
   async function handleCreateSchedule(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !newName.trim()) return;
+    if (!activeWorkspaceId || !versionId || !newName.trim()) return;
     setBusy(true);
     setActionProblem(null);
     try {
       const created = await apiClient.createSchedule(
         activeWorkspaceId,
         {
-          workflow_version_id: newWorkflowVerId,
+          workflow_version_id: versionId,
           name: newName.trim(),
           trigger_type: newTriggerType,
           trigger_label:
@@ -202,7 +214,7 @@ export const SchedulesPage: React.FC = () => {
               ? 'Signed webhook trigger'
               : newTriggerType === 'once'
                 ? 'One-time bounded run'
-                : 'Recurring · weekdays',
+                : 'Recurring · daily',
           time_of_day: newTriggerType === 'webhook' ? 'On event' : newTime,
           timezone: newTz,
           end_date_label: `${newEndDate} / ${newMaxRuns} runs`,
@@ -432,11 +444,7 @@ export const SchedulesPage: React.FC = () => {
               </div>
 
               <form onSubmit={(e) => void handleSaveSchedule(e)} className="space-y-3.5">
-                <Input
-                  label="Workflow version"
-                  value={activeSchedule.workflow_version_label}
-                  disabled
-                />
+                <Input label="Workflow version" value={activeSchedule.workflow_version_label} disabled />
                 <Input
                   label="Trigger"
                   value={currentForm.trigger_label}
@@ -492,12 +500,7 @@ export const SchedulesPage: React.FC = () => {
                   body="Offline or expired login may block dispatch. No unauthorized background credential replay."
                 />
 
-                <Button
-                  variant="primary"
-                  type="submit"
-                  className="w-full"
-                  disabled={!canManage || busy}
-                >
+                <Button variant="primary" type="submit" className="w-full" disabled={!canManage || busy}>
                   Save schedule
                 </Button>
               </form>
@@ -541,12 +544,9 @@ export const SchedulesPage: React.FC = () => {
           />
           <Select
             label="Published workflow version"
-            value={newWorkflowVerId}
+            value={versionId}
             onChange={(e) => setNewWorkflowVerId(e.target.value)}
-            options={[
-              { value: M4_FIXTURE_IDS.wfVerCrmV2Published, label: 'CRM enquiry report · published v2' },
-              { value: M4_FIXTURE_IDS.wfVerInvoiceV1Published, label: 'Invoice collection · published v1' },
-            ]}
+            options={versions.length ? versions : [{ value: '', label: 'No published versions' }]}
           />
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
@@ -567,16 +567,8 @@ export const SchedulesPage: React.FC = () => {
             />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Timezone"
-              value={newTz}
-              onChange={(e) => setNewTz(e.target.value)}
-            />
-            <Input
-              label="End date"
-              value={newEndDate}
-              onChange={(e) => setNewEndDate(e.target.value)}
-            />
+            <Input label="Timezone" value={newTz} onChange={(e) => setNewTz(e.target.value)} />
+            <Input label="End date" type="date" value={newEndDate} onChange={(e) => setNewEndDate(e.target.value)} />
             <Input
               label="Max runs (finite)"
               type="number"

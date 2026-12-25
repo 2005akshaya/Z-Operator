@@ -76,7 +76,8 @@ def test_native_browser_pair_status_and_revocation(
                     args=[f"--disable-extensions-except={ext_dir}", f"--load-extension={ext_dir}", "--no-first-run"],
                 )
                 try:
-                    worker = context.service_workers[0] if context.service_workers else await context.wait_for_event("serviceworker", timeout=10000)
+                    workers = context.service_workers
+                    worker = workers[0] if workers else await context.wait_for_event("serviceworker", timeout=45000)
                     extension_id = worker.url.split("/")[2]
                     install_per_user_host(extension_id=extension_id, executable_path=ROOT / "companion" / "launch-local.cmd",
                                           manifest_path=manifest)

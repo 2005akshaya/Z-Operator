@@ -88,7 +88,7 @@ export const WorkflowLibraryPage: React.FC = () => {
   }
 
   async function handleClone(wf: Workflow) {
-    if (!activeWorkspaceId) return;
+    if (!activeWorkspaceId || !wf.latest_version_id) return;
     setBusy(true);
     setActionProblem(null);
     try {

@@ -17,7 +17,6 @@ import { Input, Select } from '../../shared/ui/FormControls';
 import { Banner, InlineProblem, StatusBadge } from '../../shared/ui/StatusIndicators';
 import { Card, ConfirmDialog, EmptyState, Modal, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
-import { M4_FIXTURE_IDS } from '../../shared/api/milestone4Fixtures';
 
 export const GoalsPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
@@ -33,9 +32,22 @@ export const GoalsPage: React.FC = () => {
   const [condVal, setCondVal] = useState('0');
   const [intervalMin, setIntervalMin] = useState(30);
   const [maxChecks, setMaxChecks] = useState(10);
-  const [deadline, setDeadline] = useState('31 Dec');
+  const [deadline, setDeadline] = useState(() => new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10));
   const [busy, setBusy] = useState(false);
   const [actionProblem, setActionProblem] = useState<unknown>(null);
+
+  const [newWorkflowVerId, setNewWorkflowVerId] = useState('');
+  const published = useQuery({
+    queryKey: ['published-workflows', activeWorkspaceId],
+    queryFn: ({ signal }) => apiClient.listWorkflows(activeWorkspaceId!, { status: 'published' }, { signal }),
+    enabled: Boolean(activeWorkspaceId && newOpen),
+  });
+  const versions = (published.data?.items ?? []).flatMap((w) =>
+    w.latest_version_id && w.latest_version_number === w.published_version_number
+      ? [{ value: w.latest_version_id, label: w.name + ' · v' + w.latest_version_number }]
+      : [],
+  );
+  const versionId = versions.find((v) => v.value === newWorkflowVerId)?.value ?? versions[0]?.value ?? '';
 
   const canManage = hasCapability(capabilities, 'goal.manage');
 
@@ -72,12 +84,7 @@ export const GoalsPage: React.FC = () => {
     setBusy(true);
     setActionProblem(null);
     try {
-      await apiClient.updateGoal(
-        activeWorkspaceId,
-        goal.id,
-        { status },
-        { ifMatch: formatQuotedEtag(goal.revision) },
-      );
+      await apiClient.updateGoal(activeWorkspaceId, goal.id, { status }, { ifMatch: formatQuotedEtag(goal.revision) });
       await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'goals'] });
       pushToast({ tone: 'info', title: `Goal monitor "${goal.name}" is now ${status}` });
       setStopTarget(null);
@@ -91,20 +98,20 @@ export const GoalsPage: React.FC = () => {
 
   async function handleCreateGoal(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !goalName.trim()) return;
+    if (!activeWorkspaceId || !versionId || !goalName.trim()) return;
     setBusy(true);
     setActionProblem(null);
     try {
       const created = await apiClient.createGoal(
         activeWorkspaceId,
         {
-          workflow_version_id: M4_FIXTURE_IDS.wfVerInvoiceV1Published,
+          workflow_version_id: versionId,
           name: goalName.trim(),
           condition_field: condField.trim() || 'pending_count',
           condition_op: condOp,
           condition_value: condVal.trim() || '0',
           interval_minutes: intervalMin,
-          deadline_label: deadline.trim() || '31 Dec',
+          deadline_label: deadline.trim() || new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10),
           max_checks: maxChecks,
         },
         { idempotencyKey: generateIdempotencyKey() },
@@ -182,21 +189,13 @@ export const GoalsPage: React.FC = () => {
                     type="button"
                     onClick={() => setSelectedId(goal.id)}
                     className={`w-full rounded-xl border p-3.5 text-left transition-colors cursor-pointer ${
-                      selected
-                        ? 'border-[#007C76] bg-[#DBF4EF]/60'
-                        : 'border-[#D9E3E9] bg-white hover:border-[#B5C6D0]'
+                      selected ? 'border-[#007C76] bg-[#DBF4EF]/60' : 'border-[#D9E3E9] bg-white hover:border-[#B5C6D0]'
                     }`}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <span className="text-[14px] font-semibold text-[#14283C]">{goal.name}</span>
                       <StatusBadge
-                        tone={
-                          goal.status === 'active'
-                            ? 'success'
-                            : goal.status === 'paused'
-                              ? 'warning'
-                              : 'neutral'
-                        }
+                        tone={goal.status === 'active' ? 'success' : goal.status === 'paused' ? 'warning' : 'neutral'}
                         label={goal.status.charAt(0).toUpperCase() + goal.status.slice(1)}
                       />
                     </div>
@@ -289,7 +288,8 @@ export const GoalsPage: React.FC = () => {
                 <div className="py-2.5 flex justify-between gap-3">
                   <dt className="text-[#526779]">Deadline / budget</dt>
                   <dd className="font-semibold text-[#14283C] tabular-nums">
-                    {activeGoal.deadline_label} · {Math.max(0, activeGoal.max_checks - activeGoal.checks_done)} checks remaining
+                    {activeGoal.deadline_label} · {Math.max(0, activeGoal.max_checks - activeGoal.checks_done)} checks
+                    remaining
                   </dd>
                 </div>
               </dl>
@@ -322,10 +322,7 @@ export const GoalsPage: React.FC = () => {
                             <td className="px-3 py-2.5 font-semibold text-[#14283C] tabular-nums">{chk.time_label}</td>
                             <td className="px-3 py-2.5 text-[#526779] tabular-nums">{chk.observed_value}</td>
                             <td className="px-3 py-2.5">
-                              <StatusBadge
-                                tone={chk.condition_met ? 'success' : 'warning'}
-                                label={chk.result_label}
-                              />
+                              <StatusBadge tone={chk.condition_met ? 'success' : 'warning'} label={chk.result_label} />
                             </td>
                           </tr>
                         ))}
@@ -374,6 +371,12 @@ export const GoalsPage: React.FC = () => {
 
       <Modal open={newOpen} onClose={() => setNewOpen(false)} title="Create finite goal monitor">
         <form onSubmit={(e) => void handleCreateGoal(e)} className="space-y-4">
+          <Select
+            label="Published workflow version"
+            value={versionId}
+            onChange={(e) => setNewWorkflowVerId(e.target.value)}
+            options={versions.length ? versions : [{ value: '', label: 'No published versions' }]}
+          />
           <Input
             label="Goal name"
             required
@@ -382,11 +385,7 @@ export const GoalsPage: React.FC = () => {
             placeholder="e.g. Pending supplier invoices cleared"
           />
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <Input
-              label="Output field"
-              value={condField}
-              onChange={(e) => setCondField(e.target.value)}
-            />
+            <Input label="Output field" value={condField} onChange={(e) => setCondField(e.target.value)} />
             <Select
               label="Comparator"
               value={condOp}
@@ -399,11 +398,7 @@ export const GoalsPage: React.FC = () => {
                 { value: 'contains', label: 'contains' },
               ]}
             />
-            <Input
-              label="Target value"
-              value={condVal}
-              onChange={(e) => setCondVal(e.target.value)}
-            />
+            <Input label="Target value" value={condVal} onChange={(e) => setCondVal(e.target.value)} />
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <Input
@@ -414,11 +409,7 @@ export const GoalsPage: React.FC = () => {
               value={intervalMin}
               onChange={(e) => setIntervalMin(Number(e.target.value) || 30)}
             />
-            <Input
-              label="Deadline"
-              value={deadline}
-              onChange={(e) => setDeadline(e.target.value)}
-            />
+            <Input label="Deadline" type="date" value={deadline} onChange={(e) => setDeadline(e.target.value)} />
             <Input
               label="Max checks"
               type="number"

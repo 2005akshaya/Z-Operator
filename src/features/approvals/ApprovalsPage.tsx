@@ -185,7 +185,7 @@ export const ApprovalsPage: React.FC = () => {
     Boolean(selectedApproval) &&
     isPending &&
     canDecide &&
-    Boolean(selectedApproval?.digest_matches) &&
+    Boolean(selectedApproval && selectedApproval.digest_matches !== false && selectedApproval.plan_digest) &&
     !selectedCountdown?.expired;
 
   return (
@@ -306,7 +306,7 @@ export const ApprovalsPage: React.FC = () => {
                   {selectedApproval.title}
                 </h2>
                 <p className="text-[13px] text-[#526779] mt-0.5">
-                  Request {selectedApproval.code} · Plan v{selectedApproval.plan_version} · {selectedApproval.origin}
+                  Request {selectedApproval.code} · {selectedApproval.plan_version ? 'Plan v'+selectedApproval.plan_version : 'Action review'} · {selectedApproval.origin}
                 </p>
                 <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   {selectedApproval.status === 'pending' ? (
@@ -405,7 +405,7 @@ export const ApprovalsPage: React.FC = () => {
                     ·
                   </span>
                   <span className={selectedApproval.digest_matches ? 'text-[#895213]' : 'text-[#A32C39]'}>
-                    {selectedApproval.digest_matches
+                    {selectedApproval.digest_matches === null ? 'Action digest '+selectedApproval.plan_digest : selectedApproval.digest_matches
                       ? `Digest matches current version (${selectedApproval.plan_digest.slice(0, 12)}…)`
                       : 'Plan digest mismatch — cannot approve stale request'}
                   </span>

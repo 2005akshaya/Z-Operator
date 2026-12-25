@@ -2256,7 +2256,7 @@ export class FixtureApiClient implements ApiClient {
     if (!target) {
       throw makeProblem(404, 'NOT_FOUND', 'Report not found', 'Report does not exist in this workspace.', route);
     }
-    this.assertNotStale(target.revision, opts, route);
+    if (target.revision) this.assertNotStale(target.revision, opts, route);
     this.reportsByWs[workspaceId] = list.filter((r) => r.id !== reportId);
   }
 
@@ -2514,8 +2514,8 @@ export class FixtureApiClient implements ApiClient {
     }
 
     return {
-      artifact_id: item.artifact_id,
-      filename: `${item.kind}_${item.artifact_id.slice(-4)}.json`,
+      artifact_id: artifactId,
+      filename: `${item.kind}_${artifactId.slice(-4)}.json`,
       mime_type: 'application/json;charset=utf-8',
       sha256: item.sha256,
       redacted: item.redacted,
@@ -2902,7 +2902,7 @@ export class FixtureApiClient implements ApiClient {
     if (change) {
       change.status = 'recovered';
       change.recovery_run_id = compRunId;
-      change.revision = nextSeq(change.revision);
+      change.revision = nextSeq(change.revision ?? '0');
     }
 
     const result = { recovery: clone(recovery), run: clone(compRun) };
@@ -2934,7 +2934,7 @@ export class FixtureApiClient implements ApiClient {
     const change = (this.changesByWs[workspaceId] ?? []).find((c) => c.id === recovery.change_id);
     if (change) {
       change.status = 'rejected';
-      change.revision = nextSeq(change.revision);
+      change.revision = nextSeq(change.revision ?? '0');
     }
 
     return clone(recovery);

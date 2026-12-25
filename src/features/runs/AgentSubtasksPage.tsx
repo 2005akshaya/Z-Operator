@@ -28,6 +28,7 @@ import { useToast } from '../../shared/ui/toastContext';
 
 const AGENT_TONE: Record<AgentSubtask['status'], 'success' | 'info' | 'neutral' | 'warning'> = {
   completed: 'success',
+  failed: 'warning',
   running: 'info',
   waiting: 'neutral',
   cancelled: 'warning',
@@ -35,6 +36,7 @@ const AGENT_TONE: Record<AgentSubtask['status'], 'success' | 'info' | 'neutral' 
 
 const AGENT_LABEL: Record<AgentSubtask['status'], string> = {
   completed: 'Completed',
+  failed: 'Failed',
   running: 'Running',
   waiting: 'Waiting',
   cancelled: 'Cancelled',
