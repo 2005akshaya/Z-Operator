@@ -1052,20 +1052,21 @@ export class HttpApiClient implements ApiClient {
     });
   }
 
+  private normalizeWindowParam(raw?: string): string | undefined {
+    if (!raw) return raw;
+    const m = /^(\d+)([hd])$/i.exec(raw.trim());
+    if (!m) return raw;
+    const amount = Number(m[1]);
+    const unitMs = m[2].toLowerCase() === 'h' ? 3_600_000 : 86_400_000;
+    return new Date(Date.now() - amount * unitMs).toISOString();
+  }
+
   public getDashboard(
     workspaceId: string,
     params?: { from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<Dashboard> {
-    const query: { from?: string; to?: string } = { ...params };
-    if (query.from) {
-      const m = /^(\d+)([hd])$/i.exec(query.from.trim());
-      if (m) {
-        const amount = Number(m[1]);
-        const unitMs = m[2].toLowerCase() === 'h' ? 3_600_000 : 86_400_000;
-        query.from = new Date(Date.now() - amount * unitMs).toISOString();
-      }
-    }
+    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/dashboard'), DashboardSchema, {
       query,
       opts,
@@ -1083,13 +1084,121 @@ export class HttpApiClient implements ApiClient {
     });
   }
 
+  private readonly roiSummaryResponseSchema = RoiSummarySchema.extend({
+    coverage: RoiSummarySchema.shape.coverage.optional(),
+  }).transform((raw): RoiSummary =>
+    RoiSummarySchema.parse({
+      ...raw,
+      coverage: raw.coverage ?? {
+        expected_count: null,
+        observed_count: raw.completed + raw.partial + raw.failed,
+        verified_count: raw.completed,
+        failed_count: raw.failed,
+        skipped_count: 0,
+        unknown_count: raw.partial,
+        partial: raw.partial > 0,
+        limitations: [],
+      },
+    }),
+  );
+
+  private readonly workflowResponseSchema = z
+    .union([
+      WorkflowSchema,
+      z.object({
+        id: z.string(),
+        workspace_id: z.string(),
+        created_at: z.string(),
+        updated_at: z.string(),
+        revision: z.string(),
+        name: z.string(),
+        description: z.string().default(''),
+        status: z.enum(['draft', 'published', 'archived']),
+      }),
+    ])
+    .transform((raw): Workflow => {
+      if ('latest_version_id' in raw) return raw;
+      return WorkflowSchema.parse({
+        id: raw.id,
+        workspace_id: raw.workspace_id,
+        name: raw.name,
+        description: raw.description,
+        status: raw.status,
+        site_origin: 'configured-site',
+        latest_version_id: raw.id,
+        latest_version_number: 1,
+        published_version_number: raw.status === 'published' ? 1 : null,
+        risk: 'read_only',
+        step_count: 0,
+        revision: raw.revision,
+        created_at: raw.created_at,
+        updated_at: raw.updated_at,
+      });
+    });
+
+  private readonly workflowVersionResponseSchema = z
+    .union([
+      WorkflowVersionSchema,
+      z.object({
+        id: z.string(),
+        workflow_id: z.string(),
+        version: z.number().int().positive(),
+        status: z.enum(['draft', 'published', 'retired']),
+        digest: z.string().nullable().default(null),
+        published_at: z.string().nullable().default(null),
+        revision: z.string(),
+        updated_at: z.string(),
+        graph: z.record(z.string(), z.unknown()).optional(),
+        input_schema: z.record(z.string(), z.unknown()).optional(),
+        output_schema: z.record(z.string(), z.unknown()).optional(),
+        validation: z.record(z.string(), z.unknown()).optional(),
+      }),
+    ])
+    .transform((raw): WorkflowVersion => {
+      if ('nodes' in raw) return raw;
+      const rawNodes = Array.isArray(raw.graph?.nodes) ? (raw.graph.nodes as Array<Record<string, unknown>>) : [];
+      const nodes = rawNodes.map((n, idx) => ({
+        id: String(n.id ?? n.key ?? `node_${idx + 1}`),
+        title: String(n.title ?? n.key ?? `Step ${idx + 1}`),
+        action: 'extract' as const,
+        risk: 'read_only' as const,
+        target: String(n.site_id ?? 'configured-site'),
+        depends_on: Array.isArray(n.depends_on) ? n.depends_on.map(String) : [],
+      }));
+      const rawIn = Array.isArray(raw.input_schema?.fields) ? (raw.input_schema.fields as Array<Record<string, unknown>>) : [];
+      const rawOut = Array.isArray(raw.output_schema?.fields) ? (raw.output_schema.fields as Array<Record<string, unknown>>) : [];
+      const rawErrs = Array.isArray(raw.validation?.errors) ? (raw.validation.errors as unknown[]) : [];
+      return WorkflowVersionSchema.parse({
+        id: raw.id,
+        workflow_id: raw.workflow_id,
+        version: raw.version,
+        status: raw.status,
+        digest: raw.digest,
+        published_at: raw.published_at,
+        revision: raw.revision,
+        nodes,
+        input_fields: rawIn.map((f) => String(f.key ?? f.name ?? 'input')),
+        output_fields: rawOut.map((f) => String(f.key ?? f.name ?? 'output')),
+        validation: {
+          valid: Boolean(raw.validation?.valid ?? rawErrs.length === 0),
+          issues: rawErrs.map((e, i) => ({
+            code: `VAL_${i + 1}`,
+            severity: 'error' as const,
+            message: String(e),
+          })),
+        },
+        updated_at: raw.updated_at,
+      });
+    });
+
   public getRoiSummary(
     workspaceId: string,
     params?: { from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<RoiSummary> {
-    return this.request('GET', this.wsPath(workspaceId, '/roi/summary'), RoiSummarySchema, {
-      query: params,
+    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
+    return this.request('GET', this.wsPath(workspaceId, '/roi/summary'), this.roiSummaryResponseSchema, {
+      query,
       opts,
     });
   }
@@ -2280,7 +2389,7 @@ export class HttpApiClient implements ApiClient {
     params?: { status?: string },
     opts?: RequestOptions,
   ): Promise<Page<Workflow>> {
-    return this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(WorkflowSchema), {
+    return this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(this.workflowResponseSchema), {
       query: { status: params?.status },
       opts,
     });
@@ -2291,7 +2400,7 @@ export class HttpApiClient implements ApiClient {
     payload: CreateWorkflowPayload,
     opts?: RequestOptions,
   ): Promise<Workflow> {
-    return this.request('POST', this.wsPath(workspaceId, '/workflows'), WorkflowSchema, {
+    return this.request('POST', this.wsPath(workspaceId, '/workflows'), this.workflowResponseSchema, {
       body: payload,
       requireIdempotency: true,
       opts,
@@ -2302,7 +2411,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}`),
-      WorkflowSchema,
+      this.workflowResponseSchema,
       { opts },
     );
   }
@@ -2343,7 +2452,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
-      createArrayOrPageSchema(WorkflowVersionSchema),
+      createArrayOrPageSchema(this.workflowVersionResponseSchema),
       { opts },
     );
   }
@@ -2357,7 +2466,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'POST',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions`),
-      WorkflowVersionSchema,
+      this.workflowVersionResponseSchema,
       { body: payload, requireIdempotency: true, opts },
     );
   }
@@ -2371,7 +2480,7 @@ export class HttpApiClient implements ApiClient {
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}/versions/${encodeURIComponent(versionId)}`),
-      WorkflowVersionSchema,
+      this.workflowVersionResponseSchema,
       { opts },
     );
   }
@@ -2879,8 +2988,9 @@ export class HttpApiClient implements ApiClient {
     params?: { from?: string; to?: string; metric?: string },
     opts?: RequestOptions,
   ): Promise<Page<UsageRecord>> {
+    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/usage'), createPageSchema(UsageRecordSchema), {
-      query: params,
+      query,
       opts,
     });
   }
@@ -2927,8 +3037,9 @@ export class HttpApiClient implements ApiClient {
     payload: { from?: string; to?: string; workflow_id?: string; format: ReportFormat },
     opts?: RequestOptions,
   ): Promise<RoiExportResult> {
+    const body = { ...payload, from: this.normalizeWindowParam(payload.from), to: this.normalizeWindowParam(payload.to) };
     return this.request('POST', this.wsPath(workspaceId, '/roi/export'), RoiExportResultSchema, {
-      body: payload,
+      body,
       requireIdempotency: true,
       opts,
     });
@@ -3447,8 +3558,9 @@ export class HttpApiClient implements ApiClient {
     params?: { resource_kind?: string; from?: string; to?: string },
     opts?: RequestOptions,
   ): Promise<Page<AuditEvent>> {
+    const query = params ? { ...params, from: this.normalizeWindowParam(params.from), to: this.normalizeWindowParam(params.to) } : undefined;
     return this.request('GET', this.wsPath(workspaceId, '/audit'), createPageSchema(AuditEventSchema), {
-      query: params,
+      query,
       opts,
     });
   }

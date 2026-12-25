@@ -296,17 +296,42 @@ def update_roi_baseline(
     return dto
 
 
+def _parse_optional_window(raw: str | None) -> datetime | None:
+    if raw is None or not raw.strip():
+        return None
+    val = raw.strip()
+    if len(val) >= 2 and val[-1].lower() in {"h", "d"} and val[:-1].isdigit():
+        qty = int(val[:-1])
+        if qty <= 0 or qty > 3650:
+            raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="Relative window out of range.")
+        from datetime import UTC, timedelta
+
+        return datetime.now(UTC) - (timedelta(hours=qty) if val[-1].lower() == "h" else timedelta(days=qty))
+    try:
+        from datetime import UTC
+
+        parsed = datetime.fromisoformat(val.replace("Z", "+00:00"))
+        return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise ApiProblem(
+            status=422,
+            code="VALIDATION_FAILED",
+            title="Invalid datetime",
+            detail="Query parameter must be an ISO-8601 datetime or relative window (e.g. 24h, 7d, 30d).",
+        ) from exc
+
+
 @router.get("/roi/summary", response_model=RoiSummaryDTO)
 def get_roi_summary(
-    from_at: datetime | None = Query(default=None, alias="from"),
-    to_at: datetime | None = Query(default=None, alias="to"),
+    from_raw: str | None = Query(default=None, alias="from"),
+    to_raw: str | None = Query(default=None, alias="to"),
     workflow_id: UUID | None = Query(default=None),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> RoiSummaryDTO:
     """Resource-scoped exact Decimal ROI summary (FORCE RLS filters runs to `zo.can_read_run`)."""
     require_capability(principal, "roi.read", "audit.read")
-    w_start, w_end = default_roi_window(from_at, to_at)
+    w_start, w_end = default_roi_window(_parse_optional_window(from_raw), _parse_optional_window(to_raw))
     if w_end <= w_start:
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="`to` must be strictly after `from`.")
     with db.tenant_tx(
@@ -327,8 +352,8 @@ def get_roi_summary(
 
 @router.get("/usage", response_model=PageResponse[UsageRecordDTO])
 def list_usage_records(
-    from_at: datetime | None = Query(default=None, alias="from"),
-    to_at: datetime | None = Query(default=None, alias="to"),
+    from_raw: str | None = Query(default=None, alias="from"),
+    to_raw: str | None = Query(default=None, alias="to"),
     metric: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
@@ -336,6 +361,8 @@ def list_usage_records(
 ) -> PageResponse[UsageRecordDTO]:
     """Resource-scoped usage ledger: members see usage for runs they can read; `audit.read` sees workspace-wide usage."""
     require_capability(principal, "roi.read", "audit.read")
+    from_at = _parse_optional_window(from_raw)
+    to_at = _parse_optional_window(to_raw)
     can_audit = "audit.read" in principal.capabilities
     clauses = ["u.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
