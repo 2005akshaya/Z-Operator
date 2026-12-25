@@ -1436,7 +1436,7 @@ export class HttpApiClient implements ApiClient {
           ...(opts?.workflowVersionId ? { workflow_version_id: opts.workflowVersionId } : {}),
         },
         requireIdempotency: true,
-        opts,
+        opts: { ...opts, ifMatch: opts?.ifMatch ?? expectedRevision },
       },
     );
     if ('operation_id' in res) {
@@ -1492,7 +1492,7 @@ export class HttpApiClient implements ApiClient {
       {
         body: { digest: payload.digest, decision: payload.decision ?? 'confirm' },
         requireIdempotency: true,
-        opts,
+        opts: { ...opts, ifMatch: opts?.ifMatch ?? '1' },
       },
     );
     if ('decision' in res && 'plan_id' in res) {
