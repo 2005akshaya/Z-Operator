@@ -5,7 +5,6 @@ import { ArrowLeft, CheckCircle2, ShieldAlert, XCircle } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
-import { M2_FIXTURE_IDS } from '../../shared/api/milestone2Fixtures';
 import { hasCapability } from '../../shared/security/rbac';
 import {
   formatQuotedEtag,
@@ -25,39 +24,44 @@ interface KnownInputOption {
   previewValue: string;
 }
 
-const KNOWN_INPUT_OPTIONS: KnownInputOption[] = [
-  { value: '', label: 'Select existing input…', previewValue: '' },
-  {
-    value: 'row.contact_email',
-    label: 'row.contact_email (ops-contact@example.test)',
-    previewValue: 'ops-contact@example.test',
-  },
-  {
-    value: 'row.fallback_email',
-    label: 'row.fallback_email (intake-desk@example.test)',
-    previewValue: 'intake-desk@example.test',
-  },
-  {
-    value: 'row.enquiry_id',
-    label: 'row.enquiry_id (ENQ-019)',
-    previewValue: 'ENQ-019',
-  },
-  {
-    value: 'row.contact_name',
-    label: 'row.contact_name (Redacted fixture contact)',
-    previewValue: 'Redacted fixture contact',
-  },
-  {
-    value: 'row.source',
-    label: 'row.source (Inbound web)',
-    previewValue: 'Inbound web',
-  },
-  {
-    value: 'pending',
-    label: 'pending (Pending)',
-    previewValue: 'Pending',
-  },
-];
+const PREVIEW_RUN_R2411 = '00000000-0000-4000-8000-000000002411';
+const PREVIEW_APPROVAL_AP082 = '00000000-0000-4000-8000-000000004082';
+
+function buildKnownInputOptions(isPreviewMode: boolean): KnownInputOption[] {
+  return [
+    { value: '', label: 'Select existing input…', previewValue: '' },
+    {
+      value: 'row.contact_email',
+      label: isPreviewMode ? 'row.contact_email (ops-contact@example.test)' : 'row.contact_email',
+      previewValue: isPreviewMode ? 'ops-contact@example.test' : 'row.contact_email',
+    },
+    {
+      value: 'row.fallback_email',
+      label: isPreviewMode ? 'row.fallback_email (intake-desk@example.test)' : 'row.fallback_email',
+      previewValue: isPreviewMode ? 'intake-desk@example.test' : 'row.fallback_email',
+    },
+    {
+      value: 'row.enquiry_id',
+      label: isPreviewMode ? 'row.enquiry_id (ENQ-019)' : 'row.enquiry_id',
+      previewValue: isPreviewMode ? 'ENQ-019' : 'row.enquiry_id',
+    },
+    {
+      value: 'row.contact_name',
+      label: isPreviewMode ? 'row.contact_name (Redacted fixture contact)' : 'row.contact_name',
+      previewValue: isPreviewMode ? 'Redacted fixture contact' : 'row.contact_name',
+    },
+    {
+      value: 'row.source',
+      label: isPreviewMode ? 'row.source (Inbound web)' : 'row.source',
+      previewValue: isPreviewMode ? 'Inbound web' : 'row.source',
+    },
+    {
+      value: 'pending',
+      label: 'pending (Pending)',
+      previewValue: 'Pending',
+    },
+  ];
+}
 
 function shortRunCode(runId: string): string {
   return `R-${runId.slice(-4).toUpperCase()}`;
@@ -67,8 +71,9 @@ export const FormMappingPage: React.FC = () => {
   const { id: runId } = useParams<{ id: string }>();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { apiClient, activeWorkspaceId, capabilities, previewScenario } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, previewScenario } = useApp();
   const { pushToast } = useToast();
+  const knownInputOptions = useMemo(() => buildKnownInputOptions(isPreviewMode), [isPreviewMode]);
 
   const [selectedMappingId, setSelectedMappingId] = useState<string | null>(null);
   const [chosenInput, setChosenInput] = useState<string>('');
@@ -124,7 +129,7 @@ export const FormMappingPage: React.FC = () => {
     setProblem(null);
     setSubmitting(nextStatus === 'confirmed' ? 'confirm' : 'reject');
     try {
-      const known = KNOWN_INPUT_OPTIONS.find((opt) => opt.value === chosenInput);
+      const known = knownInputOptions.find((opt) => opt.value === chosenInput);
       const updated = await apiClient.updateFormMapping(
         activeWorkspaceId,
         activeMapping.id,
@@ -210,8 +215,8 @@ export const FormMappingPage: React.FC = () => {
                 variant="primary"
                 onClick={() =>
                   navigate(
-                    run.id === M2_FIXTURE_IDS.runR2411
-                      ? `/approvals/${M2_FIXTURE_IDS.approvalAp082}`
+                    isPreviewMode && run.id === PREVIEW_RUN_R2411
+                      ? `/approvals/${PREVIEW_APPROVAL_AP082}`
                       : '/approvals',
                   )
                 }
@@ -333,7 +338,7 @@ export const FormMappingPage: React.FC = () => {
                       }
                       value={chosenInput}
                       onChange={(e) => setChosenInput(e.target.value)}
-                      options={KNOWN_INPUT_OPTIONS.map((o) => ({ value: o.value, label: o.label }))}
+                      options={knownInputOptions.map((o) => ({ value: o.value, label: o.label }))}
                       disabled={!canControl}
                     />
                   </div>

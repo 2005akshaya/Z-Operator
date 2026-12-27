@@ -9,10 +9,11 @@ from typing import Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from z_operator.api.dependencies import (
     AuthSessionContext,
+    authenticate_session_on_conn,
     require_csrf,
     require_session,
     verify_origin_and_fetch_site,
@@ -76,13 +77,17 @@ def _clear_session_cookie(response: Response, settings: Settings) -> None:
     )
 
 
+def _query_user_workspaces_rows(conn: Connection, user_id: UUID) -> list[dict[str, Any]]:
+    rows = conn.execute(
+        text("SELECT * FROM zo.auth_list_user_workspaces(:uid)"),
+        {"uid": str(user_id)},
+    ).mappings().all()
+    return [dict(r) for r in rows]
+
+
 def _list_user_workspaces_rows(db: DatabaseRegistry, user_id: UUID) -> list[dict[str, Any]]:
     with db.auth_tx() as conn:
-        rows = conn.execute(
-            text("SELECT * FROM zo.auth_list_user_workspaces(:uid)"),
-            {"uid": str(user_id)},
-        ).mappings().all()
-    return [dict(r) for r in rows]
+        return _query_user_workspaces_rows(conn, user_id)
 
 
 def _row_to_workspace_dto(row: dict[str, Any]) -> WorkspaceDTO:
@@ -213,8 +218,8 @@ def login(
                 "exp": expires_at,
             },
         ).mappings().one()
+        ws_rows = _query_user_workspaces_rows(conn, user["id"])
 
-    ws_rows = _list_user_workspaces_rows(db, user["id"])
     _set_session_cookie(response, raw_session_token, settings)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
@@ -238,13 +243,16 @@ def login(
 
 @router.get("/auth/session", response_model=SessionDTO)
 def get_auth_session(
+    request: Request,
     response: Response,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
-    session: AuthSessionContext = Depends(require_session),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> SessionDTO:
     """Document 05 v1.1 Amendment A: strictly read-only authenticated CSRF & session bootstrap."""
-    ws_rows = _list_user_workspaces_rows(db, session.user_id)
+    with db.auth_tx() as conn:
+        session = authenticate_session_on_conn(conn, request=request, settings=settings)
+        ws_rows = _query_user_workspaces_rows(conn, session.user_id)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"
     response.headers["Vary"] = "Cookie, Origin"
@@ -293,8 +301,8 @@ def renew_session(
                 "rot": str(session.session_id),
             },
         ).mappings().one()
+        ws_rows = _query_user_workspaces_rows(conn, session.user_id)
 
-    ws_rows = _list_user_workspaces_rows(db, session.user_id)
     _set_session_cookie(response, raw_new_token, settings)
     response.headers["Cache-Control"] = "no-store"
     response.headers["Pragma"] = "no-cache"

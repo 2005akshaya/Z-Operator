@@ -75,12 +75,13 @@ def verify_origin_and_fetch_site(
                 )
 
 
-def require_session(
+def authenticate_session_on_conn(
+    conn: Connection,
+    *,
     request: Request,
-    settings: Settings = Depends(get_settings),
-    db: DatabaseRegistry = Depends(get_db_registry),
+    settings: Settings,
 ) -> AuthSessionContext:
-    """Validate HttpOnly session cookie against zo_auth SECURITY DEFINER lookup."""
+    """Validate HttpOnly session cookie using an already-open zo_auth transaction."""
     raw_token = request.cookies.get(settings.zo_cookie_name)
     if not raw_token:
         raise ApiProblem(
@@ -91,11 +92,10 @@ def require_session(
         )
 
     token_hash = sha256_bytes(raw_token)
-    with db.auth_tx() as conn:
-        row = conn.execute(
-            text("SELECT * FROM zo.auth_get_session_by_token_hash(:th)"),
-            {"th": token_hash},
-        ).mappings().first()
+    row = conn.execute(
+        text("SELECT * FROM zo.auth_get_session_by_token_hash(:th)"),
+        {"th": token_hash},
+    ).mappings().first()
 
     if row is None:
         raise ApiProblem(
@@ -134,6 +134,16 @@ def require_session(
     )
 
 
+def require_session(
+    request: Request,
+    settings: Settings = Depends(get_settings),
+    db: DatabaseRegistry = Depends(get_db_registry),
+) -> AuthSessionContext:
+    """Validate HttpOnly session cookie against zo_auth SECURITY DEFINER lookup."""
+    with db.auth_tx() as conn:
+        return authenticate_session_on_conn(conn, request=request, settings=settings)
+
+
 def require_csrf(
     request: Request,
     session: AuthSessionContext = Depends(require_session),
@@ -151,23 +161,13 @@ def require_csrf(
     return session
 
 
-def _resolve_workspace_principal(
+def _resolve_workspace_principal_from_member_row(
     *,
     workspace_id: UUID,
     session: AuthSessionContext,
+    member_row: Any,
     db: DatabaseRegistry,
 ) -> WorkspacePrincipal:
-    """Resolve active workspace membership and server-authoritative capabilities.
-
-    - Non-member or foreign workspace -> 404 NOT_FOUND (zero existence disclosure)
-    - Suspended or revoked membership -> 403 SCOPE_DENIED
-    """
-    with db.auth_tx() as conn:
-        member_row = conn.execute(
-            text("SELECT member_id, status FROM zo.auth_resolve_member(:uid, :wsid)"),
-            {"uid": str(session.user_id), "wsid": str(workspace_id)},
-        ).mappings().first()
-
     if member_row is None:
         raise ApiProblem(
             status=404,
@@ -209,20 +209,75 @@ def _resolve_workspace_principal(
     )
 
 
+def _resolve_workspace_principal(
+    *,
+    workspace_id: UUID,
+    session: AuthSessionContext,
+    db: DatabaseRegistry,
+) -> WorkspacePrincipal:
+    """Resolve active workspace membership and server-authoritative capabilities."""
+    with db.auth_tx() as conn:
+        member_row = conn.execute(
+            text("SELECT member_id, status FROM zo.auth_resolve_member(:uid, :wsid)"),
+            {"uid": str(session.user_id), "wsid": str(workspace_id)},
+        ).mappings().first()
+
+    return _resolve_workspace_principal_from_member_row(
+        workspace_id=workspace_id,
+        session=session,
+        member_row=member_row,
+        db=db,
+    )
+
+
 def require_workspace_member(
     workspace_id: UUID,
-    session: AuthSessionContext = Depends(require_session),
+    request: Request,
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> WorkspacePrincipal:
-    return _resolve_workspace_principal(workspace_id=workspace_id, session=session, db=db)
+    # Single zo_auth transaction resolves both session cookie and workspace membership
+    with db.auth_tx() as conn:
+        session = authenticate_session_on_conn(conn, request=request, settings=settings)
+        member_row = conn.execute(
+            text("SELECT member_id, status FROM zo.auth_resolve_member(:uid, :wsid)"),
+            {"uid": str(session.user_id), "wsid": str(workspace_id)},
+        ).mappings().first()
+    return _resolve_workspace_principal_from_member_row(
+        workspace_id=workspace_id,
+        session=session,
+        member_row=member_row,
+        db=db,
+    )
 
 
 def require_workspace_member_csrf(
     workspace_id: UUID,
-    session: AuthSessionContext = Depends(require_csrf),
+    request: Request,
+    _origin_ok: None = Depends(verify_origin_and_fetch_site),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> WorkspacePrincipal:
-    return _resolve_workspace_principal(workspace_id=workspace_id, session=session, db=db)
+    with db.auth_tx() as conn:
+        session = authenticate_session_on_conn(conn, request=request, settings=settings)
+        provided = request.headers.get("x-csrf-token")
+        if not verify_csrf_token(session.csrf_hash, provided):
+            raise ApiProblem(
+                status=403,
+                code="CSRF_INVALID",
+                title="CSRF token invalid",
+                detail="A valid X-CSRF-Token header bound to the active session is required.",
+            )
+        member_row = conn.execute(
+            text("SELECT member_id, status FROM zo.auth_resolve_member(:uid, :wsid)"),
+            {"uid": str(session.user_id), "wsid": str(workspace_id)},
+        ).mappings().first()
+    return _resolve_workspace_principal_from_member_row(
+        workspace_id=workspace_id,
+        session=session,
+        member_row=member_row,
+        db=db,
+    )
 
 
 def require_capability(principal: WorkspacePrincipal, *any_of: str) -> None:

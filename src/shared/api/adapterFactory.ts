@@ -1,5 +1,4 @@
 import type { ApiClient, ApiMode } from './client';
-import { FixtureApiClient } from './fixtureClient';
 import { HttpApiClient } from './httpClient';
 import {
   FixtureEventStream,
@@ -62,21 +61,31 @@ export function resolveInitialApiMode(): ApiMode {
   return 'fixture';
 }
 
-export function createApiAdapterBundle(mode: ApiMode = resolveInitialApiMode()): ApiAdapterBundle {
-  const effectiveMode: ApiMode = isProductionApiMode() ? 'http' : mode;
+/**
+ * Synchronous HTTP adapter constructor — zero dependency on synthetic fixture bundles.
+ */
+export function createHttpAdapterBundle(): ApiAdapterBundle {
   const apiBaseUrl = (import.meta.env.VITE_API_BASE_URL as string | undefined) ?? '';
+  const apiClient = new HttpApiClient(apiBaseUrl);
+  const eventStream = new HttpWebSocketEventStream(apiClient, resolveWsBaseUrl(apiBaseUrl));
+  return {
+    mode: 'http',
+    apiClient,
+    eventStream,
+    apiBaseUrl,
+  };
+}
 
+/**
+ * Lazily loads the synthetic FixtureApiClient chunk only when development preview mode is active,
+ * keeping production HTTP startup free of the ~240 kB fixture payload.
+ */
+export async function loadApiAdapterBundle(mode: ApiMode = resolveInitialApiMode()): Promise<ApiAdapterBundle> {
+  const effectiveMode: ApiMode = isProductionApiMode() ? 'http' : mode;
   if (effectiveMode === 'http') {
-    const apiClient = new HttpApiClient(apiBaseUrl);
-    const eventStream = new HttpWebSocketEventStream(apiClient, resolveWsBaseUrl(apiBaseUrl));
-    return {
-      mode: 'http',
-      apiClient,
-      eventStream,
-      apiBaseUrl,
-    };
+    return createHttpAdapterBundle();
   }
-
+  const { FixtureApiClient } = await import('./fixtureClient');
   const apiClient = new FixtureApiClient({ latencyMs: 110, initialAuthenticated: true });
   const eventStream = new FixtureEventStream();
   return {

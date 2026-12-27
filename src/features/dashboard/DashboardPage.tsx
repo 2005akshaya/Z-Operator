@@ -5,12 +5,14 @@ import { AlertCircle, ArrowRight, Plus } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
-import {
-  DASHBOARD_ACTIVITY_BY_PERIOD,
-  INITIAL_ATTENTION_ITEMS,
-} from '../../shared/api/milestone2Fixtures';
 import { hasCapability } from '../../shared/security/rbac';
-import { formatTimestamp } from '../../shared/types/contracts';
+import {
+  formatTimestamp,
+  type AttentionItem,
+  type Dashboard,
+  type Run,
+  type RunActivityDay,
+} from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import {
   Banner,
@@ -34,6 +36,116 @@ const PERIOD_LABELS: Record<PeriodKey, string> = {
   '1d': 'Today',
 };
 
+const PREVIEW_NORTHSTAR_WS_ID = '00000000-0000-4000-8000-000000000101';
+const PREVIEW_APPROVAL_AP082 = '00000000-0000-4000-8000-000000004082';
+
+const PREVIEW_ACTIVITY_BY_PERIOD: Record<PeriodKey, RunActivityDay[]> = {
+  '7d': [
+    { day: 'Mon', completed: 2, other: 1 },
+    { day: 'Tue', completed: 3, other: 0 },
+    { day: 'Wed', completed: 2, other: 1 },
+    { day: 'Thu', completed: 4, other: 1 },
+    { day: 'Fri', completed: 2, other: 1 },
+    { day: 'Sat', completed: 3, other: 1 },
+    { day: 'Sun', completed: 2, other: 1 },
+  ],
+  '30d': [
+    { day: 'Wk 1', completed: 14, other: 3 },
+    { day: 'Wk 2', completed: 19, other: 4 },
+    { day: 'Wk 3', completed: 16, other: 2 },
+    { day: 'Wk 4', completed: 20, other: 4 },
+  ],
+  '1d': [
+    { day: '08:00', completed: 1, other: 0 },
+    { day: '10:00', completed: 2, other: 1 },
+    { day: '12:00', completed: 1, other: 2 },
+  ],
+};
+
+const PREVIEW_ATTENTION_ITEMS: Record<string, AttentionItem[]> = {
+  [PREVIEW_NORTHSTAR_WS_ID]: [
+    {
+      id: 'att-ap082',
+      title: 'CRM update approval',
+      detail: 'Expires in 4m 28s',
+      tone: 'warning',
+      route: `/approvals/${PREVIEW_APPROVAL_AP082}`,
+    },
+    {
+      id: 'att-exc018',
+      title: 'Invoice row 018',
+      detail: 'Missing supplier ID',
+      tone: 'warning',
+      route: '/exceptions',
+    },
+    {
+      id: 'att-runner',
+      title: 'Browser runner',
+      detail: 'Reconnecting · last seen 12s ago',
+      tone: 'info',
+      route: '/connections',
+    },
+  ],
+};
+
+function computeRealRunActivity(dashboard: Dashboard, period: PeriodKey, runs: Run[]): RunActivityDay[] {
+  const totalRuns = Object.values(dashboard.counts).reduce((a, b) => a + b, 0);
+  if (totalRuns === 0) return [];
+
+  if (runs.length === 0) {
+    const completed = dashboard.counts.completed ?? 0;
+    const other = Math.max(0, totalRuns - completed);
+    return [{ day: PERIOD_LABELS[period], completed, other }];
+  }
+
+  const buckets = new Map<string, { completed: number; other: number }>();
+  for (const r of runs) {
+    const dt = new Date(r.created_at ?? r.updated_at);
+    let label: string;
+    if (Number.isNaN(dt.getTime())) {
+      label = 'Recent';
+    } else if (period === '1d') {
+      label = `${String(dt.getHours()).padStart(2, '0')}:00`;
+    } else {
+      label = dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    }
+    const existing = buckets.get(label) ?? { completed: 0, other: 0 };
+    if (r.status === 'completed') {
+      existing.completed += 1;
+    } else {
+      existing.other += 1;
+    }
+    buckets.set(label, existing);
+  }
+  return Array.from(buckets.entries())
+    .reverse()
+    .slice(-7)
+    .map(([day, counts]) => ({ day, ...counts }));
+}
+
+function computeRealAttentionItems(dashboard: Dashboard): AttentionItem[] {
+  const items: AttentionItem[] = [];
+  if (dashboard.pending_approvals > 0) {
+    items.push({
+      id: 'pending-approvals',
+      title: `${dashboard.pending_approvals} pending ${dashboard.pending_approvals === 1 ? 'approval' : 'approvals'}`,
+      detail: 'Sensitive actions awaiting assigned approver review',
+      tone: 'warning',
+      route: '/approvals',
+    });
+  }
+  if (dashboard.open_exceptions > 0) {
+    items.push({
+      id: 'open-exceptions',
+      title: `${dashboard.open_exceptions} open ${dashboard.open_exceptions === 1 ? 'exception' : 'exceptions'}`,
+      detail: 'Inspect or reconcile paused and failed run items',
+      tone: 'danger',
+      route: '/exceptions',
+    });
+  }
+  return items;
+}
+
 /**
  * Screen D01: Operations overview (/dashboard) — Visual reference Frame M02.
  */
@@ -43,6 +155,7 @@ export const DashboardPage: React.FC = () => {
   const [period, setPeriod] = useState<PeriodKey>('7d');
 
   const canCreateTask = hasCapability(capabilities, 'task.write');
+  const canManageMembers = hasCapability(capabilities, 'members.manage');
 
   const dashboardQuery = useQuery({
     queryKey: ['dashboard', activeWorkspaceId, period],
@@ -50,21 +163,18 @@ export const DashboardPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId),
   });
 
-  const runsQuery = useQuery({
-    queryKey: ['runs', activeWorkspaceId, 'dashboard-recent'],
-    queryFn: () => apiClient.listRuns(activeWorkspaceId!, { limit: 10 }),
-    enabled: Boolean(activeWorkspaceId),
-  });
-
   const dashboard = dashboardQuery.data;
-  const recentRuns = runsQuery.data?.items ?? dashboard?.recent_runs ?? [];
+  const recentRuns = useMemo(() => dashboard?.recent_runs ?? [], [dashboard?.recent_runs]);
 
   const activitySeries = useMemo(() => {
-    if (!dashboard || Object.values(dashboard.counts).reduce((a, b) => a + b, 0) === 0) {
-      return [];
+    if (!dashboard) return [];
+    const sum = Object.values(dashboard.counts).reduce((a, b) => a + b, 0);
+    if (sum === 0) return [];
+    if (isPreviewMode) {
+      return PREVIEW_ACTIVITY_BY_PERIOD[period];
     }
-    return DASHBOARD_ACTIVITY_BY_PERIOD[period];
-  }, [dashboard, period]);
+    return computeRealRunActivity(dashboard, period, recentRuns);
+  }, [dashboard, isPreviewMode, period, recentRuns]);
 
   const maxActivity = useMemo(() => {
     if (activitySeries.length === 0) return 1;
@@ -74,8 +184,11 @@ export const DashboardPage: React.FC = () => {
   const attentionItems = useMemo(() => {
     if (!activeWorkspaceId || !dashboard) return [];
     if (dashboard.pending_approvals === 0 && dashboard.open_exceptions === 0) return [];
-    return INITIAL_ATTENTION_ITEMS[activeWorkspaceId] ?? [];
-  }, [activeWorkspaceId, dashboard]);
+    if (isPreviewMode) {
+      return PREVIEW_ATTENTION_ITEMS[activeWorkspaceId] ?? [];
+    }
+    return computeRealAttentionItems(dashboard);
+  }, [activeWorkspaceId, dashboard, isPreviewMode]);
 
   const quotaExhausted = useMemo(
     () => (dashboard?.quota ?? []).some((q) => Number(q.consumed) >= Number(q.hard_limit)),
@@ -141,12 +254,27 @@ export const DashboardPage: React.FC = () => {
         }
       />
 
+      {!isPreviewMode && canManageMembers && !canCreateTask && (
+        <Banner
+          tone="info"
+          title="Governance-only role active"
+          description="Separation of duties is active: Owner and Admin roles manage governance without implicit execution privileges. Assign the Operator or Workflow Editor role in Team & permissions to create tasks and workflows."
+          action={
+            <Link
+              to="/settings/team"
+              className="inline-flex items-center rounded-lg border border-[#245B9B]/30 bg-white px-3 py-1.5 text-[12px] font-medium text-[#245B9B] hover:bg-[#E7F0FC]"
+            >
+              Assign operational roles
+            </Link>
+          }
+        />
+      )}
+
       {dashboardQuery.error && isApiError(dashboardQuery.error) && (
         <InlineProblem
           problem={dashboardQuery.error.problem}
           onRetry={() => {
             void dashboardQuery.refetch();
-            void runsQuery.refetch();
           }}
         />
       )}
@@ -352,15 +480,17 @@ export const DashboardPage: React.FC = () => {
               Select a run to inspect live redacted views, verification checks, and safe controls.
             </p>
           </div>
-          <Link
-            to="/runs"
-            className="text-[13px] font-medium text-[#007C76] hover:text-[#00645F] hover:underline whitespace-nowrap"
-          >
-            View all runs
-          </Link>
+          {hasCapability(capabilities, 'run.read') && (
+            <Link
+              to="/runs"
+              className="text-[13px] font-medium text-[#007C76] hover:text-[#00645F] hover:underline whitespace-nowrap"
+            >
+              View all runs
+            </Link>
+          )}
         </div>
 
-        {runsQuery.isLoading ? (
+        {dashboardQuery.isLoading ? (
           <div className="p-5 space-y-2.5">
             <SkeletonBlock className="h-11" />
             <SkeletonBlock className="h-11" />

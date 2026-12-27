@@ -12,7 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import text
 from starlette.concurrency import run_in_threadpool
 
-from z_operator.api.dependencies import require_csrf, require_session, require_workspace_member_csrf, verify_origin_and_fetch_site
+from z_operator.api.dependencies import require_workspace_member_csrf
 from z_operator.api.errors import ApiProblem
 from z_operator.api.routes.devices_runner import _authenticate_device_token, persist_runner_connection_message
 from z_operator.api.security import canonical_json_sha256, generate_opaque_token, sha256_bytes
@@ -49,9 +49,8 @@ def create_stream_ticket(
                              detail="R1 connection tickets cannot grant run or session authority.")
         transaction = db.worker_tx(workspace_id=workspace_id)
     else:
-        verify_origin_and_fetch_site(request, settings)
-        session = require_csrf(request, require_session(request, settings, db), None)
-        principal = require_workspace_member_csrf(workspace_id, session, db)
+        principal = require_workspace_member_csrf(workspace_id, request, None, settings, db)
+        session = principal.session
         member_id = principal.member_id
         transaction = db.tenant_tx(workspace_id=workspace_id, member_id=member_id, user_id=session.user_id)
 

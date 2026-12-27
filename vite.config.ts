@@ -40,6 +40,7 @@ export default defineConfig(() => {
             groups: [
               { name: 'react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler|react-router|react-router-dom)[\\/]/ },
               { name: 'validation', test: /[\\/]node_modules[\\/]zod[\\/]/ },
+              { name: 'contracts', test: /[\\/]shared[\\/](types[\\/]|security[\\/]|api[\\/]client\.ts$)/ },
               { name: 'fixtures', test: /[\\/]shared[\\/]api[\\/](fixtureClient|fixtureData|milestone\dFixtures)\.ts$/ },
             ],
           },
