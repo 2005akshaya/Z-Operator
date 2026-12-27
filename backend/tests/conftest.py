@@ -23,7 +23,17 @@ if any(browser_cache.glob("chromium-*")):
 
 @pytest.fixture(scope="session")
 def test_settings() -> Settings:
+    pg_port_override = os.environ.get("ZO_PG_PORT_OVERRIDE", "").strip()
     load_dotenv(ENV_PATH, override=True)
+    if pg_port_override.isdigit():
+        for key in (
+            "ZO_TEST_DB_MIGRATOR_URL",
+            "ZO_TEST_DB_API_URL",
+            "ZO_TEST_DB_AUTH_URL",
+            "ZO_TEST_DB_WORKER_URL",
+        ):
+            if key in os.environ:
+                os.environ[key] = os.environ[key].replace("@127.0.0.1:5432/", f"@127.0.0.1:{pg_port_override}/")
     # Point runtime DB URLs at isolated z_operator_test
     os.environ["ZO_ENV"] = "test"
     os.environ["ZO_ALLOW_SYNTHETIC_ADAPTERS"] = "true"

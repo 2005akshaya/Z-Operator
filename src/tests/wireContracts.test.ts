@@ -76,7 +76,11 @@ describe('HTTP projections for populated responses', () => {
     expect(body()).toEqual({
       dataset_id: id,
       format: 'csv',
-      parameters: { format: 'csv', fields: [{ key: 'total', label: 'total', type: 'string', required: true }] },
+      parameters: {
+        format: 'csv',
+        fields: [{ key: 'total', label: 'total', type: 'string', required: true }],
+        filters: { include_verification_summary: true },
+      },
     });
   });
   it('rechecks verification without treating an empty check page as success', async () => {

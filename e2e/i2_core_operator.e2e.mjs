@@ -2,7 +2,7 @@
  * Phase 8 I2 — Core Operator Live Full-Stack Integration
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api & WS proxy -> FastAPI + Standalone Worker + Playwright R1 -> PostgreSQL 16.8
  */
-import { startPreview, waitForUrl } from './integrationStartup.mjs';
+import { applyPgPortOverride, startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -93,10 +93,10 @@ async function main() {
     ZO_R1_FIXTURE_PORT: String(crmPort),
     ZO_ALLOWED_ORIGINS: webOrigin,
     PLAYWRIGHT_BROWSERS_PATH: path.join(BACKEND_DIR, 'data', 'playwright'),
-    ZO_DB_MIGRATOR_URL: envFromFile.ZO_TEST_DB_MIGRATOR_URL,
-    ZO_DB_API_URL: envFromFile.ZO_TEST_DB_API_URL,
-    ZO_DB_AUTH_URL: envFromFile.ZO_TEST_DB_AUTH_URL,
-    ZO_DB_WORKER_URL: envFromFile.ZO_TEST_DB_WORKER_URL,
+    ZO_DB_MIGRATOR_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_MIGRATOR_URL),
+    ZO_DB_API_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_API_URL),
+    ZO_DB_AUTH_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_AUTH_URL),
+    ZO_DB_WORKER_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_WORKER_URL),
   };
 
   const apiProc = spawn(
@@ -423,14 +423,38 @@ async function main() {
     );
     results.xlsxAndCsvBinaryDownloads = 'passed';
 
-    // 5. Render live React operator views against real backend with zero pageerror and zero fixture toolbar
+    // 5. Render live React operator views against real backend with zero pageerror, zero contract failures, and zero fixture toolbar
     const serverErrors = [];
     page.on('response', (res) => {
       const { pathname } = new URL(res.url());
-      if (pathname.startsWith('/api/v1/') && res.status() >= 500) serverErrors.push(`${res.status()} ${pathname}`);
+      if (pathname.startsWith('/api/v1/') && res.status() >= 400) {
+        serverErrors.push(`${res.status()} ${pathname}`);
+      }
     });
-    for (const route of ['/dashboard', `/runs/${core.runId}`, '/datasets', '/reports']) {
+    const coreRouteChecks = [
+      { route: '/dashboard', heading: /Operations overview/i },
+      { route: '/tasks', heading: /Tasks/i },
+      { route: `/runs/${core.runId}`, heading: /Live run|Run/i },
+      { route: `/runs/${core.runId}/verification`, heading: /Verification/i },
+      { route: `/runs/${core.runId}/mappings`, heading: /Form|mapping/i },
+      { route: '/datasets', heading: /I2 Pending CRM Enquiries|Datasets|Extracted/i },
+      { route: `/datasets/${core.datasetId}`, heading: /I2 Pending CRM Enquiries|Datasets|Extracted/i },
+      { route: '/reports', heading: /Report generation|Reports/i },
+      { route: `/history/${core.runId}`, heading: /Execution history|History|Replay/i },
+    ];
+    for (const { route, heading } of coreRouteChecks) {
       await page.goto(`${webOrigin}${route}`, { waitUntil: 'networkidle' });
+      await page.getByRole('heading', { level: 1, name: heading }).first().waitFor({
+        state: 'visible',
+        timeout: 15_000,
+      });
+      const visibleText = await page.locator('body').innerText();
+      assert(
+        !/Response contract validation failed|INTERNAL_ERROR|Page not found|Permission required|Something went wrong/i.test(
+          visibleText,
+        ),
+        `Visible error/contract failure on ${route}: ${visibleText.slice(0, 400)}`,
+      );
       if (route === '/datasets') {
         for (const key of core.rowKeys) {
           await page.getByRole('cell', { name: key, exact: true }).first().waitFor({ state: 'visible' });

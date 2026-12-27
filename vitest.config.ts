@@ -14,6 +14,9 @@ export default defineConfig({
     globals: true,
     setupFiles: ['./src/tests/setup.ts'],
     include: ['src/tests/**/*.test.{ts,tsx}'],
+    env: {
+      VITE_API_MODE: 'fixture',
+    },
     maxWorkers: 2,
     testTimeout: 15000,
   },

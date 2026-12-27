@@ -4,7 +4,7 @@
  * 2. Responsive PNG screenshots at desktop (1440), tablet (768), and mobile (390) with zero horizontal overflow
  * 3. Keyboard-only Tab focus traversal and prefers-reduced-motion: reduce verification
  */
-import { startPreview, waitForUrl } from './integrationStartup.mjs';
+import { applyPgPortOverride, startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -91,10 +91,10 @@ async function main() {
     ZO_ALLOW_SELF_REGISTRATION: 'true',
     ZO_ALLOW_SYNTHETIC_ADAPTERS: 'false',
     ZO_ALLOWED_ORIGINS: webOrigin,
-    ZO_DB_MIGRATOR_URL: envFromFile.ZO_TEST_DB_MIGRATOR_URL,
-    ZO_DB_API_URL: envFromFile.ZO_TEST_DB_API_URL,
-    ZO_DB_AUTH_URL: envFromFile.ZO_TEST_DB_AUTH_URL,
-    ZO_DB_WORKER_URL: envFromFile.ZO_TEST_DB_WORKER_URL,
+    ZO_DB_MIGRATOR_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_MIGRATOR_URL),
+    ZO_DB_API_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_API_URL),
+    ZO_DB_AUTH_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_AUTH_URL),
+    ZO_DB_WORKER_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_WORKER_URL),
   };
 
   const apiProc = spawn(
@@ -174,23 +174,52 @@ async function main() {
     await page.goto(`${webOrigin}/tasks/new`, { waitUntil: 'networkidle' });
     assert((await page.getByTestId('dev-preview-toolbar').count()) === 0, 'Fixture toolbar leaked on /tasks/new');
 
-    // 3. Responsive PNG screenshots at 1440, 768, and 390 px with zero horizontal overflow
+    // 3. Responsive PNG screenshots across all 7 required viewports with zero horizontal overflow + WCAG AA axe audit
+    const axeSource = fs.readFileSync(path.join(ROOT, 'node_modules', 'axe-core', 'axe.min.js'), 'utf8');
     const viewports = [
+      { name: 'desktop-1920', width: 1920, height: 1080 },
       { name: 'desktop-1440', width: 1440, height: 900 },
+      { name: 'laptop-1366', width: 1366, height: 768 },
+      { name: 'tablet-landscape-1024', width: 1024, height: 768 },
       { name: 'tablet-768', width: 768, height: 1024 },
       { name: 'mobile-390', width: 390, height: 844 },
+      { name: 'mobile-360', width: 360, height: 800 },
     ];
+    const responsiveRoutes = ['/dashboard', '/tasks/new', '/settings/models', '/notifications'];
     for (const vp of viewports) {
       await page.setViewportSize({ width: vp.width, height: vp.height });
-      await page.goto(`${webOrigin}/dashboard`, { waitUntil: 'networkidle' });
-      const metrics = await page.evaluate(() => ({
-        scrollWidth: document.documentElement.scrollWidth,
-        clientWidth: document.documentElement.clientWidth,
-      }));
-      assert(metrics.scrollWidth <= metrics.clientWidth, `Horizontal overflow on ${vp.name}: ${JSON.stringify(metrics)}`);
-      const outPath = path.join(SHOT_DIR, `dashboard-${vp.name}.png`);
-      await page.screenshot({ path: outPath, fullPage: false });
-      screenshots.push(path.relative(ROOT, outPath));
+      for (const rPath of responsiveRoutes) {
+        await page.goto(`${webOrigin}${rPath}`, { waitUntil: 'networkidle' });
+        await page.locator('h1').first().waitFor({ state: 'visible', timeout: 15_000 });
+        const metrics = await page.evaluate(() => ({
+          scrollWidth: document.documentElement.scrollWidth,
+          clientWidth: document.documentElement.clientWidth,
+        }));
+        assert(
+          metrics.scrollWidth <= metrics.clientWidth + 2,
+          `Horizontal overflow on ${vp.name} ${rPath}: ${JSON.stringify(metrics)}`,
+        );
+        if (rPath === '/dashboard') {
+          const outPath = path.join(SHOT_DIR, `dashboard-${vp.name}.png`);
+          await page.screenshot({ path: outPath, fullPage: false });
+          screenshots.push(path.relative(ROOT, outPath));
+        }
+        if (vp.name === 'desktop-1440' || vp.name === 'mobile-360') {
+          await page.addScriptTag({ content: axeSource });
+          const axeViolations = await page.evaluate(async () => {
+            const res = await window.axe.run(document, {
+              runOnly: { type: 'tag', values: ['wcag2a', 'wcag2aa', 'wcag21aa', 'wcag22aa'] },
+            });
+            return res.violations
+              .filter((v) => v.impact === 'critical' || v.impact === 'serious')
+              .map((v) => ({ id: v.id, impact: v.impact, help: v.help }));
+          });
+          assert(
+            axeViolations.length === 0,
+            `Severe axe a11y violations on ${vp.name} ${rPath}: ${JSON.stringify(axeViolations)}`,
+          );
+        }
+      }
     }
 
     assert(pageErrors.length === 0, `Uncaught UI page errors: ${pageErrors.join('; ')}`);

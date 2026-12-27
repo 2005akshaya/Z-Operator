@@ -2,7 +2,7 @@
  * Phase 8 I1 — Live Foundation End-to-End Verification
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api proxy -> FastAPI -> Real PostgreSQL 16.8 (z_operator_test)
  */
-import { startPreview, waitForUrl } from './integrationStartup.mjs';
+import { applyPgPortOverride, startPreview, waitForUrl } from './integrationStartup.mjs';
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -89,10 +89,10 @@ async function main() {
     ZO_ALLOW_SELF_REGISTRATION: 'true',
     ZO_ALLOW_SYNTHETIC_ADAPTERS: 'false',
     ZO_ALLOWED_ORIGINS: webOrigin,
-    ZO_DB_MIGRATOR_URL: envFromFile.ZO_TEST_DB_MIGRATOR_URL,
-    ZO_DB_API_URL: envFromFile.ZO_TEST_DB_API_URL,
-    ZO_DB_AUTH_URL: envFromFile.ZO_TEST_DB_AUTH_URL,
-    ZO_DB_WORKER_URL: envFromFile.ZO_TEST_DB_WORKER_URL,
+    ZO_DB_MIGRATOR_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_MIGRATOR_URL),
+    ZO_DB_API_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_API_URL),
+    ZO_DB_AUTH_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_AUTH_URL),
+    ZO_DB_WORKER_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_WORKER_URL),
   };
 
   const apiProc = spawn(
@@ -126,7 +126,43 @@ async function main() {
     assert((await pageA.getByTestId('dev-preview-toolbar').count()) === 0, 'dev-preview-toolbar must not render in HTTP mode');
     results.noFixtureFallback = 'passed';
 
-    // 2. Live registration over same-origin Vite proxy -> FastAPI -> PostgreSQL
+    // 2. Live registration over same-origin Vite proxy -> FastAPI -> PostgreSQL (API + real browser UI form TEST-01)
+    const uiEmail = `i1-ui-reg-${suffix}@zoperator.dev`;
+    await pageA.goto(`${webOrigin}/auth/register`, { waitUntil: 'networkidle' });
+    // Verify HTTP mode empty defaults + validator-compatible placeholder + 12-128 char policy
+    assert((await pageA.getByLabel('Full name').inputValue()) === '', 'Register name should start empty in HTTP mode');
+    assert((await pageA.getByLabel('Work email').inputValue()) === '', 'Register email should start empty in HTTP mode');
+    assert(
+      (await pageA.getByLabel('Work email').getAttribute('placeholder')) === 'name@company.com',
+      'Register email placeholder must be validator-compatible in HTTP mode',
+    );
+    // Negative UI validation check: .test domain + <12 char password
+    await pageA.getByLabel('Full name').fill('I1 UI User');
+    await pageA.getByLabel('Work email').fill('operator@example.test');
+    await pageA.getByLabel(/^password/i).fill('short123');
+    await pageA.getByRole('button', { name: 'Create account' }).click();
+    const regValidationText = await pageA.locator('body').innerText();
+    assert(/reserved|domain|valid email/i.test(regValidationText), 'Expected .test email validation message on register form');
+    assert(/12/i.test(regValidationText), 'Expected 12-character password policy message on register form');
+
+    // Correcting email clears email error while preserving password error until fixed (AUTH-03)
+    await pageA.getByLabel('Work email').fill(uiEmail);
+    const afterEmailFixText = await pageA.locator('body').innerText();
+    assert(!/reserved/i.test(afterEmailFixText), 'Stale email validation error remained after correcting email');
+    assert(/12/i.test(afterEmailFixText), 'Unrelated password validation error should remain until password is fixed');
+
+    // Complete real UI registration form submission
+    await pageA.getByLabel(/^password/i).fill(password);
+    const [regUiResp] = await Promise.all([
+      pageA.waitForResponse((r) => r.url().includes('/api/v1/auth/register') && r.request().method() === 'POST'),
+      pageA.getByRole('button', { name: 'Create account' }).click(),
+    ]);
+    assert(regUiResp.status() === 202, `Expected 202 from UI registration form, got ${regUiResp.status()}`);
+    await pageA.getByText(/Registration request received/i).waitFor({ state: 'visible', timeout: 10_000 });
+    await pageA.getByRole('button', { name: 'Continue to sign in' }).click();
+    await pageA.waitForURL(/\/auth\/login/, { timeout: 10_000 });
+    results.uiRegistrationFormAndValidation = 'passed';
+
     const regA = await pageA.evaluate(
       async ({ email, pwd }) => {
         const res = await fetch('/api/v1/auth/register', {

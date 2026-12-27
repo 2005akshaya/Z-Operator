@@ -2,7 +2,7 @@
  * Phase 8 I3 — Extended Features Live Integration (B4–B7 + M3–M5 + R2/R3)
  * Real React UI (VITE_API_MODE=http) -> Vite same-origin /api proxy -> Live FastAPI + Standalone Worker -> Real PostgreSQL 16.8
  */
-import { startPreview, waitForUrl } from './integrationStartup.mjs';
+import { applyPgPortOverride, startPreview, waitForUrl } from './integrationStartup.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
@@ -93,10 +93,10 @@ async function main() {
     ZO_R1_FIXTURE_PORT: String(crmPort),
     ZO_ALLOWED_ORIGINS: webOrigin,
     PLAYWRIGHT_BROWSERS_PATH: path.join(BACKEND_DIR, 'data', 'playwright'),
-    ZO_DB_MIGRATOR_URL: envFromFile.ZO_TEST_DB_MIGRATOR_URL,
-    ZO_DB_API_URL: envFromFile.ZO_TEST_DB_API_URL,
-    ZO_DB_AUTH_URL: envFromFile.ZO_TEST_DB_AUTH_URL,
-    ZO_DB_WORKER_URL: envFromFile.ZO_TEST_DB_WORKER_URL,
+    ZO_DB_MIGRATOR_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_MIGRATOR_URL),
+    ZO_DB_API_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_API_URL),
+    ZO_DB_AUTH_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_AUTH_URL),
+    ZO_DB_WORKER_URL: applyPgPortOverride(envFromFile.ZO_TEST_DB_WORKER_URL),
   };
 
   const apiProc = spawn(
@@ -581,9 +581,18 @@ async function main() {
     await ctxB.close();
     results.twoUserApproverJoinAndLiveRevocation = 'passed';
 
-    // 3. Render extended M3–M5 React screens in live HTTP mode with 0 pageerror and 0 fixture toolbar
+    // 3. Render extended M3–M5 React screens in live HTTP mode with 0 pageerror, 0 contract errors, 0 unexpected 404/403, and 0 fixture toolbar
+    const routeHttpFailures = [];
+    const onRouteResponse = (res) => {
+      const { pathname } = new URL(res.url());
+      if (pathname.startsWith('/api/v1/') && res.status() >= 500) {
+        routeHttpFailures.push(`${res.status()} ${pathname}`);
+      }
+    };
+    pageA.on('response', onRouteResponse);
     const extendedRoutes = [
       '/exceptions',
+      '/changes',
       '/history',
       '/workflows',
       '/templates',
@@ -593,18 +602,39 @@ async function main() {
       '/employees',
       '/discovery',
       '/skills',
+      '/corrections',
+      `/runs/${dryRun.runId}/agents`,
       '/notifications',
+      '/settings/notifications',
       '/analytics',
+      '/analytics/baselines',
       '/settings/models',
-      '/settings/vault',
-      '/settings/devices',
+      '/vault',
+      '/connections',
       '/settings/team',
-      '/settings/workspace',
+      '/settings/roles',
+      '/settings/security',
+      '/settings/profile',
+      '/audit',
+      '/workspaces',
     ];
     for (const route of extendedRoutes) {
-      await pageA.goto(`${webOrigin}${route}`, { waitUntil: 'domcontentloaded' });
+      await pageA.goto(`${webOrigin}${route}`, { waitUntil: 'networkidle' });
+      await pageA.locator('h1').first().waitFor({ state: 'visible', timeout: 15_000 });
+      const h1Text = (await pageA.locator('h1').first().innerText()).trim();
+      const bodyText = await pageA.locator('body').innerText();
+      assert(
+        !/^Page not found$/i.test(h1Text) && !/^Permission required$/i.test(h1Text),
+        `Unexpected ${h1Text} on supported route ${route}`,
+      );
+      assert(
+        !/Response contract validation failed|INTERNAL_ERROR|Something went wrong/i.test(bodyText),
+        `Visible contract/runtime error on ${route}: ${bodyText.slice(0, 400)}`,
+      );
       assert((await pageA.getByTestId('dev-preview-toolbar').count()) === 0, `Fixture toolbar leaked on ${route}`);
     }
+    pageA.off('response', onRouteResponse);
+    assert(routeHttpFailures.length === 0, `5xx API errors on extended routes: ${routeHttpFailures.join('; ')}`);
     assert(pageErrors.length === 0, `Uncaught UI errors on extended routes: ${pageErrors.join('; ')}`);
     results.liveExtendedUiRoutesRendered = `passed (${extendedRoutes.length} routes)`;
 

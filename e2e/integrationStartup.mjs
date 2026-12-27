@@ -2,6 +2,12 @@ import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+export function applyPgPortOverride(url) {
+  const port = (process.env.ZO_PG_PORT_OVERRIDE || '').trim();
+  if (!url || !/^\d+$/.test(port)) return url;
+  return url.replace('@127.0.0.1:5432/', `@127.0.0.1:${port}/`);
+}
+
 export function startPreview(root, port, apiOrigin) {
   const vite = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
   return spawn(process.execPath, [vite, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
