@@ -63,7 +63,7 @@ const NAV_GROUPS: NavGroup[] = [
     key: 'workspace',
     title: 'WORKSPACE',
     items: [
-      { id: 'D01', label: 'Overview', to: '/dashboard', icon: <LayoutDashboard className="h-4 w-4" />, access: ['read'] },
+      { id: 'D01', label: 'Overview', to: '/dashboard', icon: <LayoutDashboard className="h-4 w-4" />, access: ['read', 'admin', 'auditor'] },
       { id: 'T01', label: 'Tasks', to: '/tasks', icon: <ListChecks className="h-4 w-4" />, access: ['read', 'operator'] },
       { id: 'R01', label: 'Live runs', to: '/runs', icon: <Play className="h-4 w-4" />, access: ['read', 'operator'] },
       { id: 'AP01', label: 'Approvals', to: '/approvals', icon: <ShieldCheck className="h-4 w-4" />, access: ['approver'] },

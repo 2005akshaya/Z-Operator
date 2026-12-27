@@ -29,9 +29,12 @@ export interface AppContextValue {
   user: User | null;
   sessionExpiresAt: string | null;
   lastAuthProblem: Problem | null;
-  signIn: (payload: LoginPayload) => Promise<void>;
+  clearLastAuthProblem: () => void;
+  signIn: (payload: LoginPayload) => Promise<{ defaultLandingPath: string }>;
   signOut: () => Promise<void>;
   refreshSession: () => Promise<void>;
+  renewSession: () => Promise<void>;
+  cancelBootstrapToSignIn: () => void;
 
   // Workspace context & isolation
   workspaces: Workspace[];
@@ -39,6 +42,7 @@ export interface AppContextValue {
   activeWorkspace: Workspace | null;
   selectWorkspace: (workspaceId: string) => Promise<void>;
   refreshWorkspaces: () => Promise<Workspace[]>;
+  refreshWorkspaceMembership: () => Promise<void>;
 
   // Effective RBAC context (preview persona in fixture mode; conservative baseline in HTTP mode until backend claims load)
   roles: ActorRoleKey[];

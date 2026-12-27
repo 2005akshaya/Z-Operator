@@ -3,6 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { FileQuestion, Laptop, RefreshCw, ShieldAlert, WifiOff } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { isApiError } from '../../shared/api/client';
+import { resolveDefaultLandingPath } from '../../shared/security/rbac';
 import type { Problem } from '../../shared/types/contracts';
 import { BrandMark } from '../../shared/ui/BrandMark';
 import { Button } from '../../shared/ui/Button';
@@ -30,8 +31,9 @@ const SystemShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
  * Screen SYS: 403 Permission Denied (/403) — Generic, never discloses hidden resource metadata.
  */
 export const ForbiddenPage: React.FC = () => {
-  const { roleSummary } = useApp();
+  const { roleSummary, roles, activeWorkspaceId, isPreviewMode } = useApp();
   const navigate = useNavigate();
+  const homePath = resolveDefaultLandingPath(roles, activeWorkspaceId, isPreviewMode);
 
   return (
     <SystemShell>
@@ -46,8 +48,8 @@ export const ForbiddenPage: React.FC = () => {
           Your current workspace role (<span className="font-medium text-[#14283C]">{roleSummary}</span>) does not include access to this view. Separate roles are enforced for execution, editing, approval, and administration.
         </p>
         <div className="mt-6 flex flex-wrap gap-2.5">
-          <Button variant="primary" onClick={() => navigate('/dashboard')}>
-            Go to overview
+          <Button variant="primary" onClick={() => navigate(homePath)}>
+            {homePath === '/dashboard' ? 'Go to overview' : 'Go to authorized view'}
           </Button>
           <Button variant="secondary" onClick={() => navigate('/workspaces')}>
             Switch workspace
@@ -62,7 +64,9 @@ export const ForbiddenPage: React.FC = () => {
  * Screen SYS: 404 Not Found (/404) — Generic, never confirms existence of cross-tenant resources.
  */
 export const NotFoundPage: React.FC = () => {
+  const { roles, activeWorkspaceId, isPreviewMode } = useApp();
   const navigate = useNavigate();
+  const homePath = resolveDefaultLandingPath(roles, activeWorkspaceId, isPreviewMode);
   return (
     <SystemShell>
       <Card padding="lg">
@@ -76,8 +80,8 @@ export const NotFoundPage: React.FC = () => {
           The requested page or resource is not available in your active workspace.
         </p>
         <div className="mt-6 flex flex-wrap gap-2.5">
-          <Button variant="primary" onClick={() => navigate('/dashboard')}>
-            Go to overview
+          <Button variant="primary" onClick={() => navigate(homePath)}>
+            {homePath === '/dashboard' ? 'Go to overview' : 'Go to authorized view'}
           </Button>
           <Button variant="secondary" onClick={() => navigate('/workspaces')}>
             View workspaces

@@ -572,17 +572,24 @@ export class FixtureApiClient implements ApiClient {
   public async register(payload: RegisterPayload, opts?: RequestOptions): Promise<{ accepted: boolean }> {
     await this.delay(opts?.signal);
     this.checkGlobalGuards('/api/v1/auth/register', false);
-    if (!payload.email.includes('@') || payload.password.length < 10) {
+    const passwordLen = Array.from(payload.password).length;
+    if (!payload.email.includes('@') || passwordLen < 12 || passwordLen > 128) {
       throw makeProblem(
         422,
         'VALIDATION_FAILED',
         'Validation failed',
-        'Enter a valid email address and a password of at least 10 characters.',
+        'Enter a valid email address and a password between 12 and 128 characters.',
         '/api/v1/auth/register',
         {
           field_errors: [
-            ...(payload.password.length < 10
-              ? [{ path: 'password', code: 'TOO_SHORT', message: 'Password must be at least 10 characters.' }]
+            ...(!payload.email.includes('@')
+              ? [{ path: 'email', code: 'INVALID_EMAIL', message: 'Enter a valid email address.' }]
+              : []),
+            ...(passwordLen < 12
+              ? [{ path: 'password', code: 'TOO_SHORT', message: 'Password must be at least 12 characters.' }]
+              : []),
+            ...(passwordLen > 128
+              ? [{ path: 'password', code: 'TOO_LONG', message: 'Password must be 128 characters or fewer.' }]
               : []),
           ],
         },
@@ -612,13 +619,26 @@ export class FixtureApiClient implements ApiClient {
         '/api/v1/auth/reset',
       );
     }
-    if (payload.new_password.length < 10) {
+    const newPasswordLen = Array.from(payload.new_password).length;
+    if (newPasswordLen < 12 || newPasswordLen > 128) {
       throw makeProblem(
         422,
         'VALIDATION_FAILED',
-        'Password too short',
-        'New password must be at least 10 characters.',
+        newPasswordLen < 12 ? 'Password too short' : 'Password too long',
+        'New password must be between 12 and 128 characters.',
         '/api/v1/auth/reset',
+        {
+          field_errors: [
+            {
+              path: 'new_password',
+              code: newPasswordLen < 12 ? 'TOO_SHORT' : 'TOO_LONG',
+              message:
+                newPasswordLen < 12
+                  ? 'New password must be at least 12 characters.'
+                  : 'New password must be 128 characters or fewer.',
+            },
+          ],
+        },
       );
     }
   }

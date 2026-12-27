@@ -1,21 +1,21 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
-  createApiAdapterBundle,
+  createHttpAdapterBundle,
   isProductionApiMode,
+  loadApiAdapterBundle,
   resolveInitialApiMode,
   type ApiAdapterBundle,
 } from '../shared/api/adapterFactory';
 import {
   isApiError,
-  type ApiClient,
   type ApiMode,
   type LoginPayload,
   type PreviewScenarioId,
 } from '../shared/api/client';
-import type { EventStreamClient } from '../shared/events/eventStream';
 import {
   PREVIEW_PERSONAS,
+  resolveDefaultLandingPath,
   type ActorRoleKey,
   type CapabilityCode,
   type PreviewPersonaId,
@@ -23,6 +23,8 @@ import {
 import { type Problem, type User, type Workspace, type WorkspaceMembership } from '../shared/types/contracts';
 import { ToastProvider } from '../shared/ui/Surfaces';
 import { AppContext, type AppContextValue } from './appContext';
+
+const AUTH_BROADCAST_CHANNEL = 'z-operator-auth-lifecycle';
 
 function deriveActorRolesFromMembership(membership: WorkspaceMembership): ActorRoleKey[] {
   const roles = new Set<ActorRoleKey>(['user']);
@@ -67,7 +69,7 @@ function createAppQueryClient(): QueryClient {
     defaultOptions: {
       queries: {
         retry: (failureCount, error) => {
-          if (isApiError(error) && [400, 401, 403, 404, 409, 422].includes(error.status)) {
+          if (isApiError(error) && [400, 401, 403, 404, 409, 422, 499].includes(error.status)) {
             return false;
           }
           return failureCount < 1;
@@ -94,9 +96,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   initialBundle,
 }) => {
   const [queryClient] = useState<QueryClient>(() => createAppQueryClient());
-  const [bundle, setBundle] = useState<ApiAdapterBundle>(
-    () => initialBundle ?? createApiAdapterBundle(initialMode ?? resolveInitialApiMode()),
-  );
+  const requestedInitialMode = isProductionApiMode() ? 'http' : (initialMode ?? resolveInitialApiMode());
+
+  const [bundle, setBundle] = useState<ApiAdapterBundle | null>(() => {
+    if (initialBundle) return initialBundle;
+    if (requestedInitialMode === 'http') return createHttpAdapterBundle();
+    return null;
+  });
 
   const [authStatus, setAuthStatus] = useState<'loading' | 'authenticated' | 'unauthenticated'>('loading');
   const [user, setUser] = useState<User | null>(null);
@@ -108,109 +114,62 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   // Preview-only states (ignored when bundle.mode === 'http')
   const [previewPersona, setPreviewPersonaState] = useState<PreviewPersonaId>(
-    () => bundle.apiClient.getPreviewState?.().persona ?? 'owner_operator',
+    () => initialBundle?.apiClient.getPreviewState?.().persona ?? 'owner_operator',
   );
   const [previewScenario, setPreviewScenarioState] = useState<PreviewScenarioId>(
-    () => bundle.apiClient.getPreviewState?.().scenario ?? 'normal',
+    () => initialBundle?.apiClient.getPreviewState?.().scenario ?? 'normal',
   );
 
+  // Lazily load fixture bundle ONLY when dev preview mode is active and no initialBundle was supplied.
+  useEffect(() => {
+    if (bundle !== null) return;
+    let cancelled = false;
+    void loadApiAdapterBundle(requestedInitialMode).then((loaded) => {
+      if (cancelled) return;
+      const previewState = loaded.apiClient.getPreviewState?.();
+      if (previewState) {
+        setPreviewPersonaState(previewState.persona);
+        setPreviewScenarioState(previewState.scenario);
+      }
+      setBundle(loaded);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [bundle, requestedInitialMode]);
+
   const productionHttpLocked = isProductionApiMode();
-  const isPreviewMode = !productionHttpLocked && bundle.mode === 'fixture';
-  // Allow toggling to HTTP mode ONLY in dev/test when not locked to production HTTP mode.
+  const effectiveMode: ApiMode = bundle?.mode ?? requestedInitialMode;
+  const isPreviewMode = !productionHttpLocked && effectiveMode === 'fixture';
   const canTogglePreviewMode =
     !productionHttpLocked && Boolean(import.meta.env.DEV || import.meta.env.MODE === 'test');
 
-  const bundleRef = useRef(bundle);
+  const bundleRef = useRef<ApiAdapterBundle | null>(bundle);
   useEffect(() => {
     bundleRef.current = bundle;
   }, [bundle]);
 
+  const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
+  useEffect(() => {
+    activeWorkspaceIdRef.current = activeWorkspaceId;
+  }, [activeWorkspaceId]);
+
+  const bootstrapAbortRef = useRef<AbortController | null>(null);
+  const bootstrapSeqRef = useRef(0);
+  const authChannelRef = useRef<BroadcastChannel | null>(null);
+
   const purgeWorkspaceState = useCallback(async () => {
-    bundleRef.current.eventStream.closeAll();
+    bundleRef.current?.eventStream.closeAll();
     await queryClient.cancelQueries();
     queryClient.clear();
   }, [queryClient]);
 
-  const loadHttpSession = useCallback(async (activeBundle: ApiAdapterBundle) => {
-    try {
-      const session = await activeBundle.apiClient.getAuthSession();
-      return {
-        user: session.user,
-        workspaces: session.workspaces,
-        expiresAt: session.expires_at,
-      };
-    } catch (err) {
-      // Fallback for v1.0 servers that do not yet expose GET /api/v1/auth/session
-      if (isApiError(err) && (err.status === 404 || err.status === 405)) {
-        const me = await activeBundle.apiClient.getMe();
-        const wsPage = await activeBundle.apiClient.listWorkspaces({ limit: 50 });
-        return {
-          user: me,
-          workspaces: wsPage.items,
-          expiresAt: null,
-        };
-      }
-      throw err;
-    }
-  }, []);
-
-  const bootstrapSession = useCallback(
-    async (activeBundle: ApiAdapterBundle) => {
-      setAuthStatus('loading');
-      setLastAuthProblem(null);
-      try {
-        let nextUser: User;
-        let nextWorkspaces: Workspace[];
-        let nextExpiresAt: string | null = null;
-
-        if (activeBundle.mode === 'http') {
-          const restored = await loadHttpSession(activeBundle);
-          nextUser = restored.user;
-          nextWorkspaces = restored.workspaces;
-          nextExpiresAt = restored.expiresAt;
-        } else {
-          const me = await activeBundle.apiClient.getMe();
-          const wsPage = await activeBundle.apiClient.listWorkspaces({ limit: 50 });
-          nextUser = me;
-          nextWorkspaces = wsPage.items;
-        }
-
-        const firstActive = nextWorkspaces.find((w) => w.status === 'active') ?? nextWorkspaces[0] ?? null;
-        let nextMembership: WorkspaceMembership | null = null;
-        if (activeBundle.mode === 'http' && firstActive) {
-          try {
-            nextMembership = await activeBundle.apiClient.getWorkspaceMembership(firstActive.id);
-          } catch {
-            nextMembership = null;
-          }
-        }
-
-        setUser(nextUser);
-        setSessionExpiresAt(nextExpiresAt);
-        setWorkspaces(nextWorkspaces);
-        setActiveWorkspaceId(firstActive?.id ?? null);
-        setServerMembership(nextMembership);
-        setAuthStatus('authenticated');
-      } catch (err) {
-        setUser(null);
-        setSessionExpiresAt(null);
-        setWorkspaces([]);
-        setActiveWorkspaceId(null);
-        setServerMembership(null);
-        setAuthStatus('unauthenticated');
-        if (isApiError(err) && !(activeBundle.mode === 'http' && err.status === 401 && err.problem.code === 'SESSION_EXPIRED')) {
-          setLastAuthProblem(err.problem);
-        }
-      }
-    },
-    [loadHttpSession],
-  );
-
-  // Register 401 unauthorized lifecycle handler on HTTP client to cleanly purge state and redirect to sign-in.
-  useEffect(() => {
-    if (bundle.mode !== 'http' || !bundle.apiClient.setOnUnauthorized) return;
-    bundle.apiClient.setOnUnauthorized((problem) => {
-      void purgeWorkspaceState();
+  const clearLocalSessionState = useCallback(
+    async (problem: Problem | null = null) => {
+      bootstrapAbortRef.current?.abort();
+      bootstrapAbortRef.current = null;
+      bundleRef.current?.apiClient.setCsrfToken?.(null);
+      await purgeWorkspaceState();
       setUser(null);
       setSessionExpiresAt(null);
       setWorkspaces([]);
@@ -218,14 +177,92 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setServerMembership(null);
       setLastAuthProblem(problem);
       setAuthStatus('unauthenticated');
+    },
+    [purgeWorkspaceState],
+  );
+
+  // Cross-tab logout synchronization (zero localStorage/sessionStorage secrets)
+  useEffect(() => {
+    if (typeof BroadcastChannel === 'undefined') return;
+    let channel: BroadcastChannel | null = null;
+    try {
+      channel = new BroadcastChannel(AUTH_BROADCAST_CHANNEL);
+      authChannelRef.current = channel;
+      channel.onmessage = (ev: MessageEvent) => {
+        const data = ev.data as { type?: string } | null;
+        if (data?.type === 'signed_out') {
+          void clearLocalSessionState(null);
+        }
+      };
+    } catch {
+      authChannelRef.current = null;
+    }
+    return () => {
+      authChannelRef.current = null;
+      channel?.close();
+    };
+  }, [clearLocalSessionState]);
+
+  const loadHttpSession = useCallback(
+    async (activeBundle: ApiAdapterBundle, signal?: AbortSignal) => {
+      try {
+        const session = await activeBundle.apiClient.getAuthSession({ signal });
+        return {
+          user: session.user,
+          workspaces: session.workspaces,
+          expiresAt: session.expires_at,
+        };
+      } catch (err) {
+        // Fallback for v1.0 servers that do not yet expose GET /api/v1/auth/session
+        if (isApiError(err) && (err.status === 404 || err.status === 405)) {
+          const [me, wsPage] = await Promise.all([
+            activeBundle.apiClient.getMe({ signal }),
+            activeBundle.apiClient.listWorkspaces({ limit: 50 }, { signal }),
+          ]);
+          return {
+            user: me,
+            workspaces: wsPage.items,
+            expiresAt: null,
+          };
+        }
+        throw err;
+      }
+    },
+    [],
+  );
+
+  const [bootstrapTrigger, setBootstrapTrigger] = useState(0);
+
+  // Register 401 unauthorized & 403 membership-revocation lifecycle handlers on HTTP client.
+  useEffect(() => {
+    if (!bundle || bundle.mode !== 'http') return;
+    bundle.apiClient.setOnUnauthorized?.((problem) => {
+      void clearLocalSessionState(problem);
+    });
+    bundle.apiClient.setOnWorkspaceAccessRevoked?.((revokedWsId, problem) => {
+      setWorkspaces((prev) =>
+        prev.map((w) => (w.id === revokedWsId ? { ...w, status: 'revoked' } : w)),
+      );
+      if (activeWorkspaceIdRef.current === revokedWsId) {
+        void purgeWorkspaceState();
+        setServerMembership(null);
+        setActiveWorkspaceId(null);
+        setLastAuthProblem(problem);
+      }
     });
     return () => {
       bundle.apiClient.setOnUnauthorized?.(null);
+      bundle.apiClient.setOnWorkspaceAccessRevoked?.(null);
     };
-  }, [bundle, purgeWorkspaceState]);
+  }, [bundle, clearLocalSessionState, purgeWorkspaceState]);
 
   useEffect(() => {
-    let cancelled = false;
+    if (!bundle) return;
+    bootstrapAbortRef.current?.abort();
+    const controller = new AbortController();
+    bootstrapAbortRef.current = controller;
+    const seq = ++bootstrapSeqRef.current;
+
     (async () => {
       try {
         let nextUser: User;
@@ -233,28 +270,42 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         let nextExpiresAt: string | null = null;
 
         if (bundle.mode === 'http') {
-          const restored = await loadHttpSession(bundle);
+          const restored = await loadHttpSession(bundle, controller.signal);
           nextUser = restored.user;
           nextWorkspaces = restored.workspaces;
           nextExpiresAt = restored.expiresAt;
         } else {
-          const me = await bundle.apiClient.getMe();
-          const wsPage = await bundle.apiClient.listWorkspaces({ limit: 50 });
+          const [me, wsPage] = await Promise.all([
+            bundle.apiClient.getMe({ signal: controller.signal }),
+            bundle.apiClient.listWorkspaces({ limit: 50 }, { signal: controller.signal }),
+          ]);
           nextUser = me;
           nextWorkspaces = wsPage.items;
         }
 
-        const firstActive = nextWorkspaces.find((w) => w.status === 'active') ?? nextWorkspaces[0] ?? null;
+        if (controller.signal.aborted || seq !== bootstrapSeqRef.current) return;
+
+        const currentActiveId = activeWorkspaceIdRef.current;
+        const retainedActive =
+          currentActiveId != null
+            ? nextWorkspaces.find((w) => w.id === currentActiveId && w.status === 'active')
+            : undefined;
+        const firstActive =
+          retainedActive ?? nextWorkspaces.find((w) => w.status === 'active') ?? nextWorkspaces[0] ?? null;
+
         let nextMembership: WorkspaceMembership | null = null;
         if (bundle.mode === 'http' && firstActive) {
           try {
-            nextMembership = await bundle.apiClient.getWorkspaceMembership(firstActive.id);
+            nextMembership = await bundle.apiClient.getWorkspaceMembership(firstActive.id, {
+              signal: controller.signal,
+            });
           } catch {
             nextMembership = null;
           }
         }
 
-        if (cancelled) return;
+        if (controller.signal.aborted || seq !== bootstrapSeqRef.current) return;
+
         setUser(nextUser);
         setSessionExpiresAt(nextExpiresAt);
         setWorkspaces(nextWorkspaces);
@@ -263,7 +314,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         setLastAuthProblem(null);
         setAuthStatus('authenticated');
       } catch (err) {
-        if (cancelled) return;
+        if (controller.signal.aborted || seq !== bootstrapSeqRef.current) return;
         setUser(null);
         setSessionExpiresAt(null);
         setWorkspaces([]);
@@ -271,27 +322,57 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         setServerMembership(null);
         setAuthStatus('unauthenticated');
         const problem = isApiError(err) ? err.problem : null;
-        // A first visit can have no session cookie. Keep the sign-in screen clear.
-        setLastAuthProblem(bundle.mode === 'http' && problem?.status === 401 && problem.code === 'SESSION_EXPIRED'
-          ? null
-          : problem);
+        setLastAuthProblem(
+          bundle.mode === 'http' && problem?.status === 401 && problem.code === 'SESSION_EXPIRED'
+            ? null
+            : problem,
+        );
+      } finally {
+        if (bootstrapAbortRef.current === controller) {
+          bootstrapAbortRef.current = null;
+        }
       }
     })();
+
     return () => {
-      cancelled = true;
+      controller.abort();
     };
-  }, [bundle, loadHttpSession]);
+  }, [bundle, bootstrapTrigger, loadHttpSession]);
+
+  const clearLastAuthProblem = useCallback(() => {
+    setLastAuthProblem(null);
+  }, []);
+
+  const cancelBootstrapToSignIn = useCallback(() => {
+    bootstrapSeqRef.current += 1;
+    bootstrapAbortRef.current?.abort();
+    bootstrapAbortRef.current = null;
+    setUser(null);
+    setSessionExpiresAt(null);
+    setWorkspaces([]);
+    setActiveWorkspaceId(null);
+    setServerMembership(null);
+    setAuthStatus('unauthenticated');
+  }, []);
 
   const signIn = useCallback(
-    async (payload: LoginPayload) => {
+    async (payload: LoginPayload): Promise<{ defaultLandingPath: string }> => {
+      const currentBundle = bundleRef.current;
+      if (!currentBundle) {
+        throw new Error('API adapter is still initializing.');
+      }
+      bootstrapSeqRef.current += 1;
+      bootstrapAbortRef.current?.abort();
+      bootstrapAbortRef.current = null;
+
       setLastAuthProblem(null);
       await purgeWorkspaceState();
-      const session = await bundleRef.current.apiClient.login(payload);
+      const session = await currentBundle.apiClient.login(payload);
       const firstActive = session.workspaces.find((w) => w.status === 'active') ?? session.workspaces[0] ?? null;
       let nextMembership: WorkspaceMembership | null = null;
-      if (bundleRef.current.mode === 'http' && firstActive) {
+      if (currentBundle.mode === 'http' && firstActive) {
         try {
-          nextMembership = await bundleRef.current.apiClient.getWorkspaceMembership(firstActive.id);
+          nextMembership = await currentBundle.apiClient.getWorkspaceMembership(firstActive.id);
         } catch {
           nextMembership = null;
         }
@@ -301,49 +382,105 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setWorkspaces(session.workspaces);
       setActiveWorkspaceId(firstActive?.id ?? null);
       setServerMembership(nextMembership);
-      if (bundleRef.current.mode === 'fixture' && bundleRef.current.apiClient.getPreviewState) {
-        const state = bundleRef.current.apiClient.getPreviewState();
+
+      let nextPersona = previewPersona;
+      if (currentBundle.mode === 'fixture' && currentBundle.apiClient.getPreviewState) {
+        const state = currentBundle.apiClient.getPreviewState();
+        nextPersona = state.persona;
         setPreviewPersonaState(state.persona);
       }
       setAuthStatus('authenticated');
+
+      const previewActive = !productionHttpLocked && currentBundle.mode === 'fixture';
+      const effectiveRoles: ActorRoleKey[] = previewActive
+        ? (PREVIEW_PERSONAS[nextPersona].roles as ActorRoleKey[])
+        : nextMembership && nextMembership.status === 'active'
+          ? deriveActorRolesFromMembership(nextMembership)
+          : ['user'];
+
+      return {
+        defaultLandingPath: resolveDefaultLandingPath(
+          effectiveRoles,
+          firstActive?.id ?? null,
+          previewActive,
+        ),
+      };
     },
-    [purgeWorkspaceState],
+    [previewPersona, productionHttpLocked, purgeWorkspaceState],
   );
 
   const signOut = useCallback(async () => {
+    bootstrapSeqRef.current += 1;
+    bootstrapAbortRef.current?.abort();
+    bootstrapAbortRef.current = null;
     try {
-      await bundleRef.current.apiClient.logout();
+      await bundleRef.current?.apiClient.logout();
     } catch {
       // Clear local session state even if server returns 401/503
     } finally {
-      await purgeWorkspaceState();
-      setUser(null);
-      setSessionExpiresAt(null);
-      setWorkspaces([]);
-      setActiveWorkspaceId(null);
-      setServerMembership(null);
-      setAuthStatus('unauthenticated');
+      await clearLocalSessionState(null);
+      try {
+        authChannelRef.current?.postMessage({ type: 'signed_out' });
+      } catch {
+        // Ignore cross-tab post errors
+      }
     }
-  }, [purgeWorkspaceState]);
+  }, [clearLocalSessionState]);
 
   const refreshSession = useCallback(async () => {
-    await bootstrapSession(bundleRef.current);
-  }, [bootstrapSession]);
+    if (!bundleRef.current) return;
+    setAuthStatus('loading');
+    setLastAuthProblem(null);
+    setBootstrapTrigger((t) => t + 1);
+  }, []);
+
+  const renewSession = useCallback(async () => {
+    if (!bundleRef.current) return;
+    const renewed = await bundleRef.current.apiClient.renewSession();
+    setUser(renewed.user);
+    setSessionExpiresAt(renewed.expires_at);
+    setWorkspaces(renewed.workspaces);
+    const currentId = activeWorkspaceIdRef.current;
+    if (currentId && !renewed.workspaces.some((w) => w.id === currentId && w.status === 'active')) {
+      const fallback = renewed.workspaces.find((w) => w.status === 'active') ?? null;
+      setActiveWorkspaceId(fallback?.id ?? null);
+      if (!fallback) {
+        setServerMembership(null);
+      }
+    }
+  }, []);
 
   const refreshWorkspaces = useCallback(async (): Promise<Workspace[]> => {
+    if (!bundleRef.current) return [];
     const page = await bundleRef.current.apiClient.listWorkspaces({ limit: 50 });
     setWorkspaces(page.items);
     return page.items;
   }, []);
 
+  const refreshWorkspaceMembership = useCallback(async (): Promise<void> => {
+    const currentBundle = bundleRef.current;
+    const wsId = activeWorkspaceIdRef.current;
+    if (!currentBundle || currentBundle.mode !== 'http' || !wsId) return;
+    try {
+      const nextMembership = await currentBundle.apiClient.getWorkspaceMembership(wsId);
+      setServerMembership(nextMembership);
+    } catch (err) {
+      if (isApiError(err) && (err.status === 403 || err.status === 404)) {
+        setServerMembership(null);
+      }
+    }
+  }, []);
+
   const selectWorkspace = useCallback(
     async (workspaceId: string) => {
+      const currentBundle = bundleRef.current;
+      if (!currentBundle) return;
       // Verify access against the authoritative adapter BEFORE switching active tenant context.
-      const verified = await bundleRef.current.apiClient.getWorkspace(workspaceId);
+      const verified = await currentBundle.apiClient.getWorkspace(workspaceId);
       let nextMembership: WorkspaceMembership | null = null;
-      if (bundleRef.current.mode === 'http') {
+      if (currentBundle.mode === 'http') {
         try {
-          nextMembership = await bundleRef.current.apiClient.getWorkspaceMembership(verified.id);
+          nextMembership = await currentBundle.apiClient.getWorkspaceMembership(verified.id);
         } catch {
           nextMembership = null;
         }
@@ -355,6 +492,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       });
       setActiveWorkspaceId(verified.id);
       setServerMembership(nextMembership);
+      setLastAuthProblem(null);
     },
     [purgeWorkspaceState],
   );
@@ -364,8 +502,12 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       if (productionHttpLocked && nextMode === 'fixture') {
         return;
       }
+      bootstrapSeqRef.current += 1;
+      bootstrapAbortRef.current?.abort();
       await purgeWorkspaceState();
-      const nextBundle = createApiAdapterBundle(nextMode);
+      setAuthStatus('loading');
+      const nextBundle =
+        nextMode === 'http' ? createHttpAdapterBundle() : await loadApiAdapterBundle('fixture');
       if (nextBundle.mode === 'fixture') {
         setPreviewPersonaState('owner_operator');
         setPreviewScenarioState('normal');
@@ -377,7 +519,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const setPreviewPersona = useCallback(
     (persona: PreviewPersonaId) => {
-      if (bundleRef.current.mode !== 'fixture') return;
+      if (bundleRef.current?.mode !== 'fixture') return;
       bundleRef.current.apiClient.setPreviewPersona?.(persona);
       setPreviewPersonaState(persona);
       const profile = PREVIEW_PERSONAS[persona];
@@ -397,7 +539,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   const setPreviewScenario = useCallback(
     (scenario: PreviewScenarioId) => {
-      if (bundleRef.current.mode !== 'fixture') return;
+      if (bundleRef.current?.mode !== 'fixture') return;
       bundleRef.current.apiClient.setPreviewScenario?.(scenario);
       setPreviewScenarioState(scenario);
       if (scenario === 'session_expired') {
@@ -423,8 +565,6 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     [workspaces, activeWorkspaceId],
   );
 
-  // Derive RBAC roles/capabilities strictly from preview persona in fixture mode,
-  // or backend-authoritative GET /workspaces/{id}/me projection in HTTP mode.
   const rbac = useMemo(() => {
     if (isPreviewMode) {
       const profile = PREVIEW_PERSONAS[previewPersona];
@@ -445,7 +585,6 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           initials: computeInitials(user?.name),
         };
       }
-      // Conservative least-privilege fallback if membership projection is unavailable
       return {
         roles: ['user'] as ActorRoleKey[],
         capabilities: [] as CapabilityCode[],
@@ -461,27 +600,37 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     };
   }, [isPreviewMode, previewPersona, authStatus, serverMembership, user?.name]);
 
+  // Fallback HTTP adapter stub ONLY while lazy dev-preview fixture chunk loads (<10ms in dev)
+  const fallbackBundle = useMemo<ApiAdapterBundle>(
+    () => bundle ?? createHttpAdapterBundle(),
+    [bundle],
+  );
+
   const value = useMemo<AppContextValue>(
     () => ({
-      apiMode: bundle.mode,
+      apiMode: effectiveMode,
       isPreviewMode,
       canTogglePreviewMode,
-      apiClient: bundle.apiClient,
-      eventStream: bundle.eventStream,
+      apiClient: fallbackBundle.apiClient,
+      eventStream: fallbackBundle.eventStream,
       queryClient,
       switchApiMode,
-      authStatus,
+      authStatus: bundle ? authStatus : 'loading',
       user,
       sessionExpiresAt,
       lastAuthProblem,
+      clearLastAuthProblem,
       signIn,
       signOut,
       refreshSession,
+      renewSession,
+      cancelBootstrapToSignIn,
       workspaces,
       activeWorkspaceId,
       activeWorkspace,
       selectWorkspace,
       refreshWorkspaces,
+      refreshWorkspaceMembership,
       roles: rbac.roles,
       capabilities: rbac.capabilities,
       roleSummary: rbac.roleSummary,
@@ -492,23 +641,29 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setPreviewScenario,
     }),
     [
-      bundle,
+      effectiveMode,
       isPreviewMode,
       canTogglePreviewMode,
+      fallbackBundle,
+      bundle,
       queryClient,
       switchApiMode,
       authStatus,
       user,
       sessionExpiresAt,
       lastAuthProblem,
+      clearLastAuthProblem,
       signIn,
       signOut,
       refreshSession,
+      renewSession,
+      cancelBootstrapToSignIn,
       workspaces,
       activeWorkspaceId,
       activeWorkspace,
       selectWorkspace,
       refreshWorkspaces,
+      refreshWorkspaceMembership,
       rbac,
       previewPersona,
       previewScenario,

@@ -761,7 +761,9 @@ export interface ApiClient {
 
   // Auth & CSRF lifecycle hooks (optional; implemented on HttpApiClient)
   hasCsrfToken?(): boolean;
+  setCsrfToken?(token: string | null): void;
   setOnUnauthorized?(handler: ((problem: Problem) => void) | null): void;
+  setOnWorkspaceAccessRevoked?(handler: ((workspaceId: string, problem: Problem) => void) | null): void;
 
   // Preview-only simulation hooks (optional; implemented ONLY on FixtureApiClient, never on HttpApiClient)
   setPreviewPersona?(persona: PreviewPersonaId): void;

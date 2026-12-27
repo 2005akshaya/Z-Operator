@@ -21,7 +21,7 @@ function memberTone(status: WorkspaceMember['status']): SemanticTone {
 }
 
 export const TeamSettingsPage: React.FC = () => {
-  const { apiClient, activeWorkspaceId, activeWorkspace } = useApp();
+  const { apiClient, isPreviewMode, activeWorkspaceId, activeWorkspace, refreshWorkspaceMembership } = useApp();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -128,9 +128,10 @@ export const TeamSettingsPage: React.FC = () => {
         { status },
         { ifMatch: formatQuotedEtag(member.revision) },
       ),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setActionProblem(null);
       void queryClient.invalidateQueries({ queryKey: ['members', activeWorkspaceId] });
+      await refreshWorkspaceMembership();
       pushToast({
         tone: 'info',
         title: `Updated ${updated.name}`,
@@ -150,10 +151,11 @@ export const TeamSettingsPage: React.FC = () => {
         { role_ids: selectedRoleIds },
         { ifMatch: formatQuotedEtag(member.revision) },
       ),
-    onSuccess: (updated) => {
+    onSuccess: async (updated) => {
       setActionProblem(null);
       setRoleEditTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['members', activeWorkspaceId] });
+      await refreshWorkspaceMembership();
       pushToast({
         tone: 'success',
         title: 'Member roles updated',
@@ -304,21 +306,39 @@ export const TeamSettingsPage: React.FC = () => {
                                   Roles
                                 </Button>
                                 {member.status === 'active' ? (
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => statusMutation.mutate({ member, status: 'suspended' })}
-                                  >
-                                    Suspend
-                                  </Button>
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => statusMutation.mutate({ member, status: 'suspended' })}
+                                    >
+                                      Suspend
+                                    </Button>
+                                    <Button
+                                      variant="danger-outline"
+                                      size="sm"
+                                      onClick={() => statusMutation.mutate({ member, status: 'revoked' })}
+                                    >
+                                      Revoke
+                                    </Button>
+                                  </>
                                 ) : member.status === 'suspended' ? (
-                                  <Button
-                                    variant="ghost"
-                                    size="sm"
-                                    onClick={() => statusMutation.mutate({ member, status: 'active' })}
-                                  >
-                                    Reactivate
-                                  </Button>
+                                  <>
+                                    <Button
+                                      variant="ghost"
+                                      size="sm"
+                                      onClick={() => statusMutation.mutate({ member, status: 'active' })}
+                                    >
+                                      Reactivate
+                                    </Button>
+                                    <Button
+                                      variant="danger-outline"
+                                      size="sm"
+                                      onClick={() => statusMutation.mutate({ member, status: 'revoked' })}
+                                    >
+                                      Revoke
+                                    </Button>
+                                  </>
                                 ) : null}
                               </>
                             )}
@@ -490,7 +510,7 @@ export const TeamSettingsPage: React.FC = () => {
             label="Email address"
             type="email"
             required
-            placeholder="teammate@example.test"
+            placeholder={isPreviewMode ? 'teammate@example.test' : 'teammate@company.com'}
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
           />

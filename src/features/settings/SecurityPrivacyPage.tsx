@@ -509,7 +509,7 @@ export const SecurityPrivacyPage: React.FC = () => {
           <TextField
             label="Site origin"
             required
-            placeholder="portal.example.test"
+            placeholder="https://portal.company.com"
             value={siteOrigin}
             onChange={(e) => setSiteOrigin(e.target.value)}
           />

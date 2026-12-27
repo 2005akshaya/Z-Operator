@@ -26,6 +26,7 @@ export const OnboardingPage: React.FC = () => {
 
   const [step, setStep] = useState<StepNumber>(1);
   const [workspaceName, setWorkspaceName] = useState('');
+  const [workspaceNameError, setWorkspaceNameError] = useState<string | undefined>();
   const [workspaceKind, setWorkspaceKind] = useState<'individual' | 'organization'>('organization');
   const [creatingWs, setCreatingWs] = useState(false);
 
@@ -64,10 +65,21 @@ export const OnboardingPage: React.FC = () => {
   const handleCreateWorkspace = async (e: React.FormEvent) => {
     e.preventDefault();
     setProblem(null);
-    if (!workspaceName.trim()) {
+    const trimmed = workspaceName.trim();
+    if (!trimmed) {
+      if (!activeWorkspace) {
+        setWorkspaceNameError('Enter a workspace name (at least 2 characters) to begin setup.');
+        return;
+      }
+      setWorkspaceNameError(undefined);
       setStep(2);
       return;
     }
+    if (trimmed.length < 2) {
+      setWorkspaceNameError('Enter a workspace name of at least 2 characters.');
+      return;
+    }
+    setWorkspaceNameError(undefined);
     setCreatingWs(true);
     try {
       const created = await apiClient.createWorkspace(
@@ -232,11 +244,20 @@ export const OnboardingPage: React.FC = () => {
 
           <form onSubmit={(e) => void handleCreateWorkspace(e)} className="mt-5 space-y-5 max-w-xl">
             <TextField
-              label="New workspace name (optional)"
+              label={activeWorkspace ? 'New workspace name (optional)' : 'Workspace name'}
+              required={!activeWorkspace}
               value={workspaceName}
-              onChange={(e) => setWorkspaceName(e.target.value)}
+              onChange={(e) => {
+                setWorkspaceName(e.target.value);
+                setWorkspaceNameError(undefined);
+              }}
               placeholder="e.g. Northstar Operations"
-              helperText="Leave blank to keep using your current active workspace."
+              helperText={
+                activeWorkspace
+                  ? 'Leave blank to keep using your current active workspace.'
+                  : 'Create your first isolated workspace on the local execution plane.'
+              }
+              error={workspaceNameError}
             />
 
             <RadioCardGroup
@@ -260,7 +281,9 @@ export const OnboardingPage: React.FC = () => {
 
             <div className="flex flex-wrap items-center gap-3 pt-2">
               <Button type="submit" variant="primary" loading={creatingWs}>
-                {workspaceName.trim() ? 'Create workspace & continue' : 'Continue with current workspace'}
+                {workspaceName.trim() || !activeWorkspace
+                  ? 'Create workspace & continue'
+                  : 'Continue with current workspace'}
               </Button>
               <Button variant="secondary" onClick={() => navigate('/workspaces')}>
                 Manage all workspaces

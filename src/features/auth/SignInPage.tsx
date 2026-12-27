@@ -1,6 +1,12 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AuthLayout } from './AuthLayout';
+import {
+  extractProblemFieldErrors,
+  PASSWORD_MAX_LENGTH,
+  validateEmailAddress,
+  validateSignInPassword,
+} from './authValidation';
 import { useApp } from '../../app/appContext';
 import { isApiError } from '../../shared/api/client';
 import type { Problem } from '../../shared/types/contracts';
@@ -8,19 +14,19 @@ import { Button } from '../../shared/ui/Button';
 import { TextField } from '../../shared/ui/FormControls';
 import { InlineProblem } from '../../shared/ui/StatusIndicators';
 
-function resolveSafeNextPath(raw: string | null): string {
-  if (!raw) return '/dashboard';
+function resolveSafeExplicitNextPath(raw: string | null): string | null {
+  if (!raw) return null;
   if (raw.startsWith('/') && !raw.startsWith('//') && !raw.includes('://')) {
     return raw;
   }
-  return '/dashboard';
+  return null;
 }
 
 /**
  * Screen A01: Sign in (/auth/login) — Visual reference M01.
  */
 export const SignInPage: React.FC = () => {
-  const { signIn, isPreviewMode, lastAuthProblem } = useApp();
+  const { signIn, isPreviewMode, lastAuthProblem, clearLastAuthProblem } = useApp();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -30,28 +36,82 @@ export const SignInPage: React.FC = () => {
   const [problem, setProblem] = useState<Problem | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const nextPath = resolveSafeNextPath(searchParams.get('next'));
+  const inFlightRef = useRef(false);
+  const submitSeqRef = useRef(0);
+
+  const explicitNextPath = resolveSafeExplicitNextPath(searchParams.get('next'));
+
+  const clearFieldAndStaleBanner = (field: 'email' | 'password') => {
+    setFieldError((prev) => {
+      if (!prev[field]) return prev;
+      const next = { ...prev };
+      delete next[field];
+      return next;
+    });
+    if (lastAuthProblem) {
+      clearLastAuthProblem();
+    }
+    setProblem((prev) => {
+      if (!prev) return null;
+      if (prev.field_errors && prev.field_errors.length > 0) {
+        const remaining = prev.field_errors.filter((fe) => {
+          const leaf = fe.path.split('.').pop() ?? fe.path;
+          return leaf !== field;
+        });
+        if (remaining.length === 0) return null;
+        return { ...prev, field_errors: remaining };
+      }
+      if (prev.status === 401 || prev.status === 422) {
+        return null;
+      }
+      return prev;
+    });
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (inFlightRef.current) return;
+
     setProblem(null);
+    if (lastAuthProblem) {
+      clearLastAuthProblem();
+    }
 
     const nextFieldErrors: { email?: string; password?: string } = {};
-    if (!email.trim() || !email.includes('@')) {
-      nextFieldErrors.email = 'Enter a valid email address.';
+    const emailErr = validateEmailAddress(email, isPreviewMode);
+    if (emailErr) {
+      nextFieldErrors.email = emailErr;
     }
-    if (!password) {
-      nextFieldErrors.password = 'Enter your password.';
+    const passwordErr = validateSignInPassword(password);
+    if (passwordErr) {
+      nextFieldErrors.password = passwordErr;
     }
     setFieldError(nextFieldErrors);
     if (Object.keys(nextFieldErrors).length > 0) return;
 
+    const seq = ++submitSeqRef.current;
+    inFlightRef.current = true;
     setSubmitting(true);
     try {
-      await signIn({ email: email.trim(), password });
-      navigate(nextPath, { replace: true });
+      const { defaultLandingPath } = await signIn({ email: email.trim(), password });
+      if (seq !== submitSeqRef.current) return;
+      const destination =
+        explicitNextPath &&
+        !(explicitNextPath === '/dashboard' && defaultLandingPath !== '/dashboard')
+          ? explicitNextPath
+          : defaultLandingPath;
+      navigate(destination, { replace: true });
     } catch (err) {
+      if (seq !== submitSeqRef.current) return;
       if (isApiError(err)) {
+        const mapped = extractProblemFieldErrors(err.problem);
+        if (mapped.email || mapped.password) {
+          setFieldError((prev) => ({
+            ...prev,
+            ...(mapped.email ? { email: mapped.email } : {}),
+            ...(mapped.password ? { password: mapped.password } : {}),
+          }));
+        }
         setProblem(err.problem);
       } else {
         setProblem({
@@ -65,7 +125,10 @@ export const SignInPage: React.FC = () => {
         });
       }
     } finally {
-      setSubmitting(false);
+      inFlightRef.current = false;
+      if (seq === submitSeqRef.current) {
+        setSubmitting(false);
+      }
     }
   };
 
@@ -94,8 +157,11 @@ export const SignInPage: React.FC = () => {
           autoComplete="email"
           required
           value={email}
-          onChange={(e) => setEmail(e.target.value)}
-          placeholder="operator@example.test"
+          onChange={(e) => {
+            setEmail(e.target.value);
+            clearFieldAndStaleBanner('email');
+          }}
+          placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
           error={fieldError.email}
         />
 
@@ -105,8 +171,12 @@ export const SignInPage: React.FC = () => {
           name="password"
           autoComplete="current-password"
           required
+          maxLength={PASSWORD_MAX_LENGTH}
           value={password}
-          onChange={(e) => setPassword(e.target.value)}
+          onChange={(e) => {
+            setPassword(e.target.value);
+            clearFieldAndStaleBanner('password');
+          }}
           placeholder="Enter your password"
           error={fieldError.password}
           rightAction={

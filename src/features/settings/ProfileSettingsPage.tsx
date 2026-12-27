@@ -13,7 +13,7 @@ import { useToast } from '../../shared/ui/toastContext';
 import { GovernanceNav } from './GovernanceNav';
 
 export const ProfileSettingsPage: React.FC = () => {
-  const { apiClient, user, sessionExpiresAt, roleSummary, refreshSession, signOut } = useApp();
+  const { apiClient, isPreviewMode, user, sessionExpiresAt, roleSummary, refreshSession, renewSession, signOut } = useApp();
   const { pushToast } = useToast();
 
   const [draftName, setDraftName] = useState<string | null>(null);
@@ -45,13 +45,13 @@ export const ProfileSettingsPage: React.FC = () => {
   });
 
   const renewMutation = useMutation({
-    mutationFn: () => refreshSession(),
+    mutationFn: () => renewSession(),
     onSuccess: () => {
       setProblem(null);
       pushToast({
         tone: 'success',
         title: 'Session renewed',
-        description: 'Cookie session and CSRF token refreshed.',
+        description: 'Cookie session and CSRF token rotated.',
       });
     },
     onError: (err) => {
@@ -122,7 +122,12 @@ export const ProfileSettingsPage: React.FC = () => {
             items={[
               {
                 label: 'Account status',
-                value: <StatusChip tone="success" label="Verified" icon={<ShieldCheck className="h-3.5 w-3.5" />} />,
+                value:
+                  isPreviewMode || Boolean(user?.verified_at) ? (
+                    <StatusChip tone="success" label="Verified" icon={<ShieldCheck className="h-3.5 w-3.5" />} />
+                  ) : (
+                    <StatusChip tone="neutral" label="Active · Email unverified" />
+                  ),
               },
               { label: 'Active role summary', value: roleSummary },
               {

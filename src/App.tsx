@@ -2,7 +2,7 @@ import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider } from './app/AppProvider';
 import { AppShell } from './app/AppShell';
-import { ProtectedRoute, RoleGuard } from './app/RouteGuards';
+import { DefaultLandingRedirect, ProtectedRoute, RoleGuard } from './app/RouteGuards';
 import { SignInPage } from './features/auth/SignInPage';
 
 const RecoveryPage = React.lazy(() =>
@@ -155,10 +155,27 @@ const ExtensionPreviewPage = React.lazy(() =>
 );
 
 export const AppRoutes: React.FC = () => (
-  <React.Suspense fallback={<div role="status">Loading…</div>}>
+  <React.Suspense
+    fallback={
+      <div
+        role="status"
+        aria-live="polite"
+        className="min-h-[240px] flex items-center justify-center p-6 text-[14px] font-medium text-[#526779]"
+      >
+        Loading view…
+      </div>
+    }
+  >
     <Routes>
       {/* Default root redirect */}
-      <Route path="/" element={<Navigate to="/dashboard" replace />} />
+      <Route
+        path="/"
+        element={
+          <ProtectedRoute>
+            <DefaultLandingRedirect />
+          </ProtectedRoute>
+        }
+      />
 
       {/* Milestone 1 Public Auth Routes (A01, A02) */}
       <Route path="/auth/login" element={<SignInPage />} />
@@ -201,7 +218,7 @@ export const AppRoutes: React.FC = () => (
         element={
           <ProtectedRoute>
             <AppShell>
-              <RoleGuard allowedRoles={['read']}>
+              <RoleGuard allowedRoles={['read', 'admin', 'auditor']}>
                 <DashboardPage />
               </RoleGuard>
             </AppShell>

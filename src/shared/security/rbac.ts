@@ -198,3 +198,27 @@ export function hasRoleAccess(userRoles: ActorRoleKey[], required: ActorRoleKey[
 export function hasCapability(capabilities: CapabilityCode[], required: CapabilityCode): boolean {
   return capabilities.includes(required);
 }
+
+/**
+ * Determines the safest authorized landing route for an authenticated user based on
+ * active workspace availability and effective RBAC roles, preventing /403 redirect loops.
+ */
+export function resolveDefaultLandingPath(
+  userRoles: ActorRoleKey[],
+  activeWorkspaceId: string | null,
+  isPreviewMode = false,
+): string {
+  if (!isPreviewMode && !activeWorkspaceId) {
+    return '/workspaces';
+  }
+  if (hasRoleAccess(userRoles, ['read', 'admin', 'auditor'])) {
+    return '/dashboard';
+  }
+  if (hasRoleAccess(userRoles, ['approver'])) {
+    return '/approvals';
+  }
+  if (hasRoleAccess(userRoles, ['editor'])) {
+    return '/workflows';
+  }
+  return '/workspaces';
+}
