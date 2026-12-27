@@ -66,6 +66,7 @@ class LocalFixtureRun:
     result: FixtureResult | None = None
     write_requested: bool = False
     observed_status: str | None = None
+    error_detail: str | None = None
 
 
 class WorkerEngine:
@@ -243,8 +244,8 @@ class WorkerEngine:
                             ))
                         else:
                             local_run.result = asyncio.run(extract_fixture(bounded))
-                    except (FixtureBrowserError, ImportError, OSError):
-                        pass  # Finalization records a blocked run without accepting partial authority.
+                    except (FixtureBrowserError, ImportError, OSError) as exc:
+                        local_run.error_detail = f"{type(exc).__name__}: {str(exc)[:180]}"
             with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
                 if local_run is not None and self._local_browser_lease_seconds(conn, job) <= 0:
                     return False
@@ -868,9 +869,14 @@ class WorkerEngine:
                 return
             if (local_run.scope != next_scope or local_run.write_requested != write_requested
                 or (local_run.observed_status is None if write_requested else local_run.result is None)):
+                diag = (
+                    f"The local fixture browser failed or its permitted scope changed ({local_run.error_detail})."
+                    if local_run.error_detail
+                    else "The local fixture browser failed or its permitted scope changed."
+                )
                 self._block_run(
                     conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
-                    reason_code="RUNNER_NOT_CONNECTED", detail="The local fixture browser failed or its permitted scope changed.",
+                    reason_code="RUNNER_NOT_CONNECTED", detail=diag,
                 )
                 return
             if write_requested:
@@ -979,12 +985,15 @@ class WorkerEngine:
                 origin=origin, goal=pinned_goal, output_spec=output_spec, max_items=max_items,
             )
 
-        field_schema = output_spec.get("fields") or [
+        raw_field_schema = output_spec.get("fields") or [
             {"key": "enquiry_id", "label": "Enquiry ID", "type": "string", "required": True},
             {"key": "customer", "label": "Customer", "type": "string", "required": True},
             {"key": "status", "label": "Status", "type": "string", "required": True},
             {"key": "amount", "label": "Amount", "type": "integer", "required": False},
         ]
+        from z_operator.contracts.b2 import normalize_stored_field_defs
+
+        field_schema = [fd.model_dump(mode="json") for fd in normalize_stored_field_defs(raw_field_schema)]
 
         if local_run is not None and local_run.result is not None and local_run.result.screenshot is not None:
             screenshot = local_run.result.screenshot
@@ -1395,7 +1404,7 @@ class WorkerEngine:
         if ds_lookup is not None:
             ds_id = ds_lookup["id"]
             title = str(ds_lookup["name"])
-            fields = list(ds_lookup["field_schema"]) if isinstance(ds_lookup["field_schema"], list) else []
+            ds_fields = list(ds_lookup["field_schema"]) if isinstance(ds_lookup["field_schema"], list) else []
             coverage = dict(ds_lookup["coverage"]) if isinstance(ds_lookup["coverage"], dict) else {}
             verification = str(ds_lookup["verification"])
             rows_raw = conn.execute(
@@ -1418,7 +1427,7 @@ class WorkerEngine:
             ]
         else:
             title = f"Run {run_id} Report"
-            fields = []
+            ds_fields = []
             coverage = {
                 "observed_count": 0,
                 "verified_count": 0,
@@ -1430,6 +1439,30 @@ class WorkerEngine:
             verification = "unknown"
             rows = []
 
+        raw_params = rep["parameters"] if isinstance(rep["parameters"], dict) else {}
+        requested_fields = raw_params.get("fields") if isinstance(raw_params.get("fields"), list) else []
+        if requested_fields:
+            by_key = {
+                str(f.get("key")): f
+                for f in ds_fields
+                if isinstance(f, dict) and f.get("key")
+            }
+            fields = [
+                by_key.get(str(rf.get("key")), rf)
+                for rf in requested_fields
+                if isinstance(rf, dict) and rf.get("key")
+            ]
+        else:
+            fields = ds_fields
+
+        filt_candidate = raw_params.get("filters")
+        raw_filters: dict[str, Any] = filt_candidate if isinstance(filt_candidate, dict) else {}
+        raw_inc_summary = raw_filters.get(
+            "include_verification_summary",
+            raw_params.get("include_verification_summary", True),
+        )
+        include_verification_summary = raw_inc_summary is not False
+
         blob, media_type, ext = generate_report_bytes(
             fmt=str(rep["format"]),
             title=title,
@@ -1437,6 +1470,7 @@ class WorkerEngine:
             rows=rows,
             coverage=coverage,
             verification=verification,
+            include_verification_summary=include_verification_summary,
         )
         obj_key, nbytes, digest = self.artifact_store.put_bytes(ws_id, blob, ext=ext)
 

@@ -5,7 +5,8 @@
 [CmdletBinding()]
 param(
     [int]$ApiPort = 8000,
-    [int]$WebPort = 4173
+    [int]$WebPort = 4173,
+    [int]$PgPortOverride = 0
 )
 
 $ErrorActionPreference = 'Stop'
@@ -18,6 +19,20 @@ $ViteBin = Join-Path $RepoRoot 'node_modules\vite\bin\vite.js'
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
+if ($PgPortOverride -ge 1024 -and $PgPortOverride -le 65535) {
+    $env:ZO_PG_PORT_OVERRIDE = "$PgPortOverride"
+}
+
+$defaultOrigins = @(
+    'http://127.0.0.1:5173',
+    'http://localhost:5173',
+    'http://127.0.0.1:4173',
+    'http://localhost:4173',
+    "http://127.0.0.1:$WebPort",
+    "http://localhost:$WebPort"
+) | Select-Object -Unique
+
+$env:ZO_ALLOWED_ORIGINS = ($defaultOrigins -join ',')
 $env:PLAYWRIGHT_BROWSERS_PATH = Join-Path $DataDir 'playwright'
 $env:VITE_API_MODE = 'http'
 $env:VITE_API_PROXY_TARGET = "http://127.0.0.1:$ApiPort"

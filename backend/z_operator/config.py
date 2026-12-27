@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     zo_db_api_url: str = Field(..., min_length=10)
     zo_db_auth_url: str = Field(..., min_length=10)
     zo_db_worker_url: str = Field(..., min_length=10)
+    zo_pg_port_override: int | None = Field(default=None, ge=1024, le=65535)
 
     zo_csrf_secret: str = Field(..., min_length=32)
     zo_cursor_secret: str = Field(..., min_length=32)
@@ -76,6 +77,19 @@ class Settings(BaseSettings):
         if not value:
             raise ValueError("ZO_FREE_ONLY must remain true; paid fallback is prohibited.")
         return value
+
+    @model_validator(mode="after")
+    def apply_local_pg_port_override(self) -> Settings:
+        if self.zo_plane == "local" and self.zo_pg_port_override is not None:
+            port = self.zo_pg_port_override
+            for attr in ("zo_db_migrator_url", "zo_db_api_url", "zo_db_auth_url", "zo_db_worker_url"):
+                current = getattr(self, attr)
+                updated = (
+                    current.replace("@127.0.0.1:5432/", f"@127.0.0.1:{port}/")
+                    .replace("@localhost:5432/", f"@127.0.0.1:{port}/")
+                )
+                object.__setattr__(self, attr, updated)
+        return self
 
     @property
     def allowed_origins_set(self) -> frozenset[str]:

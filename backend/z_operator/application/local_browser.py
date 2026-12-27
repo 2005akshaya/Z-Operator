@@ -86,6 +86,11 @@ def _typed_cell(value: str | None, field_type: str) -> str | int | None:
     return format(number, "f")
 
 
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+    daemon_threads = True
+
+
 @contextmanager
 def _serve_fixture(port: int, session: str) -> Iterator[None]:
     pages = {path: (FIXTURE_ROOT / path[1:]).read_bytes() for path in PAGE_PATHS}
@@ -110,14 +115,14 @@ def _serve_fixture(port: int, session: str) -> Iterator[None]:
         def log_message(self, format: str, *args: object) -> None:
             pass
 
-    with ThreadingHTTPServer(("127.0.0.1", port), FixtureHandler) as server:
-        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True)
+    with _ReusableThreadingHTTPServer(("127.0.0.1", port), FixtureHandler) as server:
+        worker = Thread(target=server.serve_forever, kwargs={"poll_interval": 0.02}, daemon=True)
         worker.start()
         try:
             yield
         finally:
             server.shutdown()
-            worker.join()
+            worker.join(timeout=3.0)
 
 
 async def extract_fixture(scope: FixtureScope, *, headed: bool = False) -> FixtureResult:
@@ -134,73 +139,100 @@ async def extract_fixture(scope: FixtureScope, *, headed: bool = False) -> Fixtu
     matching_items = 0
     complete = True
     field_types = dict(scope.field_types)
+    budget_seconds = max(2, min(40, scope.timeout_seconds))
+    action_timeout_ms = max(5000, min(20000, int(budget_seconds * 600)))
     try:
         with _serve_fixture(scope.port, session):
-            async with asyncio.timeout(min(20, scope.timeout_seconds)), async_playwright() as playwright:
-                browser = await playwright.chromium.launch(headless=not headed)
-                try:
-                    context = await browser.new_context(
-                        service_workers="block", accept_downloads=False, java_script_enabled=False,
+            async with asyncio.timeout(budget_seconds):
+                async with async_playwright() as playwright:
+                    browser = await playwright.chromium.launch(
+                        headless=not headed,
+                        args=[
+                            "--disable-gpu",
+                            "--disable-dev-shm-usage",
+                            "--no-first-run",
+                            "--no-default-browser-check",
+                        ],
                     )
+                    context = None
+                    page = None
+                    try:
+                        context = await browser.new_context(
+                            service_workers="block", accept_downloads=False, java_script_enabled=False,
+                        )
 
-                    async def restrict_request(route: Route) -> None:
-                        if allow_fixture_request(scope, route.request.url, route.request.method):
-                            await route.continue_()
-                        else:
-                            await route.abort("blockedbyclient")
+                        async def restrict_request(route: Route) -> None:
+                            if allow_fixture_request(scope, route.request.url, route.request.method):
+                                await route.continue_()
+                            else:
+                                await route.abort("blockedbyclient")
 
-                    async def reject_socket(socket: WebSocketRoute) -> None:
-                        await socket.close(code=1008, reason="Fixture scope")
+                        async def reject_socket(socket: WebSocketRoute) -> None:
+                            await socket.close(code=1008, reason="Fixture scope")
 
-                    await context.route("**/*", restrict_request)
-                    await context.route_web_socket("**/*", reject_socket)
-                    await context.add_cookies([{
-                        "name": "r1_fixture", "value": session, "url": scope.origin,
-                        "httpOnly": True, "sameSite": "Strict",
-                    }])
-                    page = await context.new_page()
-                    page.set_default_timeout(2500)
-                    for index, path in enumerate(PAGE_PATHS):
-                        if index >= scope.max_pages or not _fixture_path_allowed(path, scope.allowed_paths):
-                            complete = False
-                            break
-                        response = await page.goto(scope.origin + path, wait_until="domcontentloaded")
-                        if response is None or response.status != 200 or page.url != scope.origin + path:
-                            complete = False
-                            break
-                        table = page.get_by_role("table")
-                        rows = await table.locator("tbody tr").all()
-                        if scope.capture and screenshot is None:
-                            screenshot = await table.screenshot(type="png")
-                        for index_in_page, row in enumerate(rows, start=1):
-                            cells = await row.get_by_role("cell").all_inner_texts()
-                            if len(cells) != len(READABLE_FIELDS):
+                        await context.route("**/*", restrict_request)
+                        await context.route_web_socket("**/*", reject_socket)
+                        await context.add_cookies([{
+                            "name": "r1_fixture", "value": session, "url": scope.origin,
+                            "httpOnly": True, "sameSite": "Strict",
+                        }])
+                        page = await context.new_page()
+                        page.set_default_timeout(action_timeout_ms)
+                        for index, path in enumerate(PAGE_PATHS):
+                            if index >= scope.max_pages or not _fixture_path_allowed(path, scope.allowed_paths):
                                 complete = False
-                                continue
-                            values = {key: value.strip() or None for key, value in zip(READABLE_FIELDS, cells, strict=True)}
-                            record_id = values["enquiry_id"]
-                            status = values["status"]
-                            if not record_id or record_id in seen_items or status is None:
+                                break
+                            response = await page.goto(scope.origin + path, wait_until="domcontentloaded")
+                            if response is None or response.status != 200 or page.url != scope.origin + path:
                                 complete = False
-                                continue
-                            seen_items.add(record_id)
-                            values["status"] = status.lower()
-                            if scope.status_filter and values["status"] != scope.status_filter.lower():
-                                continue
-                            matching_items += 1
-                            if len(records) >= scope.max_items:
-                                continue
-                            selected = {key: _typed_cell(values.get(key), field_types.get(key, "string")) for key in scope.fields}
-                            missing = [key for key, value in selected.items() if value is None]
-                            records.append(SyntheticRecord(
-                                item_key=record_id, values=dict(selected), missing_fields=missing,
-                                verification="unknown" if missing else "pass", page_ref=path,
-                                locator_hint=f"table tbody tr:nth-child({index_in_page})",
-                            ))
-                finally:
-                    await browser.close()
+                                break
+                            table = page.get_by_role("table")
+                            rows = await table.locator("tbody tr").all()
+                            if scope.capture and screenshot is None:
+                                screenshot = await table.screenshot(type="png")
+                            for index_in_page, row in enumerate(rows, start=1):
+                                cells = await row.get_by_role("cell").all_inner_texts()
+                                if len(cells) != len(READABLE_FIELDS):
+                                    complete = False
+                                    continue
+                                values = {key: value.strip() or None for key, value in zip(READABLE_FIELDS, cells, strict=True)}
+                                record_id = values["enquiry_id"]
+                                status = values["status"]
+                                if not record_id or record_id in seen_items or status is None:
+                                    complete = False
+                                    continue
+                                seen_items.add(record_id)
+                                values["status"] = status.lower()
+                                if scope.status_filter and values["status"] != scope.status_filter.lower():
+                                    continue
+                                matching_items += 1
+                                if len(records) >= scope.max_items:
+                                    continue
+                                selected = {key: _typed_cell(values.get(key), field_types.get(key, "string")) for key in scope.fields}
+                                missing = [key for key, value in selected.items() if value is None]
+                                records.append(SyntheticRecord(
+                                    item_key=record_id, values=dict(selected), missing_fields=missing,
+                                    verification="unknown" if missing else "pass", page_ref=path,
+                                    locator_hint=f"table tbody tr:nth-child({index_in_page})",
+                                ))
+                    finally:
+                        if page is not None:
+                            try:
+                                await page.close()
+                            except Error:
+                                pass
+                        if context is not None:
+                            try:
+                                await context.close()
+                            except Error:
+                                pass
+                        await browser.close()
+                # Let Windows ProactorEventLoop drain subprocess pipe transport callbacks cleanly
+                await asyncio.sleep(0.05)
     except (Error, OSError, TimeoutError) as exc:
-        raise FixtureBrowserError("The isolated Chromium fixture could not complete within its limits.") from exc
+        raise FixtureBrowserError(
+            f"The isolated Chromium fixture could not complete within its limits ({type(exc).__name__})."
+        ) from exc
     if not complete:
         limitations.append("One or more fixture pages or rows were outside verified coverage.")
     if matching_items > len(records):

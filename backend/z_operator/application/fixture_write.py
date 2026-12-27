@@ -164,7 +164,7 @@ def execute_fixture_dispatch(
         if not eligible:
             finish_job(conn, "dead")
             return False
-        observation_budget = min(14, int((eligible["expires"] - datetime.now(UTC)).total_seconds()) - 1)
+        observation_budget = min(38, int((eligible["expires"] - datetime.now(UTC)).total_seconds()) - 1)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
         observed = asyncio.run(browser_fixture_status(port, path, submit=False, budget=observation_budget)) if observation_budget > 0 else None
@@ -172,7 +172,7 @@ def execute_fixture_dispatch(
         observed = None
     with db.worker_tx(workspace_id=job.workspace_id) as conn:
         current = _authority(conn, job, worker_id, port)
-        dispatch_budget = min(14, int((current["expires"] - datetime.now(UTC)).total_seconds()) - 1) if current else 0
+        dispatch_budget = min(38, int((current["expires"] - datetime.now(UTC)).total_seconds()) - 1) if current else 0
         if not current or observed != "pending" or dispatch_budget <= 0:
             if current:
                 record_exception(conn, "STALE_FIXTURE_TARGET" if observed else "FIXTURE_OBSERVATION_FAILED", None)

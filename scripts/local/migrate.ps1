@@ -28,11 +28,15 @@ from sqlalchemy import create_engine, text
 
 load_dotenv(".env", override=True)
 url_var = os.environ["ZO_MIGRATE_TARGET_VAR"]
+pg_port = os.environ.get("ZO_PG_PORT_OVERRIDE", "").strip()
+target_url = os.environ[url_var]
+if pg_port.isdigit():
+    target_url = target_url.replace("@127.0.0.1:5432/", f"@127.0.0.1:{pg_port}/")
 env = dict(os.environ)
-env["ZO_DB_MIGRATOR_URL"] = env[url_var]
+env["ZO_DB_MIGRATOR_URL"] = target_url
 subprocess.run([os.environ["ZO_ALEMBIC_BIN"], "upgrade", "head"], check=True, env=env)
 
-eng = create_engine(env[url_var])
+eng = create_engine(target_url)
 with eng.connect() as c:
     tables = int(
         c.execute(
