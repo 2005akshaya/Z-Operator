@@ -115,7 +115,7 @@ export const DatasetsPage: React.FC = () => {
   };
 
   const handleCycleStatus = () => {
-    const order = ['pending', 'all', 'qualified', 'verified'];
+    const order = ['pending', 'all', 'qualified', 'contacted', 'closed', 'verified'];
     const idx = order.indexOf(effectiveStatusFilter);
     const next = order[(idx + 1) % order.length];
     setStatusFilterOverride(next);
@@ -243,9 +243,11 @@ export const DatasetsPage: React.FC = () => {
               label="Observed rows"
               value={activeDataset.observed_count}
               detail={
-                activeDataset.inaccessible_count > 0
-                  ? `${activeDataset.inaccessible_count} not accessible`
-                  : 'All accessible rows observed'
+                activeDataset.inaccessible_count === null
+                  ? 'Expected total unknown'
+                  : activeDataset.inaccessible_count > 0
+                    ? `${activeDataset.inaccessible_count} not accessible`
+                    : 'All accessible rows observed'
               }
             />
             <MetricCard
@@ -274,7 +276,9 @@ export const DatasetsPage: React.FC = () => {
               title="Partial coverage"
               description={
                 activeDataset.limitations[0] ??
-                `${activeDataset.inaccessible_count} records are inaccessible and ${activeDataset.unknown_count} observed records are not yet verified. Values are not fabricated.`
+                (activeDataset.inaccessible_count !== null
+                  ? `${activeDataset.inaccessible_count} records are inaccessible and ${activeDataset.unknown_count} observed records are not yet verified. Values are not fabricated.`
+                  : `${activeDataset.unknown_count} observed records are not yet verified or total source count could not be determined. Values are not fabricated.`)
               }
               action={
                 <Button

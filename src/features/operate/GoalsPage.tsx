@@ -230,44 +230,48 @@ export const GoalsPage: React.FC = () => {
                   />
                 </div>
 
-                <p className="text-[28px] font-bold text-[#14283C] tabular-nums pt-1">
-                  {activeGoal.current_metric_value} {activeGoal.metric_unit_label} of {activeGoal.target_baseline_value}
-                </p>
-                <div
-                  className="h-2.5 w-full rounded-full bg-[#E6EEF2] overflow-hidden"
-                  role="progressbar"
-                  aria-label="Goal progress toward target"
-                  aria-valuenow={Math.max(
-                    0,
-                    Math.min(
-                      100,
-                      Math.round(
-                        ((activeGoal.target_baseline_value - activeGoal.current_metric_value) /
-                          activeGoal.target_baseline_value) *
-                          100,
-                      ),
-                    ),
-                  )}
-                  aria-valuemin={0}
-                  aria-valuemax={100}
-                >
-                  <div
-                    className="h-full rounded-full bg-[#007C76]"
-                    style={{
-                      width: `${Math.max(
-                        8,
-                        Math.min(
-                          100,
-                          Math.round(
-                            ((activeGoal.target_baseline_value - activeGoal.current_metric_value) /
-                              activeGoal.target_baseline_value) *
-                              100,
+                {(() => {
+                  const latestObserved =
+                    activeGoal.current_metric_value ??
+                    checksQuery.data?.find((c) => c.observed_value !== null)?.observed_value ??
+                    null;
+                  const pct =
+                    latestObserved !== null
+                      ? Math.max(
+                          0,
+                          Math.min(
+                            100,
+                            Math.round(
+                              ((activeGoal.target_baseline_value - latestObserved) /
+                                activeGoal.target_baseline_value) *
+                                100,
+                            ),
                           ),
-                        ),
-                      )}%`,
-                    }}
-                  />
-                </div>
+                        )
+                      : 0;
+                  return (
+                    <>
+                      <p className="text-[28px] font-bold text-[#14283C] tabular-nums pt-1">
+                        {latestObserved !== null
+                          ? `${latestObserved} ${activeGoal.metric_unit_label} of ${activeGoal.target_baseline_value}`
+                          : `Not yet measured · target ${activeGoal.condition_summary}`}
+                      </p>
+                      <div
+                        className="h-2.5 w-full rounded-full bg-[#E6EEF2] overflow-hidden"
+                        role="progressbar"
+                        aria-label="Goal progress toward target"
+                        aria-valuenow={pct}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                      >
+                        <div
+                          className="h-full rounded-full bg-[#007C76]"
+                          style={{ width: `${latestObserved !== null ? Math.max(8, pct) : 0}%` }}
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <dl className="divide-y divide-[#E6EEF2] text-[13px]">
@@ -320,7 +324,9 @@ export const GoalsPage: React.FC = () => {
                         {(checksQuery.data ?? []).map((chk) => (
                           <tr key={chk.id}>
                             <td className="px-3 py-2.5 font-semibold text-[#14283C] tabular-nums">{chk.time_label}</td>
-                            <td className="px-3 py-2.5 text-[#526779] tabular-nums">{chk.observed_value}</td>
+                            <td className="px-3 py-2.5 text-[#526779] tabular-nums">
+                              {chk.observed_value ?? 'Not measured'}
+                            </td>
                             <td className="px-3 py-2.5">
                               <StatusBadge tone={chk.condition_met ? 'success' : 'warning'} label={chk.result_label} />
                             </td>

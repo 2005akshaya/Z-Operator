@@ -474,7 +474,12 @@ export const SchedulesPage: React.FC = () => {
                   value={currentForm.end_date_label}
                   disabled={!canManage}
                   onChange={(e) => setEditDraft({ ...currentForm, end_date_label: e.target.value })}
-                  helperText={`DST policy: ${activeSchedule.dst_policy} · ${activeSchedule.runs_completed} of ${activeSchedule.max_runs ?? 'unlimited'} runs completed`}
+                  helperText={`DST policy: ${activeSchedule.dst_policy} · ${
+                    activeSchedule.runs_completed ??
+                    (occurrencesQuery.data
+                      ? occurrencesQuery.data.filter((o) => o.outcome === 'dispatched').length
+                      : '—')
+                  } of ${activeSchedule.max_runs ?? 'unlimited'} runs completed`}
                 />
                 <Select
                   label="Missed run policy"

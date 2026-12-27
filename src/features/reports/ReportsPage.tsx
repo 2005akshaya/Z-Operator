@@ -46,15 +46,16 @@ export const ReportsPage: React.FC = () => {
   const { id: routeReportId } = useParams<{ id?: string }>();
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, queryClient } = useApp();
   const { pushToast } = useToast();
 
   const [selectedReportId, setSelectedReportId] = useState<string | null>(null);
   const [format, setFormat] = useState<ReportFormat>('xlsx');
   const [selectedDatasetId, setSelectedDatasetId] = useState<string>(searchParams.get('dataset') ?? '');
-  const [outputFieldsInput, setOutputFieldsInput] = useState(
-    'enquiry_id, status, source reference, verification',
+  const [customOutputFieldsInput, setCustomOutputFieldsInput] = useState<string | null>(
+    isPreviewMode ? 'enquiry_id, status, source reference, verification' : null,
   );
+  const [outputFieldsError, setOutputFieldsError] = useState<string | undefined>();
   const [includeSummary, setIncludeSummary] = useState(true);
 
   const [generating, setGenerating] = useState(false);
@@ -87,11 +88,43 @@ export const ReportsPage: React.FC = () => {
     return (preferred ? datasets.find((d) => d.id === preferred) : null) ?? datasets[0];
   }, [datasets, selectedDatasetId, searchParams]);
 
+  const defaultFieldsInput = useMemo(() => {
+    if (activeDataset && activeDataset.fields.length > 0) {
+      return activeDataset.fields.join(', ');
+    }
+    return 'enquiry_id, customer, status, amount';
+  }, [activeDataset]);
+
+  const outputFieldsInput = customOutputFieldsInput ?? defaultFieldsInput;
+
   const activeReport = useMemo(() => {
     if (reports.length === 0) return null;
     const preferred = selectedReportId ?? routeReportId;
     return (preferred ? reports.find((r) => r.id === preferred) : null) ?? reports[0];
   }, [reports, selectedReportId, routeReportId]);
+
+  const reportPreviewRowsQuery = useQuery({
+    queryKey: ['report-preview-rows', activeWorkspaceId, activeReport?.dataset_id],
+    queryFn: () =>
+      apiClient.listDatasetRows(activeWorkspaceId!, activeReport!.dataset_id!, { limit: 5 }),
+    enabled: Boolean(
+      !isPreviewMode &&
+        activeWorkspaceId &&
+        activeReport?.dataset_id &&
+        activeReport.preview_rows.length === 0,
+    ),
+  });
+
+  const effectivePreviewRows = useMemo(() => {
+    if (!activeReport) return [];
+    if (activeReport.preview_rows.length > 0) return activeReport.preview_rows;
+    return (reportPreviewRowsQuery.data?.items ?? []).map((r) => ({
+      enquiry_id: r.enquiry_id,
+      status: r.status || Object.values(r.fields).find((v) => v != null) || '—',
+      source_ref: r.source_ref,
+      verification: r.verification,
+    }));
+  }, [activeReport, reportPreviewRowsQuery.data]);
 
   const activeProblem =
     mutationProblem ??
@@ -100,13 +133,27 @@ export const ReportsPage: React.FC = () => {
 
   const handleGenerate = async () => {
     if (!activeWorkspaceId || !activeDataset) return;
+    const fields = outputFieldsInput
+      .split(',')
+      .map((f) => f.trim())
+      .filter(Boolean);
+    if (!isPreviewMode) {
+      if (fields.length === 0) {
+        setOutputFieldsError('Specify at least one valid field key (e.g. enquiry_id, status).');
+        return;
+      }
+      const invalidField = fields.find((f) => !/^[a-zA-Z][a-zA-Z0-9_]*$/.test(f));
+      if (invalidField) {
+        setOutputFieldsError(
+          `Invalid field key "${invalidField}". Use alphanumeric/underscore identifiers from the dataset schema (${defaultFieldsInput}).`,
+        );
+        return;
+      }
+    }
+    setOutputFieldsError(undefined);
     setGenerating(true);
     setMutationProblem(null);
     try {
-      const fields = outputFieldsInput
-        .split(',')
-        .map((f) => f.trim())
-        .filter(Boolean);
       const created = await apiClient.createReport(
         activeWorkspaceId,
         activeDataset.run_id,
@@ -278,7 +325,13 @@ export const ReportsPage: React.FC = () => {
                 <Select
                   label="Dataset"
                   value={activeDataset?.id ?? ''}
-                  onChange={(e) => setSelectedDatasetId(e.target.value)}
+                  onChange={(e) => {
+                    setSelectedDatasetId(e.target.value);
+                    if (!isPreviewMode) {
+                      setCustomOutputFieldsInput(null);
+                      setOutputFieldsError(undefined);
+                    }
+                  }}
                   options={
                     datasets.length > 0
                       ? datasets.map((d) => ({
@@ -292,8 +345,17 @@ export const ReportsPage: React.FC = () => {
                 <TextField
                   label="Output fields"
                   value={outputFieldsInput}
-                  onChange={(e) => setOutputFieldsInput(e.target.value)}
-                  placeholder="enquiry_id, status, source reference, verification"
+                  onChange={(e) => {
+                    setCustomOutputFieldsInput(e.target.value);
+                    setOutputFieldsError(undefined);
+                  }}
+                  placeholder={defaultFieldsInput}
+                  helperText={
+                    activeDataset && activeDataset.fields.length > 0
+                      ? `Available dataset fields: ${activeDataset.fields.join(', ')}`
+                      : undefined
+                  }
+                  error={outputFieldsError}
                 />
 
                 <Banner
@@ -409,6 +471,14 @@ export const ReportsPage: React.FC = () => {
                   {!activeReport.partially_verified && activeReport.verification === 'pass' && (
                     <StatusChip tone="success" label="Fully verified" />
                   )}
+                  <StatusChip
+                    tone={activeReport.include_verification_summary ? 'info' : 'neutral'}
+                    label={
+                      activeReport.include_verification_summary
+                        ? 'Verification summary included'
+                        : 'Data rows only (summary omitted)'
+                    }
+                  />
                 </div>
 
                 <div className="rounded-[10px] border border-[#E5EDF2] bg-[#F8FAFC] p-4">
@@ -417,37 +487,49 @@ export const ReportsPage: React.FC = () => {
                   </p>
                   <p className="text-[12px] text-[#526779] mt-1 tabular-nums">
                     {activeReport.observed_rows} observed rows · {activeReport.verified_rows} verified
+                    {activeReport.output_fields.length > 0
+                      ? ` · Fields: ${activeReport.output_fields.join(', ')}`
+                      : ''}
                   </p>
 
-                  <div className="mt-3 overflow-x-auto rounded-lg border border-[#E5EDF2] bg-white">
-                    <table className="w-full text-left border-collapse text-[12px]">
-                      <thead>
-                        <tr className="border-b border-[#E8EFF3] bg-[#F8FAFC] text-[#526779]">
-                          <th className="py-2 px-3 font-semibold">Enquiry</th>
-                          <th className="py-2 px-3 font-semibold">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EDF2F6] text-[#14283C]">
-                        {activeReport.preview_rows.map((row) => (
-                          <tr key={row.enquiry_id}>
-                            <td className="py-2 px-3 font-semibold font-mono">{row.enquiry_id}</td>
-                            <td className="py-2 px-3">{row.status}</td>
+                  {effectivePreviewRows.length > 0 ? (
+                    <div className="mt-3 overflow-x-auto rounded-lg border border-[#E5EDF2] bg-white">
+                      <table className="w-full text-left border-collapse text-[12px]">
+                        <thead>
+                          <tr className="border-b border-[#E8EFF3] bg-[#F8FAFC] text-[#526779]">
+                            <th className="py-2 px-3 font-semibold">Record</th>
+                            <th className="py-2 px-3 font-semibold">Status / Value</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
+                        </thead>
+                        <tbody className="divide-y divide-[#EDF2F6] text-[#14283C]">
+                          {effectivePreviewRows.map((row) => (
+                            <tr key={row.enquiry_id}>
+                              <td className="py-2 px-3 font-semibold font-mono">{row.enquiry_id}</td>
+                              <td className="py-2 px-3">{row.status}</td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  ) : (
+                    <p className="mt-3 rounded-lg border border-[#E5EDF2] bg-white px-3 py-2.5 text-[12px] text-[#526779]">
+                      {reportPreviewRowsQuery.isLoading
+                        ? 'Loading dataset row preview…'
+                        : 'Inline row preview is unavailable for this report. Download the ready artifact below to inspect full exported contents.'}
+                    </p>
+                  )}
                 </div>
 
                 <div>
                   <h3 className="text-[14px] font-semibold text-[#14283C]">Provenance</h3>
                   <p className="text-[13px] text-[#526779] mt-1 tabular-nums">
-                    Run {activeReport.run_code} · Plan v{activeReport.plan_version} ·{' '}
+                    Run {activeReport.run_code}
+                    {activeReport.plan_version !== null ? ` · Plan v${activeReport.plan_version}` : ''} ·{' '}
                     {activeReport.created_at.slice(11, 16)} UTC
                   </p>
                   <p className="text-[13px] text-[#526779] mt-0.5 tabular-nums">
-                    Expected count {activeReport.expected_count ?? 'Unknown'} · {activeReport.inaccessible_count}{' '}
-                    inaccessible
+                    Expected count {activeReport.expected_count ?? 'Unknown'} ·{' '}
+                    {activeReport.inaccessible_count ?? 'Unknown'} inaccessible
                   </p>
                 </div>
 

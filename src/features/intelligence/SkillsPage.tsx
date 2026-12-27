@@ -50,7 +50,7 @@ const TEST_STATUS_TONE: Record<SkillVersion['test_status'], 'success' | 'danger'
 export const SkillsPage: React.FC = () => {
   const { id: routeSkillId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, queryClient, isPreviewMode } = useApp();
   const { pushToast } = useToast();
 
   const canManageSkills = hasCapability(capabilities, 'skill.manage');
@@ -135,14 +135,18 @@ export const SkillsPage: React.FC = () => {
 
   const handleCreateSkill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeWorkspaceId || !newSkillName.trim()) return;
+    const resolvedSiteId =
+      newSkillSiteId ||
+      sites[0]?.id ||
+      (isPreviewMode ? '00000000-0000-4000-8000-000000000201' : '');
+    if (!activeWorkspaceId || !newSkillName.trim() || !resolvedSiteId) return;
     setActionProblem(null);
     setCreatingSkill(true);
     try {
       const created = await apiClient.createSkill(
         activeWorkspaceId,
         {
-          site_id: newSkillSiteId || sites[0]?.id || '00000000-0000-4000-8000-000000000201',
+          site_id: resolvedSiteId,
           name: newSkillName.trim(),
           subtitle: newSkillSubtitle.trim() || undefined,
         },
@@ -657,7 +661,9 @@ export const SkillsPage: React.FC = () => {
             options={
               sites.length > 0
                 ? sites.map((s) => ({ value: s.id, label: s.origin }))
-                : [{ value: '00000000-0000-4000-8000-000000000201', label: 'crm.example.test' }]
+                : isPreviewMode
+                  ? [{ value: '00000000-0000-4000-8000-000000000201', label: 'crm.example.test' }]
+                  : [{ value: '', label: 'Add an approved site origin first' }]
             }
           />
           <Textarea
@@ -671,7 +677,12 @@ export const SkillsPage: React.FC = () => {
             <Button variant="secondary" type="button" onClick={() => setCreateSkillOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" type="submit" loading={creatingSkill}>
+            <Button
+              variant="primary"
+              type="submit"
+              loading={creatingSkill}
+              disabled={!isPreviewMode && sites.length === 0 && !newSkillSiteId}
+            >
               Create draft skill
             </Button>
           </div>

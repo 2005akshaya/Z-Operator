@@ -527,13 +527,16 @@ function createArrayOrPageSchema<T extends z.ZodTypeAny>(itemSchema: T) {
 export class HttpApiClient implements ApiClient {
   public readonly mode = 'http' as const;
   private readonly baseUrl: string;
+  private readonly defaultTimeoutMs: number;
   private csrfToken: string | null = null;
   private onUnauthorized: ((problem: Problem) => void) | null = null;
+  private onWorkspaceAccessRevoked: ((workspaceId: string, problem: Problem) => void) | null = null;
   private readonly prefLimitsCache = new Map<string, z.infer<typeof WireLimitsSchema>>();
   private readonly providerQuotaCache = new Map<string, Record<string, string>>();
 
-  constructor(baseUrl = '') {
+  constructor(baseUrl = '', defaultTimeoutMs = 15_000) {
     this.baseUrl = baseUrl.replace(/\/+$/, '');
+    this.defaultTimeoutMs = defaultTimeoutMs;
   }
 
   public setCsrfToken(token: string | null): void {
@@ -546,6 +549,10 @@ export class HttpApiClient implements ApiClient {
 
   public setOnUnauthorized(handler: ((problem: Problem) => void) | null): void {
     this.onUnauthorized = handler;
+  }
+
+  public setOnWorkspaceAccessRevoked(handler: ((workspaceId: string, problem: Problem) => void) | null): void {
+    this.onWorkspaceAccessRevoked = handler;
   }
 
   private buildUrl(path: string, query?: Record<string, string | number | boolean | undefined>): string {
@@ -569,6 +576,7 @@ export class HttpApiClient implements ApiClient {
       body?: unknown;
       query?: Record<string, string | number | boolean | undefined>;
       requireIdempotency?: boolean;
+      timeoutMs?: number;
       opts?: RequestOptions;
     },
   ): Promise<T> {
@@ -593,6 +601,32 @@ export class HttpApiClient implements ApiClient {
     }
 
     const url = this.buildUrl(path, config?.query);
+    const timeoutMs = config?.timeoutMs ?? this.defaultTimeoutMs;
+    const callerSignal = config?.opts?.signal;
+    const timeoutController = timeoutMs > 0 ? new AbortController() : null;
+    const timeoutId =
+      timeoutController !== null
+        ? setTimeout(() => {
+            timeoutController.abort(new DOMException(`Request timed out after ${timeoutMs}ms`, 'TimeoutError'));
+          }, timeoutMs)
+        : null;
+
+    let effectiveSignal: AbortSignal | undefined = callerSignal ?? timeoutController?.signal;
+    let detachCallerAbort: (() => void) | null = null;
+    if (callerSignal && timeoutController) {
+      if (typeof AbortSignal.any === 'function') {
+        effectiveSignal = AbortSignal.any([callerSignal, timeoutController.signal]);
+      } else if (callerSignal.aborted) {
+        timeoutController.abort(callerSignal.reason);
+        effectiveSignal = timeoutController.signal;
+      } else {
+        const forwardAbort = () => timeoutController.abort(callerSignal.reason);
+        callerSignal.addEventListener('abort', forwardAbort, { once: true });
+        detachCallerAbort = () => callerSignal.removeEventListener('abort', forwardAbort);
+        effectiveSignal = timeoutController.signal;
+      }
+    }
+
     let response: Response;
 
     try {
@@ -601,22 +635,49 @@ export class HttpApiClient implements ApiClient {
         headers,
         credentials: 'include',
         body: config?.body !== undefined ? JSON.stringify(config.body) : undefined,
-        signal: config?.opts?.signal,
+        signal: effectiveSignal,
       });
     } catch (err) {
-      const problem: Problem = {
-        type: 'https://z-operator.invalid/problems/network-unavailable',
-        title: 'API server unreachable',
-        status: 503,
-        detail:
-          err instanceof Error
-            ? `Unable to reach the configured Z-Operator API (${err.message}). No fixture fallback is permitted in HTTP mode.`
-            : 'Unable to reach the configured Z-Operator API.',
-        instance: path,
-        code: 'RUNNER_UNAVAILABLE',
-        correlation_id: generateIdempotencyKey(),
-      };
+      const timedOut = Boolean(timeoutController?.signal.aborted && !callerSignal?.aborted);
+      if (callerSignal?.aborted) {
+        throw new ApiError({
+          type: 'https://z-operator.invalid/problems/request-cancelled',
+          title: 'Request cancelled',
+          status: 499,
+          detail: 'The request was cancelled before completion.',
+          instance: path,
+          code: 'CONFLICT',
+          correlation_id: generateIdempotencyKey(),
+        });
+      }
+      const problem: Problem = timedOut
+        ? {
+            type: 'https://z-operator.invalid/problems/request-timeout',
+            title: 'API request timed out',
+            status: 504,
+            detail: `The Z-Operator API did not respond within ${Math.round(timeoutMs / 1000)}s. Verify backend and PostgreSQL health, then retry.`,
+            instance: path,
+            code: 'RUNNER_UNAVAILABLE',
+            correlation_id: generateIdempotencyKey(),
+          }
+        : {
+            type: 'https://z-operator.invalid/problems/network-unavailable',
+            title: 'API server unreachable',
+            status: 503,
+            detail:
+              err instanceof Error
+                ? `Unable to reach the configured Z-Operator API (${err.message}). No fixture fallback is permitted in HTTP mode.`
+                : 'Unable to reach the configured Z-Operator API.',
+            instance: path,
+            code: 'RUNNER_UNAVAILABLE',
+            correlation_id: generateIdempotencyKey(),
+          };
       throw new ApiError(problem);
+    } finally {
+      if (timeoutId !== null) {
+        clearTimeout(timeoutId);
+      }
+      detachCallerAbort?.();
     }
 
     if (!response.ok) {
@@ -624,6 +685,15 @@ export class HttpApiClient implements ApiClient {
       if (response.status === 401 && !path.startsWith('/api/v1/auth/')) {
         this.csrfToken = null;
         this.onUnauthorized?.(problem);
+      } else if (
+        response.status === 403 &&
+        problem.code === 'SCOPE_DENIED' &&
+        /membership inactive/i.test(problem.title)
+      ) {
+        const wsMatch = /^\/api\/v1\/workspaces\/([^/]+)(?:\/|$)/.exec(path);
+        if (wsMatch?.[1]) {
+          this.onWorkspaceAccessRevoked?.(decodeURIComponent(wsMatch[1]), problem);
+        }
       }
       throw new ApiError(problem);
     }
@@ -1520,7 +1590,7 @@ export class HttpApiClient implements ApiClient {
     const res = await this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}`),
-      z.union([RunSnapshotSchema, RunSchema]),
+      z.union([wire.snapshot, RunSchema]),
       { opts },
     );
     return 'run' in res ? res.run : res;
@@ -1530,7 +1600,7 @@ export class HttpApiClient implements ApiClient {
     const res = await this.request(
       'GET',
       this.wsPath(workspaceId, `/runs/${encodeURIComponent(runId)}`),
-      z.union([RunSnapshotSchema, RunSchema]),
+      z.union([wire.snapshot, RunSchema]),
       { opts },
     );
     if ('run' in res) return res;
@@ -1939,18 +2009,33 @@ export class HttpApiClient implements ApiClient {
   public listDatasetRows(
     workspaceId: string,
     datasetId: string,
-    params?: { status?: string; verification?: string; cursor?: string; limit?: number },
+    params?: {
+      status?: string;
+      field?: string;
+      op?: 'eq' | 'ne' | 'contains' | 'exists';
+      value?: string;
+      verification?: string;
+      cursor?: string;
+      limit?: number;
+    },
     opts?: RequestOptions,
   ): Promise<Page<DatasetRow>> {
+    const statusFilter = params?.status && params.status !== 'all' ? params.status : undefined;
+    const effectiveField = params?.field ?? (statusFilter ? 'status' : undefined);
+    const effectiveOp = params?.op ?? (statusFilter ? 'eq' : undefined);
+    const effectiveValue = params?.value ?? statusFilter;
     return this.request(
       'GET',
       this.wsPath(workspaceId, `/datasets/${encodeURIComponent(datasetId)}/rows`),
       createPageSchema(wire.row),
       {
         query: {
-          ...params,
-          status: params?.status === 'all' ? undefined : params?.status,
+          field: effectiveField,
+          op: effectiveOp,
+          value: effectiveValue,
           verification: params?.verification === 'all' ? undefined : params?.verification,
+          cursor: params?.cursor,
+          limit: params?.limit,
         },
         opts,
       },
@@ -1984,7 +2069,13 @@ export class HttpApiClient implements ApiClient {
         body: {
           dataset_id: payload.dataset_id,
           format: payload.format,
-          parameters: { fields: fields(payload.output_fields), format: payload.format },
+          parameters: {
+            fields: fields(payload.output_fields),
+            format: payload.format,
+            filters: {
+              include_verification_summary: payload.include_verification_summary,
+            },
+          },
         },
         requireIdempotency: true,
         opts,

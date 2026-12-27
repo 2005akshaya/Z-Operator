@@ -45,7 +45,7 @@ const AGENT_LABEL: Record<AgentSubtask['status'], string> = {
 export const AgentSubtasksPage: React.FC = () => {
   const { id: routeRunId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, queryClient, isPreviewMode } = useApp();
   const { pushToast } = useToast();
 
   const canCreateCorrection = hasCapability(capabilities, 'correction.create');
@@ -129,8 +129,8 @@ export const AgentSubtasksPage: React.FC = () => {
           incorrect_mapping: incorrectMapping.trim(),
           correct_mapping: correctMapping.trim(),
           persistence: mode,
-          scope_label: scopeLabel.trim() || 'Invoice site · invoice task only',
-          site_origin: 'invoices.example.test',
+          scope_label: scopeLabel.trim() || 'Scoped run task only',
+          site_origin: isPreviewMode ? 'invoices.example.test' : undefined,
         },
         { idempotencyKey: generateIdempotencyKey() },
       );

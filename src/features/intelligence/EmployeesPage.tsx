@@ -53,7 +53,7 @@ const EMPLOYEE_STATUS_LABEL: Record<DigitalEmployee['status'], string> = {
 export const EmployeesPage: React.FC = () => {
   const { id: routeEmployeeId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, queryClient } = useApp();
   const { pushToast } = useToast();
 
   const canManageEmployees = hasCapability(capabilities, 'employee.manage');
@@ -66,7 +66,7 @@ export const EmployeesPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newGoal, setNewGoal] = useState('');
-  const [newSiteOrigin, setNewSiteOrigin] = useState('crm.example.test');
+  const [newSiteOrigin, setNewSiteOrigin] = useState(isPreviewMode ? 'crm.example.test' : '');
   const [newWorkflowVersionId, setNewWorkflowVersionId] = useState('');
   const [newRemainingChecks, setNewRemainingChecks] = useState('10');
   const [newMaxSteps, setNewMaxSteps] = useState('40');
@@ -145,7 +145,7 @@ export const EmployeesPage: React.FC = () => {
     setEditingEmployee(emp);
     setEditName(emp.name);
     setEditGoal(emp.goal);
-    setEditRemainingChecks(String(emp.remaining_checks));
+    setEditRemainingChecks(String(emp.remaining_checks ?? 10));
     setActionProblem(null);
   };
 
@@ -302,7 +302,7 @@ export const EmployeesPage: React.FC = () => {
                 onClick={() => {
                   setActionProblem(null);
                   setNewWorkflowVersionId(workflows[0]?.latest_version_id ?? '');
-                  setNewSiteOrigin(sites[0]?.origin ?? 'crm.example.test');
+                  setNewSiteOrigin(sites[0]?.origin ?? (isPreviewMode ? 'crm.example.test' : ''));
                   setCreateOpen(true);
                 }}
               >
@@ -491,7 +491,9 @@ export const EmployeesPage: React.FC = () => {
                       Check budget
                     </dt>
                     <dd className="mt-1 text-[13px] font-medium text-[#14283C] tabular-nums">
-                      {activeEmployee.remaining_checks} remaining
+                      {activeEmployee.remaining_checks !== null
+                        ? `${activeEmployee.remaining_checks} remaining`
+                        : 'Bounded per run / schedule'}
                     </dd>
                   </div>
                   <div>
@@ -723,7 +725,9 @@ export const EmployeesPage: React.FC = () => {
               options={
                 sites.length > 0
                   ? sites.map((s) => ({ value: s.origin, label: s.origin }))
-                  : [{ value: 'crm.example.test', label: 'crm.example.test' }]
+                  : isPreviewMode
+                    ? [{ value: 'crm.example.test', label: 'crm.example.test' }]
+                    : [{ value: '', label: 'No approved site origins configured' }]
               }
             />
           </div>

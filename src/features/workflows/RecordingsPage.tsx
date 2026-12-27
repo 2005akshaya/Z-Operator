@@ -290,7 +290,12 @@ export const RecordingsPage: React.FC = () => {
                       />
                     </div>
                     <p className="text-[12px] text-[#526779] mt-1">
-                      Permitted tab · <span className="font-mono">{rec.site_origin}</span> · {rec.event_count} events
+                      Permitted tab · <span className="font-mono">{rec.site_origin}</span>
+                      {rec.event_count !== null
+                        ? ` · ${rec.event_count} events`
+                        : selected && eventsQuery.data
+                          ? ` · ${eventsQuery.data.length} events`
+                          : ''}
                     </p>
                   </button>
                 );

@@ -274,19 +274,25 @@ export const DiscoveryPage: React.FC = () => {
   const remainingChecks = featuredGoal
     ? Math.max(0, featuredGoal.max_checks - featuredGoal.checks_done)
     : 0;
-  const progressPercent = featuredGoal
-    ? Math.min(
-        100,
-        Math.max(
-          8,
-          Math.round(
-            ((featuredGoal.target_baseline_value - featuredGoal.current_metric_value) /
-              featuredGoal.target_baseline_value) *
-              100,
+  const progressPercent =
+    featuredGoal && featuredGoal.current_metric_value != null
+      ? Math.min(
+          100,
+          Math.max(
+            8,
+            Math.round(
+              ((featuredGoal.target_baseline_value - featuredGoal.current_metric_value) /
+                featuredGoal.target_baseline_value) *
+                100,
+            ),
           ),
-        ),
-      )
-    : 0;
+        )
+      : featuredGoal
+        ? Math.min(
+            100,
+            Math.round((featuredGoal.checks_done / Math.max(1, featuredGoal.max_checks)) * 100),
+          )
+        : 0;
 
   return (
     <div className="space-y-6">
@@ -498,8 +504,9 @@ export const DiscoveryPage: React.FC = () => {
                   }
                 />
                 <p className="mt-3 text-[28px] font-bold tracking-tight text-[#14283C] tabular-nums">
-                  {featuredGoal.current_metric_value} {featuredGoal.metric_unit_label} of{' '}
-                  {featuredGoal.target_baseline_value}
+                  {featuredGoal.current_metric_value != null
+                    ? `${featuredGoal.current_metric_value} ${featuredGoal.metric_unit_label} of ${featuredGoal.target_baseline_value}`
+                    : `Pending check · target ${featuredGoal.condition_summary}`}
                 </p>
                 <div
                   className="mt-3 h-2.5 w-full overflow-hidden rounded-full bg-[#E8EFF3]"

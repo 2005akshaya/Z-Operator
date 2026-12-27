@@ -14,7 +14,7 @@ import { Card, ConfirmDialog, EmptyState, Modal, PageHeader, SkeletonBlock } fro
 import { useToast } from '../../shared/ui/toastContext';
 
 export const WorkflowLibraryPage: React.FC = () => {
-  const { apiClient, activeWorkspaceId, capabilities, queryClient, activeWorkspace } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, queryClient, activeWorkspace } = useApp();
   const navigate = useNavigate();
   const { pushToast } = useToast();
 
@@ -23,7 +23,7 @@ export const WorkflowLibraryPage: React.FC = () => {
   const [createOpen, setCreateOpen] = useState(false);
   const [newName, setNewName] = useState('');
   const [newDesc, setNewDesc] = useState('');
-  const [newOrigin, setNewOrigin] = useState('crm.example.test');
+  const [newOrigin, setNewOrigin] = useState(isPreviewMode ? 'crm.example.test' : '');
   const [archiveTarget, setArchiveTarget] = useState<Workflow | null>(null);
   const [busy, setBusy] = useState(false);
   const [actionProblem, setActionProblem] = useState<ReturnType<typeof isApiError> extends boolean ? unknown : never>(
@@ -303,14 +303,18 @@ export const WorkflowLibraryPage: React.FC = () => {
           />
           <Select
             label="Approved site origin"
-            value={newOrigin}
+            value={newOrigin || sitesQuery.data?.items[0]?.origin || ''}
             onChange={(e) => setNewOrigin(e.target.value)}
-            options={(sitesQuery.data?.items ?? [{ origin: 'crm.example.test', label: 'Northstar CRM' }]).map(
-              (s) => ({
-                value: s.origin,
-                label: `${s.origin} (${s.label})`,
-              }),
-            )}
+            options={
+              (sitesQuery.data?.items?.length ?? 0) > 0
+                ? (sitesQuery.data?.items ?? []).map((s) => ({
+                    value: s.origin,
+                    label: `${s.origin} (${s.label})`,
+                  }))
+                : isPreviewMode
+                  ? [{ value: 'crm.example.test', label: 'crm.example.test (Northstar CRM)' }]
+                  : [{ value: '', label: 'No approved site origins configured yet' }]
+            }
           />
           <Textarea
             label="Description"

@@ -44,7 +44,7 @@ const STEP_PALETTE: Array<{
     title: 'Navigate',
     subtitle: 'Approved site',
     defaultTitle: 'Navigate',
-    defaultSubtitle: 'crm.example.test',
+    defaultSubtitle: 'Approved site origin',
   },
   {
     kind: 'extract',
@@ -86,7 +86,7 @@ const STEP_PALETTE: Array<{
 export const WorkflowBuilderPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, queryClient } = useApp();
   const { pushToast } = useToast();
 
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
@@ -165,9 +165,12 @@ export const WorkflowBuilderPage: React.FC = () => {
       key,
       kind: paletteItem.kind,
       title: paletteItem.defaultTitle,
-      subtitle: paletteItem.defaultSubtitle,
+      subtitle:
+        paletteItem.kind === 'navigate'
+          ? workflowQuery.data?.site_origin || (isPreviewMode ? 'crm.example.test' : paletteItem.defaultSubtitle)
+          : paletteItem.defaultSubtitle,
       depends_on: lastKey ? [lastKey] : [],
-      site_origin: workflowQuery.data?.site_origin ?? 'crm.example.test',
+      site_origin: workflowQuery.data?.site_origin || (isPreviewMode ? 'crm.example.test' : null),
       max_items: paletteItem.kind === 'extract' ? 500 : null,
       fields: paletteItem.kind === 'extract' || paletteItem.kind === 'verify' ? ['enquiry_id', 'status'] : [],
       condition_expr: paletteItem.kind === 'branch' ? 'status == pending' : null,

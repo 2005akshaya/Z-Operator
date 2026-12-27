@@ -84,6 +84,18 @@ export const step = adapt(C.RunStepSchema, { ordinal: num, node_key: str, attemp
   status: r.status === 'pending' ? 'queued' : r.status === 'waiting' ? 'paused' : r.status,
   risk: 'unknown',
 }));
+export const snapshot = z.union([
+  C.RunSnapshotSchema,
+  z
+    .object({
+      run: C.RunSchema,
+      steps: z.array(step),
+      session: session.nullish().transform((s) => s ?? null),
+      counts: C.CoverageSchema,
+      last_seq: C.UnsignedIntStringSchema,
+    })
+    .pipe(C.RunSnapshotSchema),
+]);
 const source = z.object({ origin: str, page_ref: str, observed_at: str });
 export const item = adapt(C.RunItemSchema, { item_key: str, state: str, source_ref: source }, (r) => ({
   record_key: r.item_key,
@@ -152,7 +164,8 @@ export const dataset = adapt(
       run_code: r.run_id,
       schema_version: String(r.schema_version),
       fields: r.field_schema.map((f) => f.key),
-      inaccessible_count: 0,
+      inaccessible_count:
+        v.expected_count != null ? Math.max(0, v.expected_count - v.observed_count) : null,
       coverage_percent: v.expected_count ? Math.min(100, (100 * v.observed_count) / v.expected_count) : null,
       partial_coverage: r.status === 'partial' || v.expected_count !== v.observed_count,
     };
@@ -165,22 +178,34 @@ export const row = adapt(C.DatasetRowSchema, { source_key: str, source_ref: sour
   observed_at: r.source_ref.observed_at,
   fields: Object.fromEntries(Object.entries(r.values).map(([k, v]) => [k, v == null ? null : text(v)])),
 }));
-export const report = adapt(C.ReportSchema, { parameters: dict, coverage: C.CoverageSchema.nullish() }, (r) => ({
-  run_code: r.run_id,
-  plan_version: null,
-  dataset_name: r.dataset_id ?? '—',
-  filename: `${r.id}.${r.format}`,
-  partially_verified: r.verification !== 'pass',
-  observed_rows: r.coverage?.observed_count ?? 0,
-  verified_rows: r.coverage?.verified_count ?? 0,
-  expected_count: r.coverage?.expected_count ?? null,
-  inaccessible_count: 0,
-  output_fields: Array.isArray(r.parameters.fields) ? r.parameters.fields.map((f) => text(record(f).key)) : [],
-  include_verification_summary: r.parameters.include_verification_summary === true,
-  formula_sanitized: false,
-  revision: null,
-  preview_rows: [],
-}));
+export const report = adapt(C.ReportSchema, { parameters: dict, coverage: C.CoverageSchema.nullish() }, (r) => {
+  const paramFilters = record(r.parameters.filters);
+  const rawIncludeSummary =
+    typeof r.parameters.include_verification_summary === 'boolean'
+      ? r.parameters.include_verification_summary
+      : typeof paramFilters.include_verification_summary === 'boolean'
+        ? paramFilters.include_verification_summary
+        : true;
+  return {
+    run_code: r.run_id,
+    plan_version: null,
+    dataset_name: r.dataset_id ?? '—',
+    filename: `${r.id}.${r.format}`,
+    partially_verified: r.verification !== 'pass',
+    observed_rows: r.coverage?.observed_count ?? 0,
+    verified_rows: r.coverage?.verified_count ?? 0,
+    expected_count: r.coverage?.expected_count ?? null,
+    inaccessible_count:
+      r.coverage?.expected_count != null
+        ? Math.max(0, r.coverage.expected_count - r.coverage.observed_count)
+        : null,
+    output_fields: Array.isArray(r.parameters.fields) ? r.parameters.fields.map((f) => text(record(f).key)) : [],
+    include_verification_summary: rawIncludeSummary,
+    formula_sanitized: true,
+    revision: null,
+    preview_rows: [],
+  };
+});
 export const replay = adapt(C.ReplayFrameSchema, { occurred_at: str, type: str, payload: dict }, (r) => ({
   timestamp: r.occurred_at,
   time_label: r.occurred_at,
@@ -256,7 +281,8 @@ export const exception = adapt(
       retry_allowed: r.effect_state === 'none' && ops.includes('retry'),
       missing_field: r.detail.missing_field ?? null,
       known_input_options: stringList(r.detail.known_input_options),
-      preserved_success_count: 0,
+      preserved_success_count:
+        typeof r.detail.preserved_success_count === 'number' ? r.detail.preserved_success_count : null,
     };
   },
 );
@@ -382,7 +408,7 @@ export const template = adapt(C.WorkflowTemplateSchema, { name: str, category: s
 }));
 export const recording = adapt(C.RecordingSchema, { consent_at: str }, (r) => ({
   site_origin: r.site_id,
-  event_count: 0,
+  event_count: null,
   redacted_notice: 'Input values are omitted.',
 }));
 export const event = adapt(C.RecordingEventSchema, { target: dict, seq: num }, (r) => ({
@@ -407,7 +433,7 @@ export const schedule = adapt(
       next_due_label: r.next_due_at ?? '—',
       end_date_label: r.end_at ?? '',
       max_runs: r.max_runs ?? null,
-      runs_completed: 0,
+      runs_completed: typeof r.config.runs_completed === 'number' ? r.config.runs_completed : null,
       misfire_policy: r.config.misfire_policy === 'skip' ? 'skip' : 'coalesce',
       dst_policy: 'skip_nonexistent_first',
       status: r.enabled ? 'enabled' : 'paused',
@@ -438,7 +464,7 @@ export const goal = adapt(
       condition_op: op,
       condition_value: text(value),
       condition_summary: [field, op, text(value)].join(' '),
-      current_metric_value: 0,
+      current_metric_value: null,
       target_baseline_value: Math.max(1, Math.floor(Number(value) || 1)),
       metric_unit_label: field,
       interval_minutes: r.interval_seconds / 60,
@@ -449,7 +475,8 @@ export const goal = adapt(
 );
 export const monitor = adapt(C.MonitorCheckSchema, { due_at: str, condition_result: dict.nullish() }, (r) => ({
   time_label: r.due_at,
-  observed_value: r.condition_result?.observed_value ?? 0,
+  observed_value:
+    typeof r.condition_result?.observed_value === 'number' ? r.condition_result.observed_value : null,
   verification: r.condition_result?.verification ?? 'unknown',
   condition_met: r.condition_result?.met ?? null,
   result_label: r.result ?? r.status,
@@ -473,7 +500,12 @@ export const employee = adapt(
     workflow_version_label: r.allowed_scope.workflow_ids.join(', '),
     site_origin: r.allowed_scope.site_ids.join(', '),
     browser_mode: null,
-    remaining_checks: 0,
+    remaining_checks:
+      typeof r.limits.remaining_checks === 'number'
+        ? r.limits.remaining_checks
+        : typeof r.limits.max_daily_runs === 'number'
+          ? r.limits.max_daily_runs
+          : null,
     max_steps: r.limits.max_steps,
     max_items: r.limits.max_items,
     skill_ids: [],

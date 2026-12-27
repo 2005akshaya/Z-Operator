@@ -23,7 +23,6 @@ import {
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError, type RunCommandAction } from '../../shared/api/client';
-import { M2_FIXTURE_IDS } from '../../shared/api/milestone2Fixtures';
 import { SequenceGuard, type StreamConnectionState } from '../../shared/events/eventStream';
 import { hasCapability } from '../../shared/security/rbac';
 import {
@@ -48,6 +47,9 @@ import { Card, ConfirmationDialog, EmptyState, KeyValueList, PageHeader, Progres
 import { useToast } from '../../shared/ui/toastContext';
 
 type DetailTab = 'items' | 'mappings' | 'agents' | 'routes' | 'evidence' | 'events';
+
+const PREVIEW_RUN_R2411 = '00000000-0000-4000-8000-000000002411';
+const PREVIEW_APPROVAL_AP082 = '00000000-0000-4000-8000-000000004082';
 
 function shortRunCode(runId: string): string {
   return `R-${runId.slice(-4).toUpperCase()}`;
@@ -299,11 +301,19 @@ export const LiveRunPage: React.FC = () => {
         idempotencyKey: generateIdempotencyKey(),
       });
       await queryClient.invalidateQueries({ queryKey: ['run-sessions', activeWorkspaceId, activeRunId] });
-      pushToast({
-        tone: 'info',
-        title: 'Redacted frame captured',
-        description: `Updated snapshot for ${session.authorized_origin}. Sensitive fields remain masked.`,
-      });
+      if (isPreviewMode) {
+        pushToast({
+          tone: 'info',
+          title: 'Redacted frame captured',
+          description: `Updated snapshot for ${session.authorized_origin}. Sensitive fields remain masked.`,
+        });
+      } else {
+        pushToast({
+          tone: 'info',
+          title: 'Observation metadata recorded',
+          description: `Recorded DOM observation timestamp for ${session.authorized_origin || 'active session'}. Live browser screenshot streaming is not connected.`,
+        });
+      }
     } catch (err) {
       if (isApiError(err)) setActionProblem(err.problem);
     } finally {
@@ -614,8 +624,8 @@ export const LiveRunPage: React.FC = () => {
                 size="sm"
                 onClick={() =>
                   navigate(
-                    run.id === M2_FIXTURE_IDS.runR2411
-                      ? `/approvals/${M2_FIXTURE_IDS.approvalAp082}`
+                    isPreviewMode && run.id === PREVIEW_RUN_R2411
+                      ? `/approvals/${PREVIEW_APPROVAL_AP082}`
                       : '/approvals',
                   )
                 }
@@ -658,7 +668,8 @@ export const LiveRunPage: React.FC = () => {
               <div>
                 <h2 className="text-[16px] font-semibold text-[#14283C]">Live browser view</h2>
                 <p className="text-[12px] text-[#526779]">
-                  Authorized tab · {session?.authorized_origin ?? 'crm.example.test'} · Updated{' '}
+                  Authorized tab ·{' '}
+                  {session?.authorized_origin || (isPreviewMode ? 'crm.example.test' : 'No active origin')} · Updated{' '}
                   {session ? formatTimestamp(session.last_frame_at) : 'unavailable'}
                 </p>
               </div>
@@ -671,7 +682,7 @@ export const LiveRunPage: React.FC = () => {
                   loading={commandLoading === 'frame'}
                   disabled={!session || !canControl || isTerminal}
                 >
-                  Capture frame
+                  {isPreviewMode ? 'Capture frame' : 'Record observation'}
                 </Button>
                 <Button
                   variant="secondary"
@@ -696,56 +707,83 @@ export const LiveRunPage: React.FC = () => {
                     <span className="h-2.5 w-2.5 rounded-full bg-[#3DA377]" />
                   </div>
                   <div className="flex-1 truncate rounded-md bg-white px-3 py-1 text-[12px] font-mono text-[#14283C]">
-                    {session.current_url}
+                    {session.current_url || 'Origin pending'}
                   </div>
                 </div>
 
-                {/* Redacted browser viewport */}
-                <div className="rounded-[8px] bg-white p-4 text-[#14283C]">
-                  <div className="flex items-center justify-between gap-2 mb-3">
-                    <div>
-                      <p className="text-[16px] font-semibold text-[#14283C]">Northstar CRM</p>
-                      <p className="text-[12px] text-[#526779]">
-                        {session.status === 'auth_handoff'
-                          ? 'Manual authentication handoff · sensitive login fields masked'
-                          : 'Enquiries / Pending · sensitive contact fields redacted'}
-                      </p>
+                {/* Browser viewport: preview fixture rows vs honest HTTP observation/stream capability disclosure */}
+                {isPreviewMode || session.redacted_rows.length > 0 ? (
+                  <div className="rounded-[8px] bg-white p-4 text-[#14283C]">
+                    <div className="flex items-center justify-between gap-2 mb-3">
+                      <div>
+                        <p className="text-[16px] font-semibold text-[#14283C]">
+                          {isPreviewMode ? 'Northstar CRM' : session.authorized_origin || 'Authorized page'}
+                        </p>
+                        <p className="text-[12px] text-[#526779]">
+                          {session.status === 'auth_handoff'
+                            ? 'Manual authentication handoff · sensitive login fields masked'
+                            : 'Redacted DOM observation rows · sensitive fields masked'}
+                        </p>
+                      </div>
+                      {session.status === 'auth_handoff' && (
+                        <StatusChip
+                          tone="warning"
+                          label="Manual login required"
+                          icon={<KeyRound className="h-3.5 w-3.5" />}
+                        />
+                      )}
                     </div>
-                    {session.status === 'auth_handoff' && (
-                      <StatusChip
-                        tone="warning"
-                        label="Manual login required"
-                        icon={<KeyRound className="h-3.5 w-3.5" />}
-                      />
-                    )}
-                  </div>
 
-                  <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-[13px]">
-                      <thead>
-                        <tr className="border-b border-[#E8EFF3] text-[12px] text-[#526779]">
-                          <th className="py-2 pr-4 font-medium">Enquiry</th>
-                          <th className="py-2 pr-4 font-medium">Contact</th>
-                          <th className="py-2 font-medium">Status</th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[#EEF3F6]">
-                        {session.redacted_rows.map((row) => (
-                          <tr key={row.id}>
-                            <td className="py-2.5 pr-4 font-semibold font-mono text-[#14283C]">{row.id}</td>
-                            <td className="py-2.5 pr-4 text-[#526779]">{row.contact}</td>
-                            <td className="py-2.5 font-medium text-[#895213]">
-                              <span className="inline-flex items-center gap-1.5">
-                                <span className="h-2 w-2 rounded-full bg-[#B4701D]" aria-hidden="true" />
-                                {row.status}
-                              </span>
-                            </td>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse text-[13px]">
+                        <thead>
+                          <tr className="border-b border-[#E8EFF3] text-[12px] text-[#526779]">
+                            <th className="py-2 pr-4 font-medium">Enquiry</th>
+                            <th className="py-2 pr-4 font-medium">Contact</th>
+                            <th className="py-2 font-medium">Status</th>
                           </tr>
-                        ))}
-                      </tbody>
-                    </table>
+                        </thead>
+                        <tbody className="divide-y divide-[#EEF3F6]">
+                          {session.redacted_rows.map((row) => (
+                            <tr key={row.id}>
+                              <td className="py-2.5 pr-4 font-semibold font-mono text-[#14283C]">{row.id}</td>
+                              <td className="py-2.5 pr-4 text-[#526779]">{row.contact}</td>
+                              <td className="py-2.5 font-medium text-[#895213]">
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="h-2 w-2 rounded-full bg-[#B4701D]" aria-hidden="true" />
+                                  {row.status}
+                                </span>
+                              </td>
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
                   </div>
-                </div>
+                ) : (
+                  <div className="rounded-[8px] bg-white p-5 text-[#14283C] space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-[15px] font-semibold text-[#14283C]">
+                        {session.status === 'auth_handoff'
+                          ? 'Manual authentication handoff active'
+                          : 'Live frame stream unavailable'}
+                      </p>
+                      <StatusChip
+                        tone={session.status === 'auth_handoff' ? 'warning' : 'neutral'}
+                        label={
+                          session.status === 'auth_handoff'
+                            ? 'Manual login required'
+                            : `Session: ${session.status}`
+                        }
+                      />
+                    </div>
+                    <p className="text-[13px] leading-[20px] text-[#526779]">
+                      {session.status === 'auth_handoff'
+                        ? 'Complete authentication directly in the authorized companion browser tab. Sensitive credentials are never streamed or stored.'
+                        : 'Session metadata is attached, but live browser frame streaming is not connected in this runtime. Any captured screenshots appear under the Evidence tab once verified.'}
+                    </p>
+                  </div>
+                )}
               </div>
             ) : (
               <div className="rounded-[12px] border border-dashed border-[#C7D6DF] bg-[#F8FAFC] p-8 text-center">

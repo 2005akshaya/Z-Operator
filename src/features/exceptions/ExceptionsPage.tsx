@@ -170,7 +170,10 @@ export const ExceptionsPage: React.FC = () => {
               : action === 'retry'
                 ? `Retried ${updated.record_label}`
                 : `Skipped ${updated.record_label}`,
-        description: `${updated.preserved_success_count} verified records remain untouched.`,
+        description:
+          updated.preserved_success_count !== null
+            ? `${updated.preserved_success_count} verified records remain untouched.`
+            : 'Previously verified records remain untouched.',
       });
     } catch (err) {
       if (isApiError(err)) setMutationProblem(err.problem);
@@ -351,8 +354,9 @@ export const ExceptionsPage: React.FC = () => {
                 <div className="rounded-[10px] border border-[#E5EDF2] bg-[#F8FAFC] p-4 space-y-2">
                   <p className="text-[13px] leading-[21px] text-[#14283C]">{activeException.detail}</p>
                   <p className="text-[12px] text-[#166B47] font-medium">
-                    {activeException.preserved_success_count} verified records in Run {activeException.run_code}{' '}
-                    are preserved and will not be re-executed.
+                    {activeException.preserved_success_count !== null
+                      ? `${activeException.preserved_success_count} verified records in Run ${activeException.run_code} are preserved and will not be re-executed.`
+                      : `Verified records in Run ${activeException.run_code} are preserved and will not be re-executed.`}
                   </p>
                 </div>
 

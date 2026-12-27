@@ -43,7 +43,7 @@ const CORRECTION_TONE: Record<CorrectionRecord['status'], 'warning' | 'success' 
 export const CorrectionsPage: React.FC = () => {
   const { id: routeCorrectionId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode, queryClient } = useApp();
   const { pushToast } = useToast();
 
   const canCreateCorrection = hasCapability(capabilities, 'correction.create');
@@ -56,7 +56,7 @@ export const CorrectionsPage: React.FC = () => {
   const [correctMapping, setCorrectMapping] = useState('invoice_date ← issue_date');
   const [persistence, setPersistence] = useState<'reusable_rule' | 'one_time_fix'>('reusable_rule');
   const [scopeLabel, setScopeLabel] = useState('Invoice site · invoice task only');
-  const [siteOrigin, setSiteOrigin] = useState('invoices.example.test');
+  const [siteOrigin, setSiteOrigin] = useState(isPreviewMode ? 'invoices.example.test' : '');
   const [submittingMode, setSubmittingMode] = useState<'reusable_rule' | 'one_time_fix' | null>(null);
 
   const [statusFilter, setStatusFilter] = useState<'all' | CorrectionRecord['status']>('all');
@@ -106,7 +106,10 @@ export const CorrectionsPage: React.FC = () => {
     return corrections.filter((c) => c.status === statusFilter);
   }, [corrections, statusFilter]);
 
-  const effectiveRunId = selectedRunId || runs[0]?.id || '00000000-0000-4000-8000-000000002408';
+  const effectiveRunId =
+    selectedRunId ||
+    runs[0]?.id ||
+    (isPreviewMode ? '00000000-0000-4000-8000-000000002408' : '');
 
   const handleToggleLearningConsent = async (granted: boolean) => {
     if (!activeWorkspaceId) return;
@@ -139,6 +142,10 @@ export const CorrectionsPage: React.FC = () => {
 
   const handleSubmitCorrection = async (mode: 'reusable_rule' | 'one_time_fix') => {
     if (!activeWorkspaceId) return;
+    if (!effectiveRunId) {
+      pushToast({ tone: 'warning', title: 'Select an existing workspace run first' });
+      return;
+    }
     if (!incorrectMapping.trim() || !correctMapping.trim()) {
       pushToast({ tone: 'warning', title: 'Specify both current and corrected field mappings' });
       return;
@@ -154,7 +161,7 @@ export const CorrectionsPage: React.FC = () => {
           correct_mapping: correctMapping.trim(),
           persistence: mode,
           scope_label: scopeLabel.trim() || 'Scoped task only',
-          site_origin: siteOrigin.trim() || 'invoices.example.test',
+          site_origin: siteOrigin.trim() || (isPreviewMode ? 'invoices.example.test' : undefined),
         },
         { idempotencyKey: generateIdempotencyKey() },
       );
