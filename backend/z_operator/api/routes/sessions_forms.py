@@ -21,11 +21,11 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
 from z_operator.application.events import emit_run_event
 from z_operator.application.guarded_execution import ensure_synthetic_device
 from z_operator.application.runner_hybrid import select_execution_plane
-from z_operator.config import get_settings
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     BrowserSessionCreateRequest,
@@ -69,11 +69,28 @@ def _row_to_form_mapping_dto(r: Any) -> FormMappingDTO:
 @router.get("/runs/{run_id}/form-mappings", response_model=PageResponse[FormMappingDTO])
 def list_run_form_mappings(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[FormMappingDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters = {"run_id": str(run_id)}
+    clauses = ["fm.workspace_id = :ws", "rs.run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/form-mappings",
+            filters=filters,
+        )
+        clauses.append("(fm.created_at, fm.id) > (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -81,20 +98,34 @@ def list_run_form_mappings(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT fm.id, fm.workspace_id, fm.created_at, fm.updated_at, fm.revision, "
-                "fm.step_id, fm.field_key, fm.target, fm.value_ref, fm.confidence, fm.status "
-                "FROM zo.form_mappings fm "
-                "JOIN zo.run_steps rs ON rs.workspace_id = fm.workspace_id AND rs.id = fm.step_id "
-                "WHERE fm.workspace_id = :ws AND rs.run_id = :rid "
-                "ORDER BY fm.created_at ASC, fm.id ASC LIMIT :lim"
+                f"SELECT fm.id, fm.workspace_id, fm.created_at, fm.updated_at, fm.revision, "
+                f"fm.step_id, fm.field_key, fm.target, fm.value_ref, fm.confidence, fm.status "
+                f"FROM zo.form_mappings fm "
+                f"JOIN zo.run_steps rs ON rs.workspace_id = fm.workspace_id AND rs.id = fm.step_id "
+                f"WHERE {' AND '.join(clauses)} "
+                f"ORDER BY fm.created_at ASC, fm.id ASC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/form-mappings",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[FormMappingDTO](
-        items=[_row_to_form_mapping_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_form_mapping_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -205,11 +236,28 @@ def _row_to_session_dto(r: Any) -> BrowserSessionDTO:
 @router.get("/runs/{run_id}/sessions", response_model=PageResponse[BrowserSessionDTO])
 def list_run_sessions(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[BrowserSessionDTO]:
     require_capability(principal, "run.read", "run.control", "audit.read")
+    filters = {"run_id": str(run_id)}
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/sessions",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -217,18 +265,32 @@ def list_run_sessions(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, run_id, device_id, site_id, credential_id, "
-                "mode::text AS mode, status, control_epoch, owner_kind, session_ref, current_origin, last_seen_at, expires_at "
-                "FROM zo.browser_sessions WHERE workspace_id = :ws AND run_id = :rid "
-                "ORDER BY created_at DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, run_id, device_id, site_id, credential_id, "
+                f"mode::text AS mode, status, control_epoch, owner_kind, session_ref, current_origin, last_seen_at, expires_at "
+                f"FROM zo.browser_sessions WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/sessions",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[BrowserSessionDTO](
-        items=[_row_to_session_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_session_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

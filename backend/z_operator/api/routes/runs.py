@@ -20,8 +20,9 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
+from z_operator.api.routes.sessions_forms import _row_to_session_dto
 from z_operator.api.routes.tasks import _row_to_run_dto
-from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.api.security import decode_cursor, decode_int_cursor, encode_cursor, encode_int_cursor, parse_if_match
 from z_operator.application.events import emit_run_event
 from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
@@ -432,8 +433,19 @@ def get_run_snapshot(
             {"ws": str(principal.workspace_id), "rid": str(run_id)},
         ).mappings().all()
 
+        sess_row = conn.execute(
+            text(
+                "SELECT id, workspace_id, created_at, updated_at, run_id, device_id, site_id, credential_id, "
+                "mode::text AS mode, status, control_epoch, owner_kind, session_ref, current_origin, last_seen_at, expires_at "
+                "FROM zo.browser_sessions WHERE workspace_id = :ws AND run_id = :rid "
+                "ORDER BY updated_at DESC, created_at DESC LIMIT 1"
+            ),
+            {"ws": str(principal.workspace_id), "rid": str(run_id)},
+        ).mappings().first()
+
     run_dto = _row_to_run_dto(rrow)
     counts = run_dto.summary or CoverageDTO()
+    sess_payload = _row_to_session_dto(sess_row).model_dump(mode="json") if sess_row is not None else None
     response.headers["ETag"] = f'"{run_dto.revision}"'
     return SnapshotDTO(
         run=run_dto,
@@ -454,7 +466,7 @@ def get_run_snapshot(
             )
             for s in step_rows
         ],
-        session=None,
+        session=sess_payload,
         counts=counts,
         last_seq=run_dto.last_seq,
     )
@@ -463,11 +475,27 @@ def get_run_snapshot(
 @router.get("/runs/{run_id}/steps", response_model=PageResponse[RunStepDTO])
 def list_run_steps(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RunStepDTO]:
     require_capability(principal, "run.read", "audit.read")
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        c_ord, c_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/steps",
+            filters={},
+        )
+        clauses.append("(ordinal, id) > (:co, :cid)")
+        params["co"] = c_ord
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -481,15 +509,28 @@ def list_run_steps(
             raise ApiProblem(status=404, code="NOT_FOUND", title="Run not found", detail="Run not found.")
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, revision, run_id, node_key, "
-                "status, ordinal, attempt_count, started_at, ended_at "
-                "FROM zo.run_steps WHERE workspace_id = :ws AND run_id = :rid "
-                "ORDER BY ordinal ASC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, revision, run_id, node_key, "
+                f"status, ordinal, attempt_count, started_at, ended_at "
+                f"FROM zo.run_steps WHERE {' AND '.join(clauses)} "
+                f"ORDER BY ordinal ASC, id ASC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/steps",
+            filters={},
+            sort_int=int(last["ordinal"]),
+            row_id=last["id"],
+        )
     return PageResponse[RunStepDTO](
         items=[
             RunStepDTO(
@@ -506,9 +547,9 @@ def list_run_steps(
                 started_at=s["started_at"],
                 ended_at=s["ended_at"],
             )
-            for s in rows[:limit]
+            for s in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -518,19 +559,36 @@ def list_run_items(
     run_id: UUID,
     state: str | None = Query(default=None),
     verification: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ItemOutcomeDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters: dict[str, Any] = {}
     clauses = ["workspace_id = :ws", "run_id = :rid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
     if state is not None:
+        filters["state"] = state
         clauses.append("state = :st")
         params["st"] = state
     if verification is not None:
+        filters["verification"] = verification
         clauses.append("verification = CAST(:vf AS zo.verification_state)")
         params["vf"] = verification
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/items",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) > (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -554,6 +612,19 @@ def list_run_items(
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/items",
+            filters=filters,
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
     return PageResponse[ItemOutcomeDTO](
         items=[
             ItemOutcomeDTO(
@@ -570,9 +641,9 @@ def list_run_items(
                 verification=r["verification"],
                 attempt_count=int(r["attempt_count"]),
             )
-            for r in rows[:limit]
+            for r in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 

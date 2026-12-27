@@ -23,10 +23,11 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import canonical_json_sha256, sha256_bytes
+from z_operator.api.security import canonical_json_sha256, decode_cursor, encode_cursor, sha256_bytes
 from z_operator.application.runner_control import apply_runner_control_stopped
 from z_operator.application.runner_protocol import verify_pairing_proof
 from z_operator.application.workflow_reuse import ingest_discovery_signal_and_propose, ingest_sanitized_recording_event
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     DeviceDTO,
@@ -95,11 +96,28 @@ def _row_to_device_dto(r: Any) -> DeviceDTO:
 
 @router.get("/devices", response_model=PageResponse[DeviceDTO])
 def list_devices(
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[DeviceDTO]:
     require_capability(principal, "device.manage", "workspace.manage", "run.read")
+    filters: dict[str, Any] = {}
+    clauses = ["workspace_id = :ws"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /devices",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -107,17 +125,31 @@ def list_devices(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, owner_id, kind, name, "
-                "capabilities, protocol_version, status, last_seen_at, revoked_at "
-                "FROM zo.devices WHERE workspace_id = :ws ORDER BY created_at DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, owner_id, kind, name, "
+                f"capabilities, protocol_version, status, last_seen_at, revoked_at "
+                f"FROM zo.devices WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /devices",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[DeviceDTO](
-        items=[_row_to_device_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_device_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

@@ -20,8 +20,9 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
-from z_operator.application.workflow_reuse import validate_workflow_graph
+from z_operator.api.security import decode_cursor, decode_int_cursor, encode_cursor, encode_int_cursor, parse_if_match
+from z_operator.application.workflow_reuse import normalize_workflow_field_schema, validate_workflow_graph
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b5 import (
     TemplateCreateRequest,
@@ -72,8 +73,8 @@ def _row_to_version_dto(r: Any) -> WorkflowVersionDTO:
         version=int(r["version"]),
         author_id=r["author_id"],
         graph=dict(r["graph"]) if isinstance(r["graph"], dict) else {},
-        input_schema=dict(r["input_schema"]) if isinstance(r["input_schema"], dict) else {},
-        output_schema=dict(r["output_schema"]) if isinstance(r["output_schema"], dict) else {},
+        input_schema=normalize_workflow_field_schema(r["input_schema"] if isinstance(r["input_schema"], dict) else {}),
+        output_schema=normalize_workflow_field_schema(r["output_schema"] if isinstance(r["output_schema"], dict) else {}),
         validation=dict(r["validation"]) if isinstance(r["validation"], dict) else {},
         status=r["status"],
         digest=bytes(r["digest"]).hex() if r["digest"] is not None else None,
@@ -107,16 +108,32 @@ def _row_to_template_dto(r: Any) -> TemplateDTO:
 @router.get("/workflows", response_model=PageResponse[WorkflowDTO])
 def list_workflows(
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[WorkflowDTO]:
     require_capability(principal, "workflow.read", "workflow.write", "audit.read")
+    filters: dict[str, Any] = {}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if status is not None:
+        filters["status"] = status
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /workflows",
+            filters=filters,
+        )
+        clauses.append("(updated_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -136,7 +153,24 @@ def list_workflows(
         )
 
     has_more = len(rows) > limit
-    return PageResponse[WorkflowDTO](items=[_row_to_workflow_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /workflows",
+            filters=filters,
+            created_at=last["updated_at"],
+            row_id=last["id"],
+        )
+    return PageResponse[WorkflowDTO](
+        items=[_row_to_workflow_dto(r) for r in page_rows],
+        next_cursor=next_cursor,
+        has_more=has_more,
+    )
 
 
 @router.post("/workflows", status_code=201, response_model=WorkflowDTO)
@@ -321,11 +355,27 @@ def patch_workflow(
 @router.get("/workflows/{workflow_id}/versions", response_model=PageResponse[WorkflowVersionDTO])
 def list_workflow_versions(
     workflow_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[WorkflowVersionDTO]:
     require_capability(principal, "workflow.read", "workflow.write", "audit.read")
+    clauses = ["workspace_id = :ws", "workflow_id = :wid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "wid": str(workflow_id), "lim": limit + 1}
+    if cursor is not None:
+        c_ver, c_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /workflows/{workflow_id}/versions",
+            filters={},
+        )
+        clauses.append("(version, id) < (:cv, :cid)")
+        params["cv"] = c_ver
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -334,18 +384,35 @@ def list_workflow_versions(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, revision, workflow_id, version, author_id, "
-                    "graph, input_schema, output_schema, validation, status, digest, published_at "
-                    "FROM zo.workflow_versions WHERE workspace_id = :ws AND workflow_id = :wid "
-                    "ORDER BY version DESC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, revision, workflow_id, version, author_id, "
+                    f"graph, input_schema, output_schema, validation, status, digest, published_at "
+                    f"FROM zo.workflow_versions WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY version DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "wid": str(workflow_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[WorkflowVersionDTO](items=[_row_to_version_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /workflows/{workflow_id}/versions",
+            filters={},
+            sort_int=int(last["version"]),
+            row_id=last["id"],
+        )
+    return PageResponse[WorkflowVersionDTO](
+        items=[_row_to_version_dto(r) for r in page_rows],
+        next_cursor=next_cursor,
+        has_more=has_more,
+    )
 
 
 @router.post("/workflows/{workflow_id}/versions", status_code=201, response_model=WorkflowVersionDTO)
@@ -406,8 +473,8 @@ def create_workflow_version(
                     "ver": max_ver + 1,
                     "auth": str(principal.member_id),
                     "g": json.dumps(payload.graph),
-                    "ins": json.dumps(payload.input_schema),
-                    "outs": json.dumps(payload.output_schema),
+                    "ins": json.dumps(normalize_workflow_field_schema(payload.input_schema)),
+                    "outs": json.dumps(normalize_workflow_field_schema(payload.output_schema)),
                 },
             )
             .mappings()
@@ -522,8 +589,12 @@ def patch_workflow_version(
             )
 
         new_graph = payload.graph if payload.graph is not None else cur["graph"]
-        new_in = payload.input_schema if payload.input_schema is not None else cur["input_schema"]
-        new_out = payload.output_schema if payload.output_schema is not None else cur["output_schema"]
+        new_in = normalize_workflow_field_schema(
+            payload.input_schema if payload.input_schema is not None else cur["input_schema"]
+        )
+        new_out = normalize_workflow_field_schema(
+            payload.output_schema if payload.output_schema is not None else cur["output_schema"]
+        )
         row = (
             conn.execute(
                 text(
@@ -905,17 +976,33 @@ def clone_workflow(
 @router.get("/templates", response_model=PageResponse[TemplateDTO])
 def list_templates(
     category: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[TemplateDTO]:
     """List templates enforcing visibility (workspace-visible OR owned by caller)."""
     require_capability(principal, "workflow.read", "template.manage", "audit.read")
+    filters: dict[str, Any] = {}
     clauses = ["workspace_id = :ws", "(visibility = 'workspace' OR owner_id = :mid)"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "mid": str(principal.member_id), "lim": limit + 1}
     if category is not None:
+        filters["category"] = category
         clauses.append("category = :cat")
         params["cat"] = category
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /templates",
+            filters=filters,
+        )
+        clauses.append("(updated_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -935,7 +1022,24 @@ def list_templates(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[TemplateDTO](items=[_row_to_template_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /templates",
+            filters=filters,
+            created_at=last["updated_at"],
+            row_id=last["id"],
+        )
+    return PageResponse[TemplateDTO](
+        items=[_row_to_template_dto(r) for r in page_rows],
+        next_cursor=next_cursor,
+        has_more=has_more,
+    )
 
 
 @router.post("/templates", status_code=201, response_model=TemplateDTO)

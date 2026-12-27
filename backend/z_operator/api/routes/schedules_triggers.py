@@ -22,12 +22,13 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
 from z_operator.application.scheduling_monitoring import (
     compute_next_cron_due,
     validate_timezone,
     verify_and_record_webhook_trigger,
 )
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b6 import (
     ScheduleCreateRequest,
@@ -86,16 +87,31 @@ def _row_to_occurrence_dto(r: Any) -> TriggerOccurrenceDTO:
 @router.get("/schedules", response_model=PageResponse[ScheduleDTO])
 def list_schedules(
     enabled: bool | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ScheduleDTO]:
     require_capability(principal, "schedule.manage", "run.read", "audit.read")
+    filters = {"enabled": enabled}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if enabled is not None:
         clauses.append("enabled = :en")
         params["en"] = enabled
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /schedules",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -107,7 +123,7 @@ def list_schedules(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, workflow_version_id, "
                     f"employee_id, name, trigger_type, expression, timezone, next_due_at, end_at, max_runs, config, enabled "
-                    f"FROM zo.schedules WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT :lim"
+                    f"FROM zo.schedules WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -115,7 +131,21 @@ def list_schedules(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[ScheduleDTO](items=[_row_to_schedule_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /schedules",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[ScheduleDTO](items=[_row_to_schedule_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/schedules", status_code=201, response_model=ScheduleDTO)
@@ -420,11 +450,28 @@ def delete_schedule(
 @router.get("/schedules/{schedule_id}/occurrences", response_model=PageResponse[TriggerOccurrenceDTO])
 def list_schedule_occurrences(
     schedule_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[TriggerOccurrenceDTO]:
     require_capability(principal, "schedule.manage", "run.read", "audit.read")
+    filters = {"schedule_id": str(schedule_id)}
+    clauses = ["workspace_id = :ws", "schedule_id = :sid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "sid": str(schedule_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /schedules/{schedule_id}/occurrences",
+            filters=filters,
+        )
+        clauses.append("(due_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -433,17 +480,31 @@ def list_schedule_occurrences(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, schedule_id, occurrence_key, due_at, payload, status "
-                    "FROM zo.trigger_occurrences WHERE workspace_id = :ws AND schedule_id = :sid "
-                    "ORDER BY due_at DESC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, schedule_id, occurrence_key, due_at, payload, status "
+                    f"FROM zo.trigger_occurrences WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY due_at DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "sid": str(schedule_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[TriggerOccurrenceDTO](items=[_row_to_occurrence_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /schedules/{schedule_id}/occurrences",
+            filters=filters,
+            created_at=page[-1]["due_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[TriggerOccurrenceDTO](items=[_row_to_occurrence_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/schedules/{schedule_id}/test-trigger", status_code=201, response_model=TriggerOccurrenceDTO)

@@ -21,7 +21,14 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import (
+    decode_cursor,
+    decode_int_cursor,
+    encode_cursor,
+    encode_int_cursor,
+    parse_if_match,
+)
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import LimitsDTO, PageResponse
 from z_operator.contracts.b2 import RunDTO
 from z_operator.contracts.b6 import (
@@ -123,16 +130,31 @@ def _row_to_subtask_dto(r: Any) -> AgentSubtaskDTO:
 @router.get("/employees", response_model=PageResponse[EmployeeDTO])
 def list_employees(
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[EmployeeDTO]:
     require_capability(principal, "employee.manage", "run.read", "audit.read")
+    filters = {"status": status}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /employees",
+            filters=filters,
+        )
+        clauses.append("(updated_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -143,7 +165,7 @@ def list_employees(
             conn.execute(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, name, goal, allowed_scope, limits, status "
-                    f"FROM zo.employees WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC LIMIT :lim"
+                    f"FROM zo.employees WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -151,7 +173,21 @@ def list_employees(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[EmployeeDTO](items=[_row_to_employee_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /employees",
+            filters=filters,
+            created_at=page[-1]["updated_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[EmployeeDTO](items=[_row_to_employee_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/employees", status_code=201, response_model=EmployeeDTO)
@@ -365,12 +401,29 @@ def patch_employee(
 @router.get("/employees/{employee_id}/runs", response_model=PageResponse[RunDTO])
 def list_employee_runs(
     employee_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RunDTO]:
     """Scoped run history for an employee (enforces zo.runs can_read_run FORCE RLS)."""
     require_capability(principal, "run.read", "audit.read")
+    filters = {"employee_id": str(employee_id)}
+    clauses = ["workspace_id = :ws", "employee_id = :eid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "eid": str(employee_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /employees/{employee_id}/runs",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -379,20 +432,34 @@ def list_employee_runs(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, policy_id, "
-                    "parent_run_id, kind, status::text AS status, verification::text AS verification, "
-                    "browser_mode::text AS browser_mode, inference_mode::text AS inference_mode, "
-                    "last_seq, control_epoch, cancel_requested_at, started_at, ended_at, deadline, result_summary "
-                    "FROM zo.runs WHERE workspace_id = :ws AND employee_id = :eid "
-                    "ORDER BY created_at DESC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, policy_id, "
+                    f"parent_run_id, kind, status::text AS status, verification::text AS verification, "
+                    f"browser_mode::text AS browser_mode, inference_mode::text AS inference_mode, "
+                    f"last_seq, control_epoch, cancel_requested_at, started_at, ended_at, deadline, result_summary "
+                    f"FROM zo.runs WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "eid": str(employee_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /employees/{employee_id}/runs",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[RunDTO](
         items=[
             RunDTO(
@@ -419,9 +486,9 @@ def list_employee_runs(
                 deadline=r["deadline"],
                 summary=r["result_summary"],
             )
-            for r in rows[:limit]
+            for r in page
         ],
-        next_cursor=None,
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -434,16 +501,31 @@ def list_employee_runs(
 @router.get("/goals", response_model=PageResponse[GoalMonitorDTO])
 def list_goals(
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[GoalMonitorDTO]:
     require_capability(principal, "goal.manage", "run.read", "audit.read")
+    filters = {"status": status}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /goals",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -456,7 +538,7 @@ def list_goals(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, employee_id, "
                     f"workflow_version_id, name, condition_spec, interval_seconds, deadline, max_checks, "
                     f"checks_done, next_check_at, status "
-                    f"FROM zo.goal_monitors WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT :lim"
+                    f"FROM zo.goal_monitors WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -464,7 +546,21 @@ def list_goals(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[GoalMonitorDTO](items=[_row_to_goal_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /goals",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[GoalMonitorDTO](items=[_row_to_goal_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/goals", status_code=201, response_model=GoalMonitorDTO)
@@ -689,11 +785,28 @@ def patch_goal_monitor(
 @router.get("/goals/{goal_id}/checks", response_model=PageResponse[MonitorCheckDTO])
 def list_goal_checks(
     goal_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[MonitorCheckDTO]:
     require_capability(principal, "goal.manage", "run.read", "audit.read")
+    filters = {"goal_id": str(goal_id)}
+    clauses = ["workspace_id = :ws", "goal_id = :gid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "gid": str(goal_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_no, cur_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /goals/{goal_id}/checks",
+            filters=filters,
+        )
+        clauses.append("(check_no, id) < (:cur_no, CAST(:cur_id AS uuid))")
+        params["cur_no"] = cur_no
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -702,18 +815,32 @@ def list_goal_checks(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, goal_id, run_id, check_no, due_at, "
-                    "result::text AS result, condition_result, status "
-                    "FROM zo.monitor_checks WHERE workspace_id = :ws AND goal_id = :gid "
-                    "ORDER BY check_no DESC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, goal_id, run_id, check_no, due_at, "
+                    f"result::text AS result, condition_result, status "
+                    f"FROM zo.monitor_checks WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY check_no DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "gid": str(goal_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[MonitorCheckDTO](items=[_row_to_check_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /goals/{goal_id}/checks",
+            filters=filters,
+            sort_int=int(page[-1]["check_no"]),
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[MonitorCheckDTO](items=[_row_to_check_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 # ==============================================================================
@@ -724,12 +851,29 @@ def list_goal_checks(
 @router.get("/runs/{run_id}/agents", response_model=PageResponse[AgentSubtaskDTO])
 def list_run_agents(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[AgentSubtaskDTO]:
     """List bounded specialist subtasks for a run (enforces can_read_run RLS)."""
     require_capability(principal, "run.read", "audit.read")
+    filters = {"run_id": str(run_id)}
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/agents",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) > (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -745,15 +889,29 @@ def list_run_agents(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, revision, run_id, step_id, parent_id, "
-                    "agent_kind, scope, status, attempt, result "
-                    "FROM zo.agent_subtasks WHERE workspace_id = :ws AND run_id = :rid "
-                    "ORDER BY created_at ASC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, revision, run_id, step_id, parent_id, "
+                    f"agent_kind, scope, status, attempt, result "
+                    f"FROM zo.agent_subtasks WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY created_at ASC, id ASC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[AgentSubtaskDTO](items=[_row_to_subtask_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/agents",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[AgentSubtaskDTO](items=[_row_to_subtask_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)

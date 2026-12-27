@@ -20,7 +20,7 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.api.security import decode_cursor, decode_int_cursor, encode_cursor, encode_int_cursor, parse_if_match
 from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import LimitsDTO, PageResponse
 from z_operator.contracts.b2 import (
@@ -32,7 +32,6 @@ from z_operator.contracts.b2 import (
     DashboardROISummaryDTO,
     GraphDTO,
     InputRefDTO,
-    OutputSpecDTO,
     PlanConfirmationDTO,
     PlanConfirmRequest,
     PlanRequest,
@@ -41,6 +40,7 @@ from z_operator.contracts.b2 import (
     TaskCreateRequest,
     TaskIntentDTO,
     TaskPatchRequest,
+    normalize_stored_output_spec,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
 
@@ -194,7 +194,7 @@ def _load_task_dto(conn: Connection, workspace_id: UUID, task_id: UUID) -> TaskI
             )
             for ir in input_rows
         ],
-        output_spec=OutputSpecDTO.model_validate(row["output_spec"] or {}),
+        output_spec=normalize_stored_output_spec(row["output_spec"] or {}),
         limits=LimitsDTO.model_validate(row["limits"]),
         parent_task_id=row["parent_task_id"],
     )
@@ -262,7 +262,7 @@ def _load_plan_dto(conn: Connection, workspace_id: UUID, plan_id: UUID) -> PlanV
         policy_id=row["policy_id"],
         workflow_version_id=row["workflow_version_id"],
         graph=GraphDTO.model_validate(row["graph"]),
-        expected_output=OutputSpecDTO.model_validate(row["expected_output"] or {}),
+        expected_output=normalize_stored_output_spec(row["expected_output"] or {}),
         digest=bytes(row["digest"]).hex(),
         confirmation=conf_state,  # type: ignore[arg-type]
     )
@@ -791,11 +791,27 @@ def delete_task(
 @router.get("/tasks/{task_id}/clarifications", response_model=PageResponse[ClarificationDTO])
 def list_clarifications(
     task_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ClarificationDTO]:
     require_capability(principal, "task.read", "audit.read")
+    clauses = ["workspace_id = :ws", "task_id = :tid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1}
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /tasks/{task_id}/clarifications",
+            filters={},
+        )
+        clauses.append("(created_at, id) > (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -804,15 +820,27 @@ def list_clarifications(
         _load_task_dto(conn, principal.workspace_id, task_id)
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, task_id, question, required, answer, answered_at "
-                "FROM zo.clarifications WHERE workspace_id = :ws AND task_id = :tid "
-                "ORDER BY created_at ASC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, task_id, question, required, answer, answered_at "
+                f"FROM zo.clarifications WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at ASC, id ASC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
     page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /tasks/{task_id}/clarifications",
+            filters={},
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
     return PageResponse[ClarificationDTO](
         items=[
             ClarificationDTO(
@@ -827,7 +855,7 @@ def list_clarifications(
             )
             for r in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -1016,11 +1044,27 @@ def request_plan(
 @router.get("/tasks/{task_id}/plans", response_model=PageResponse[PlanVersionDTO])
 def list_plans(
     task_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[PlanVersionDTO]:
     require_capability(principal, "task.read", "audit.read")
+    clauses = ["workspace_id = :ws", "task_id = :tid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1}
+    if cursor is not None:
+        c_ver, c_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /tasks/{task_id}/plans",
+            filters={},
+        )
+        clauses.append("(version, id) < (:cv, :cid)")
+        params["cv"] = c_ver
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -1029,15 +1073,28 @@ def list_plans(
         _load_task_dto(conn, principal.workspace_id, task_id)
         rows = conn.execute(
             text(
-                "SELECT id FROM zo.plan_versions WHERE workspace_id = :ws AND task_id = :tid "
-                "ORDER BY version DESC LIMIT :lim"
+                f"SELECT id, version FROM zo.plan_versions WHERE {' AND '.join(clauses)} "
+                f"ORDER BY version DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "tid": str(task_id), "lim": limit + 1},
-        ).scalars().all()
+            params,
+        ).mappings().all()
         has_more = len(rows) > limit
-        items = [_load_plan_dto(conn, principal.workspace_id, pid) for pid in rows[:limit]]
+        page_rows = rows[:limit]
+        items = [_load_plan_dto(conn, principal.workspace_id, r["id"]) for r in page_rows]
 
-    return PageResponse[PlanVersionDTO](items=items, next_cursor=None, has_more=has_more)
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /tasks/{task_id}/plans",
+            filters={},
+            sort_int=int(last["version"]),
+            row_id=last["id"],
+        )
+    return PageResponse[PlanVersionDTO](items=items, next_cursor=next_cursor, has_more=has_more)
 
 
 @router.get("/tasks/{task_id}/plans/{plan_id}", response_model=PlanVersionDTO)

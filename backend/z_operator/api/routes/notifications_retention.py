@@ -20,7 +20,8 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b7 import (
     DeletionCreateRequest,
@@ -96,14 +97,30 @@ def _row_to_deletion_dto(row: Any) -> DeletionJobDTO:
 @router.get("/notifications", response_model=PageResponse[NotificationDTO])
 def list_notifications(
     unread_only: bool = Query(default=False),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[NotificationDTO]:
     """Recipient-scoped notification inbox (strictly filtered to caller's member_id)."""
-    where = "workspace_id = :ws AND member_id = :mid"
+    filters = {"unread_only": unread_only}
+    clauses = ["workspace_id = :ws", "member_id = :mid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "mid": str(principal.member_id), "lim": limit + 1}
     if unread_only:
-        where += " AND read_at IS NULL"
+        clauses.append("read_at IS NULL")
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /notifications",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -113,15 +130,29 @@ def list_notifications(
             conn.execute(
                 text(
                     f"SELECT id, workspace_id, created_at, run_id, exception_id, kind, title, body, read_at, data "
-                    f"FROM zo.notifications WHERE {where} ORDER BY created_at DESC, id DESC LIMIT :lim"
+                    f"FROM zo.notifications WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "mid": str(principal.member_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse(items=[_row_to_notif_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /notifications",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse(items=[_row_to_notif_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/notifications/{notification_id}/read", response_model=NotificationDTO)
@@ -361,12 +392,15 @@ def update_notification_preference(
 @router.get("/deletions", response_model=PageResponse[DeletionJobDTO])
 def list_deletion_jobs(
     state: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[DeletionJobDTO]:
     """List deletion jobs: `retention.manage` sees workspace jobs; active members see ONLY their own requests."""
     can_manage = "retention.manage" in principal.capabilities
+    filters = {"state": state}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if not can_manage:
@@ -375,6 +409,18 @@ def list_deletion_jobs(
     if state:
         clauses.append("state = :st")
         params["st"] = state
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /deletions",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     where = " AND ".join(clauses)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -394,7 +440,21 @@ def list_deletion_jobs(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse(items=[_row_to_deletion_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /deletions",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse(items=[_row_to_deletion_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/deletions", status_code=202, response_model=DeletionJobDTO)

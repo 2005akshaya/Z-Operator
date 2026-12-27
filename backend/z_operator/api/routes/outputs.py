@@ -31,13 +31,13 @@ from z_operator.contracts.b2 import (
     DatasetDTO,
     DatasetRowDTO,
     EvidenceDTO,
-    FieldDefDTO,
-    OutputSpecDTO,
     ReportCreateRequest,
     ReportDTO,
     SourceRefDTO,
     VerificationCheckDTO,
     VerificationRecheckRequest,
+    normalize_stored_field_defs,
+    normalize_stored_output_spec,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
 from z_operator.infrastructure.storage import MAX_UPLOAD_BYTES, ArtifactStore, get_artifact_store
@@ -65,7 +65,7 @@ def _row_to_dataset(r: Any) -> DatasetDTO:
         run_id=r["run_id"],
         name=str(r["name"]),
         schema_version=int(r["schema_version"]),
-        field_schema=[FieldDefDTO.model_validate(f) for f in (r["field_schema"] or [])],
+        field_schema=normalize_stored_field_defs(r["field_schema"] or []),
         coverage=CoverageDTO.model_validate(r["coverage"] or {}),
         verification=r["verification"],
         status=r["status"],
@@ -82,7 +82,7 @@ def _row_to_report(r: Any) -> ReportDTO:
         artifact_id=r["artifact_id"],
         format=r["format"],
         schema_version=int(r["schema_version"]),
-        parameters=OutputSpecDTO.model_validate(r["parameters"] or {}),
+        parameters=normalize_stored_output_spec(r["parameters"] or {}),
         status=r["status"],
         verification=r["verification"],
         coverage=CoverageDTO.model_validate(r["coverage"]) if r["coverage"] else None,
@@ -200,11 +200,27 @@ def list_workspace_datasets(
 @router.get("/runs/{run_id}/datasets", response_model=PageResponse[DatasetDTO])
 def list_run_datasets(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[DatasetDTO]:
     require_capability(principal, "data.read")
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/datasets",
+            filters={},
+        )
+        clauses.append("(created_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -212,17 +228,30 @@ def list_run_datasets(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, revision, run_id, name, "
-                "schema_version, field_schema, coverage, verification, status "
-                "FROM zo.datasets WHERE workspace_id = :ws AND run_id = :rid "
-                "ORDER BY created_at DESC, id DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, revision, run_id, name, "
+                f"schema_version, field_schema, coverage, verification, status "
+                f"FROM zo.datasets WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/datasets",
+            filters={},
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
     return PageResponse[DatasetDTO](
-        items=[_row_to_dataset(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_dataset(r) for r in page_rows],
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -255,21 +284,99 @@ def get_dataset(
     return dto
 
 
+_ROW_FILTER_FIELD_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+_ROW_FILTER_OPS = {"eq", "ne", "contains", "exists"}
+
+
 @router.get("/datasets/{dataset_id}/rows", response_model=PageResponse[DatasetRowDTO])
 def list_dataset_rows(
     dataset_id: UUID,
+    field: str | None = Query(default=None),
+    op: str | None = Query(default=None),
+    value: str | None = Query(default=None),
+    status: str | None = Query(default=None),
     verification: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[DatasetRowDTO]:
     require_capability(principal, "data.read")
     clauses = ["workspace_id = :ws", "dataset_id = :dsid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "dsid": str(dataset_id), "lim": limit + 1}
+    filters: dict[str, Any] = {}
+
+    effective_field = field.strip() if field and field.strip() else None
+    effective_op = op.strip().lower() if op and op.strip() else None
+    effective_value = value
+
+    # Support `status=` convenience alias when `field` is omitted
+    if effective_field is None and status is not None and status.strip() and status.strip().lower() != "all":
+        effective_field = "status"
+        effective_op = "eq"
+        effective_value = status.strip()
+
+    if effective_field is not None:
+        if len(effective_field) > 64 or not _ROW_FILTER_FIELD_RE.match(effective_field):
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid filter field",
+                detail="Filter field must be a valid field identifier.",
+            )
+        resolved_op = effective_op or ("exists" if effective_value is None else "eq")
+        if resolved_op not in _ROW_FILTER_OPS:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid filter operator",
+                detail="Supported row filter operators are eq, ne, contains, and exists.",
+            )
+        if resolved_op != "exists" and effective_value is None:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Missing filter value",
+                detail=f"Filter operator '{resolved_op}' requires a 'value' query parameter.",
+            )
+        filters["field"] = effective_field
+        filters["op"] = resolved_op
+        params["flt_field"] = effective_field
+        if resolved_op == "exists":
+            clauses.append("(values_json ? :flt_field AND COALESCE(values_json->>:flt_field, '') <> '')")
+        elif resolved_op == "eq":
+            filters["value"] = str(effective_value)
+            params["flt_val"] = str(effective_value)
+            clauses.append("LOWER(COALESCE(values_json->>:flt_field, '')) = LOWER(:flt_val)")
+        elif resolved_op == "ne":
+            filters["value"] = str(effective_value)
+            params["flt_val"] = str(effective_value)
+            clauses.append("LOWER(COALESCE(values_json->>:flt_field, '')) <> LOWER(:flt_val)")
+        elif resolved_op == "contains":
+            filters["value"] = str(effective_value)
+            params["flt_val"] = str(effective_value)
+            clauses.append("POSITION(LOWER(:flt_val) IN LOWER(COALESCE(values_json->>:flt_field, ''))) > 0")
+
     if verification is not None:
         _validate_verification(verification)
+        filters["verification"] = verification
         clauses.append("verification = CAST(:vf AS zo.verification_state)")
         params["vf"] = verification
+
+    route_key = f"GET /datasets/{dataset_id}/rows"
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=route_key,
+            filters=filters,
+        )
+        clauses.append("(created_at, id) > (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -293,6 +400,20 @@ def list_dataset_rows(
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=route_key,
+            filters=filters,
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
+
     return PageResponse[DatasetRowDTO](
         items=[
             DatasetRowDTO(
@@ -310,9 +431,9 @@ def list_dataset_rows(
                 source_ref=SourceRefDTO.model_validate(r["source_ref"]),
                 verification=r["verification"],
             )
-            for r in rows[:limit]
+            for r in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -730,11 +851,27 @@ def list_workspace_reports(
 @router.get("/runs/{run_id}/reports", response_model=PageResponse[ReportDTO])
 def list_run_reports(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ReportDTO]:
     require_capability(principal, "data.read", "report.read")
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/reports",
+            filters={},
+        )
+        clauses.append("(created_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -742,17 +879,30 @@ def list_run_reports(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, run_id, dataset_id, artifact_id, format, "
-                "schema_version, parameters, status, verification, coverage "
-                "FROM zo.reports WHERE workspace_id = :ws AND run_id = :rid "
-                "ORDER BY created_at DESC, id DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, run_id, dataset_id, artifact_id, format, "
+                f"schema_version, parameters, status, verification, coverage "
+                f"FROM zo.reports WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/reports",
+            filters={},
+            created_at=last["created_at"],
+            row_id=last["id"],
+        )
     return PageResponse[ReportDTO](
-        items=[_row_to_report(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_report(r) for r in page_rows],
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -900,16 +1050,32 @@ def delete_report(
 def list_run_evidence(
     run_id: UUID,
     item_id: UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[EvidenceDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters: dict[str, Any] = {}
     clauses = ["workspace_id = :ws", "run_id = :rid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
     if item_id is not None:
+        filters["item_id"] = str(item_id)
         clauses.append("item_id = :iid")
         params["iid"] = str(item_id)
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/evidence",
+            filters=filters,
+        )
+        clauses.append("(captured_at, id) > (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -921,12 +1087,25 @@ def list_run_evidence(
                 f"SELECT id, workspace_id, created_at, run_id, item_id, attempt_id, observation_id, "
                 f"artifact_id, kind, source_ref, digest, captured_at "
                 f"FROM zo.evidence WHERE {' AND '.join(clauses)} "
-                f"ORDER BY captured_at ASC LIMIT :lim"
+                f"ORDER BY captured_at ASC, id ASC LIMIT :lim"
             ),
             params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/evidence",
+            filters=filters,
+            created_at=last["captured_at"],
+            row_id=last["id"],
+        )
     return PageResponse[EvidenceDTO](
         items=[
             EvidenceDTO(
@@ -943,9 +1122,9 @@ def list_run_evidence(
                 digest=bytes(r["digest"]).hex(),
                 captured_at=r["captured_at"],
             )
-            for r in rows[:limit]
+            for r in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 
@@ -955,19 +1134,37 @@ def list_run_verification(
     run_id: UUID,
     item_id: UUID | None = Query(default=None),
     outcome: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[VerificationCheckDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters: dict[str, Any] = {}
     clauses = ["workspace_id = :ws", "run_id = :rid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
     if item_id is not None:
+        filters["item_id"] = str(item_id)
         clauses.append("item_id = :iid")
         params["iid"] = str(item_id)
     if outcome is not None:
+        _validate_verification(outcome)
+        filters["outcome"] = outcome
         clauses.append("outcome = CAST(:out AS zo.verification_state)")
         params["out"] = outcome
+    if cursor is not None:
+        c_time, c_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/verification",
+            filters=filters,
+        )
+        clauses.append("(checked_at, id) < (:ct, :cid)")
+        params["ct"] = c_time
+        params["cid"] = str(c_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -979,12 +1176,25 @@ def list_run_verification(
                 f"SELECT id, workspace_id, created_at, run_id, item_id, evidence_id, method, "
                 f"expected, observed, outcome, coverage, verifier, checked_at "
                 f"FROM zo.verification_checks WHERE {' AND '.join(clauses)} "
-                f"ORDER BY checked_at DESC LIMIT :lim"
+                f"ORDER BY checked_at DESC, id DESC LIMIT :lim"
             ),
             params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page_rows = rows[:limit]
+    next_cursor: str | None = None
+    if has_more and page_rows:
+        last = page_rows[-1]
+        next_cursor = encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/verification",
+            filters=filters,
+            created_at=last["checked_at"],
+            row_id=last["id"],
+        )
     return PageResponse[VerificationCheckDTO](
         items=[
             VerificationCheckDTO(
@@ -1002,9 +1212,9 @@ def list_run_verification(
                 verifier=str(r["verifier"]),
                 checked_at=r["checked_at"],
             )
-            for r in rows[:limit]
+            for r in page_rows
         ],
-        next_cursor=None,
+        next_cursor=next_cursor,
         has_more=has_more,
     )
 

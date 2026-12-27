@@ -71,6 +71,7 @@ def generate_report_bytes(
     rows: list[dict[str, Any]],
     coverage: dict[str, Any],
     verification: str,
+    include_verification_summary: bool = True,
 ) -> tuple[bytes, str, str]:
     """Return (binary_bytes, media_type, file_extension)."""
     field_keys = [str(f["key"]) for f in fields] if fields else []
@@ -78,22 +79,32 @@ def generate_report_bytes(
         field_keys = sorted({k for r in rows for k in (r.get("values") or {}).keys()})
 
     if fmt == "json":
-        payload = {
+        payload: dict[str, Any] = {
             "title": title,
-            "verification": verification,
-            "coverage": coverage,
             "fields": fields,
+            "include_verification_summary": include_verification_summary,
             "rows": [
                 {
                     "source_key": r["source_key"],
-                    "values": r["values"],
-                    "missing_fields": r["missing_fields"],
-                    "verification": r["verification"],
+                    "values": {k: (r.get("values") or {}).get(k) for k in field_keys}
+                    if field_keys
+                    else r["values"],
+                    **(
+                        {
+                            "missing_fields": r["missing_fields"],
+                            "verification": r["verification"],
+                        }
+                        if include_verification_summary
+                        else {}
+                    ),
                     "source_ref": r["source_ref"],
                 }
                 for r in rows
             ],
         }
+        if include_verification_summary:
+            payload["verification"] = verification
+            payload["coverage"] = coverage
         return (
             json.dumps(payload, indent=2, default=str).encode("utf-8"),
             "application/json",
@@ -103,7 +114,11 @@ def generate_report_bytes(
     if fmt == "csv":
         sio = io.StringIO()
         writer = csv.writer(sio)
-        headers = ["source_key", *field_keys, "verification", "missing_fields", "source_origin"]
+        headers = (
+            ["source_key", *field_keys, "verification", "missing_fields", "source_origin"]
+            if include_verification_summary
+            else ["source_key", *field_keys, "source_origin"]
+        )
         writer.writerow(headers)
         for r in rows:
             vals = r.get("values") or {}
@@ -111,8 +126,14 @@ def generate_report_bytes(
             row_out = [
                 sanitize_spreadsheet_cell(r.get("source_key", "")),
                 *[sanitize_spreadsheet_cell(vals.get(k, "")) for k in field_keys],
-                sanitize_spreadsheet_cell(r.get("verification", "unknown")),
-                sanitize_spreadsheet_cell(",".join(r.get("missing_fields") or [])),
+                *(
+                    [
+                        sanitize_spreadsheet_cell(r.get("verification", "unknown")),
+                        sanitize_spreadsheet_cell(",".join(r.get("missing_fields") or [])),
+                    ]
+                    if include_verification_summary
+                    else []
+                ),
                 sanitize_spreadsheet_cell(src.get("origin", "")),
             ]
             writer.writerow(row_out)
@@ -127,7 +148,11 @@ def generate_report_bytes(
         ws = wb.active
         assert ws is not None
         ws.title = "Extracted Data"
-        headers = ["source_key", *field_keys, "verification", "missing_fields", "source_origin"]
+        headers = (
+            ["source_key", *field_keys, "verification", "missing_fields", "source_origin"]
+            if include_verification_summary
+            else ["source_key", *field_keys, "source_origin"]
+        )
         ws.append(headers)
         for r in rows:
             vals = r.get("values") or {}
@@ -135,16 +160,23 @@ def generate_report_bytes(
             ws.append([
                 sanitize_spreadsheet_cell(r.get("source_key", "")),
                 *[sanitize_spreadsheet_cell(vals.get(k, "")) for k in field_keys],
-                sanitize_spreadsheet_cell(r.get("verification", "unknown")),
-                sanitize_spreadsheet_cell(",".join(r.get("missing_fields") or [])),
+                *(
+                    [
+                        sanitize_spreadsheet_cell(r.get("verification", "unknown")),
+                        sanitize_spreadsheet_cell(",".join(r.get("missing_fields") or [])),
+                    ]
+                    if include_verification_summary
+                    else []
+                ),
                 sanitize_spreadsheet_cell(src.get("origin", "")),
             ])
-        ws_cov = wb.create_sheet(title="Coverage & Provenance")
-        ws_cov.append(["Metric", "Value"])
-        ws_cov.append(["Title", sanitize_spreadsheet_cell(title)])
-        ws_cov.append(["Verification", verification])
-        for k, v in coverage.items():
-            ws_cov.append([str(k), sanitize_spreadsheet_cell(json.dumps(v) if isinstance(v, list) else v)])
+        if include_verification_summary:
+            ws_cov = wb.create_sheet(title="Coverage & Provenance")
+            ws_cov.append(["Metric", "Value"])
+            ws_cov.append(["Title", sanitize_spreadsheet_cell(title)])
+            ws_cov.append(["Verification", verification])
+            for k, v in coverage.items():
+                ws_cov.append([str(k), sanitize_spreadsheet_cell(json.dumps(v) if isinstance(v, list) else v)])
         bio = io.BytesIO()
         wb.save(bio)
         return (
@@ -154,21 +186,26 @@ def generate_report_bytes(
         )
 
     if fmt == "pdf":
-        lines = [
-            f"Z-Operator Report: {title}",
-            f"Verification: {verification} | Observed: {coverage.get('observed_count', 0)} | "
-            f"Verified: {coverage.get('verified_count', 0)} | Unknown: {coverage.get('unknown_count', 0)}",
-            f"Limitations: {', '.join(coverage.get('limitations') or ['None'])}",
+        header_cols = ["source_key", *field_keys[:4], *(["verification"] if include_verification_summary else [])]
+        lines = [f"Z-Operator Report: {title}"]
+        if include_verification_summary:
+            lines.extend([
+                f"Verification: {verification} | Observed: {coverage.get('observed_count', 0)} | "
+                f"Verified: {coverage.get('verified_count', 0)} | Unknown: {coverage.get('unknown_count', 0)}",
+                f"Limitations: {', '.join(coverage.get('limitations') or ['None'])}",
+            ])
+        lines.extend([
             "-" * 90,
-            " | ".join(["source_key", *field_keys[:4], "verification"]),
+            " | ".join(header_cols),
             "-" * 90,
-        ]
+        ])
         for r in rows:
             vals = r.get("values") or {}
             cells = [str(r.get("source_key", ""))]
             for k in field_keys[:4]:
                 cells.append(str(vals.get(k, "")))
-            cells.append(str(r.get("verification", "unknown")))
+            if include_verification_summary:
+                cells.append(str(r.get("verification", "unknown")))
             lines.append(" | ".join(cells))
         return _build_minimal_pdf(lines), "application/pdf", "pdf"
 

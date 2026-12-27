@@ -21,9 +21,10 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
 from z_operator.application.operational_completion import compute_roi_summary, default_roi_window
 from z_operator.application.reports import generate_report_bytes
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b7 import (
     RoiBaselineCreateRequest,
@@ -70,16 +71,31 @@ def _row_to_baseline_dto(row: Any) -> RoiBaselineDTO:
 @router.get("/roi/baselines", response_model=PageResponse[RoiBaselineDTO])
 def list_roi_baselines(
     workflow_id: UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RoiBaselineDTO]:
     require_capability(principal, "roi.read", "roi.write", "audit.read")
+    filters = {"workflow_id": str(workflow_id) if workflow_id else None}
     clauses = ["b.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if workflow_id is not None:
         clauses.append("b.workflow_id = :wfid")
         params["wfid"] = str(workflow_id)
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /roi/baselines",
+            filters=filters,
+        )
+        clauses.append("(b.effective_at, b.id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     where = " AND ".join(clauses)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -101,7 +117,21 @@ def list_roi_baselines(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse(items=[_row_to_baseline_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /roi/baselines",
+            filters=filters,
+            created_at=page[-1]["effective_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse(items=[_row_to_baseline_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/roi/baselines", status_code=201, response_model=RoiBaselineDTO)
@@ -355,14 +385,21 @@ def list_usage_records(
     from_raw: str | None = Query(default=None, alias="from"),
     to_raw: str | None = Query(default=None, alias="to"),
     metric: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[UsageRecordDTO]:
     """Resource-scoped usage ledger: members see usage for runs they can read; `audit.read` sees workspace-wide usage."""
     require_capability(principal, "roi.read", "audit.read")
     from_at = _parse_optional_window(from_raw)
     to_at = _parse_optional_window(to_raw)
+    filters = {
+        "from": from_at.isoformat() if from_at else None,
+        "to": to_at.isoformat() if to_at else None,
+        "metric": metric,
+    }
     can_audit = "audit.read" in principal.capabilities
     clauses = ["u.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
@@ -377,6 +414,18 @@ def list_usage_records(
     if metric:
         clauses.append("u.metric = :met")
         params["met"] = metric
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /usage",
+            filters=filters,
+        )
+        clauses.append("(u.occurred_at, u.id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     where = " AND ".join(clauses)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -395,6 +444,20 @@ def list_usage_records(
             .all()
         )
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /usage",
+            filters=filters,
+            created_at=page[-1]["occurred_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     items = [
         UsageRecordDTO(
             id=r["id"],
@@ -407,9 +470,9 @@ def list_usage_records(
             occurred_at=r["occurred_at"],
             source=str(r["source"]),
         )
-        for r in rows[:limit]
+        for r in page
     ]
-    return PageResponse(items=items, next_cursor=None, has_more=has_more)
+    return PageResponse(items=items, next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/roi/export", status_code=201, response_model=RoiExportResultDTO)

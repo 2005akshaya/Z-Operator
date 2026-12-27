@@ -18,12 +18,13 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
 from z_operator.application.events import emit_run_event
 from z_operator.application.guarded_execution import (
     decide_approval_request,
     mint_action_grant_for_approval,
 )
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     ApprovalDecisionCreateRequest,
@@ -67,11 +68,14 @@ def _row_to_approval_dto(r: Any) -> ApprovalRequestDTO:
 def list_approvals(
     status: str | None = Query(default=None),
     run_id: UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ApprovalRequestDTO]:
     require_capability(principal, "approval.read", "approval.decide", "audit.read")
+    filters = {"status": status, "run_id": str(run_id) if run_id else None}
     clauses = ["ar.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if status is not None:
@@ -80,6 +84,18 @@ def list_approvals(
     if run_id is not None:
         clauses.append("ap.run_id = :rid")
         params["rid"] = str(run_id)
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /approvals",
+            filters=filters,
+        )
+        clauses.append("(ar.created_at, ar.id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -102,9 +118,23 @@ def list_approvals(
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /approvals",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ApprovalRequestDTO](
-        items=[_row_to_approval_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_approval_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

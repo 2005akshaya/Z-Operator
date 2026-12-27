@@ -1,6 +1,7 @@
 """Strict closed Pydantic v2 DTOs for Phase 6 B2 Core Operator Loop (Doc 05 v1.0 + v1.1)."""
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
@@ -67,6 +68,87 @@ class OutputSpecDTO(StrictModel):
     fields: list[FieldDefDTO] = Field(default_factory=list)
     format: ReportFormat | None = None
     filters: dict[str, Scalar] | None = None
+
+
+_VALID_FIELD_TYPES: set[str] = {"string", "integer", "decimal", "boolean", "date", "datetime"}
+_VALID_REPORT_FORMATS: set[str] = {"xlsx", "csv", "pdf", "json"}
+_FIELD_KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+
+
+def normalize_stored_field_defs(raw_fields: Any) -> list[FieldDefDTO]:
+    """Deterministically normalize stored/workflow FieldDef entries without inventing prose semantics.
+
+    - Preserves any explicit valid label.
+    - When a workflow schema or historical row omitted `label`, mechanically defaults `label` to `key`
+      so workspace lists (`GET /tasks`, `GET /datasets`, `GET /reports`) never fail with HTTP 500.
+    """
+    if not isinstance(raw_fields, list):
+        return []
+    out: list[FieldDefDTO] = []
+    seen: set[str] = set()
+    for idx, item in enumerate(raw_fields):
+        if isinstance(item, FieldDefDTO):
+            if item.key not in seen:
+                seen.add(item.key)
+                out.append(item)
+            continue
+        if isinstance(item, str):
+            raw_key = item.strip()
+            raw_label: str | None = None
+            raw_type = "string"
+            raw_req = True
+        elif isinstance(item, dict):
+            raw_key = str(item.get("key") or "").strip()
+            lbl = item.get("label")
+            raw_label = lbl.strip() if isinstance(lbl, str) and lbl.strip() else None
+            raw_type = str(item.get("type") or "string").strip()
+            raw_req = bool(item.get("required", True))
+        else:
+            continue
+
+        if not raw_key:
+            continue
+        if _FIELD_KEY_RE.match(raw_key):
+            safe_key = raw_key[:64]
+        else:
+            cleaned = re.sub(r"[^a-zA-Z0-9_]+", "_", raw_key).strip("_")
+            if not cleaned or not cleaned[0].isalpha():
+                cleaned = f"f_{cleaned}" if cleaned else f"field_{idx + 1}"
+            safe_key = cleaned[:64]
+
+        if safe_key in seen:
+            continue
+        seen.add(safe_key)
+        safe_label = (raw_label if raw_label else raw_key)[:120]
+        safe_type: Any = raw_type if raw_type in _VALID_FIELD_TYPES else "string"
+        out.append(
+            FieldDefDTO(
+                key=safe_key,
+                label=safe_label,
+                type=safe_type,
+                required=raw_req,
+            )
+        )
+    return out
+
+
+def normalize_stored_output_spec(raw_spec: Any) -> OutputSpecDTO:
+    """Normalize a stored JSONB output_spec / expected_output / report parameters object into OutputSpecDTO."""
+    if isinstance(raw_spec, OutputSpecDTO):
+        return raw_spec
+    if not isinstance(raw_spec, dict):
+        return OutputSpecDTO()
+    fields = normalize_stored_field_defs(raw_spec.get("fields"))
+    raw_fmt = raw_spec.get("format")
+    fmt: Any = raw_fmt if isinstance(raw_fmt, str) and raw_fmt in _VALID_REPORT_FORMATS else None
+    raw_filters = raw_spec.get("filters")
+    filters: dict[str, Scalar] | None = None
+    if isinstance(raw_filters, dict):
+        filters = {
+            str(k): (v if isinstance(v, str | int | float | bool) or v is None else str(v))
+            for k, v in raw_filters.items()
+        }
+    return OutputSpecDTO(fields=fields, format=fmt, filters=filters)
 
 
 class InputRefDTO(StrictModel):

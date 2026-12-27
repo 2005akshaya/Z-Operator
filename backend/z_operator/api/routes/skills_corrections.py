@@ -21,8 +21,16 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import canonical_json_sha256, parse_if_match
+from z_operator.api.security import (
+    canonical_json_sha256,
+    decode_cursor,
+    decode_int_cursor,
+    encode_cursor,
+    encode_int_cursor,
+    parse_if_match,
+)
 from z_operator.application.workflow_reuse import require_active_consent
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b5 import (
     CorrectionCreateRequest,
@@ -105,11 +113,14 @@ def _row_to_skill_version_dto(r: Any) -> SkillVersionDTO:
 def list_corrections(
     run_id: UUID | None = Query(default=None),
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[CorrectionDTO]:
     require_capability(principal, "correction.read", "correction.create", "skill.manage", "audit.read")
+    filters = {"run_id": str(run_id) if run_id else None, "status": status}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if run_id is not None:
@@ -118,6 +129,18 @@ def list_corrections(
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /corrections",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -129,7 +152,7 @@ def list_corrections(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, run_id, step_id, "
                     f"member_id, consent_id, correction, status "
-                    f"FROM zo.corrections WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT :lim"
+                    f"FROM zo.corrections WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -137,7 +160,21 @@ def list_corrections(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[CorrectionDTO](items=[_row_to_correction_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /corrections",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[CorrectionDTO](items=[_row_to_correction_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/corrections", status_code=201, response_model=CorrectionDTO)
@@ -320,11 +357,14 @@ def patch_correction(
 def list_skills(
     site_id: UUID | None = Query(default=None),
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[SkillDTO]:
     require_capability(principal, "skill.manage", "workflow.read", "audit.read")
+    filters = {"site_id": str(site_id) if site_id else None, "status": status}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if site_id is not None:
@@ -333,6 +373,18 @@ def list_skills(
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /skills",
+            filters=filters,
+        )
+        clauses.append("(updated_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -343,7 +395,7 @@ def list_skills(
             conn.execute(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, site_id, name, status "
-                    f"FROM zo.skills WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC LIMIT :lim"
+                    f"FROM zo.skills WHERE {' AND '.join(clauses)} ORDER BY updated_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -351,7 +403,21 @@ def list_skills(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[SkillDTO](items=[_row_to_skill_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /skills",
+            filters=filters,
+            created_at=page[-1]["updated_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[SkillDTO](items=[_row_to_skill_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/skills", status_code=201, response_model=SkillDTO)
@@ -496,11 +562,28 @@ def patch_skill(
 @router.get("/skills/{skill_id}/versions", response_model=PageResponse[SkillVersionDTO])
 def list_skill_versions(
     skill_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[SkillVersionDTO]:
     require_capability(principal, "skill.manage", "workflow.read", "audit.read")
+    filters = {"skill_id": str(skill_id)}
+    clauses = ["workspace_id = :ws", "skill_id = :sid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "sid": str(skill_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ver, cur_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /skills/{skill_id}/versions",
+            filters=filters,
+        )
+        clauses.append("(version, id) < (:cur_ver, CAST(:cur_id AS uuid))")
+        params["cur_ver"] = cur_ver
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -509,18 +592,32 @@ def list_skill_versions(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, updated_at, revision, skill_id, correction_id, "
-                    "version, matcher, rules, tests, digest, status, approved_by, approved_at "
-                    "FROM zo.skill_versions WHERE workspace_id = :ws AND skill_id = :sid "
-                    "ORDER BY version DESC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, updated_at, revision, skill_id, correction_id, "
+                    f"version, matcher, rules, tests, digest, status, approved_by, approved_at "
+                    f"FROM zo.skill_versions WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY version DESC, id DESC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "sid": str(skill_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[SkillVersionDTO](items=[_row_to_skill_version_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /skills/{skill_id}/versions",
+            filters=filters,
+            sort_int=int(page[-1]["version"]),
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[SkillVersionDTO](items=[_row_to_skill_version_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/skills/{skill_id}/versions", status_code=201, response_model=SkillVersionDTO)

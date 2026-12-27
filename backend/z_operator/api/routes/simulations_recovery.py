@@ -20,8 +20,9 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import canonical_json_sha256, parse_if_match
+from z_operator.api.security import canonical_json_sha256, decode_cursor, encode_cursor, parse_if_match
 from z_operator.application.events import emit_run_event
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b2 import AcceptedOperationDTO
 from z_operator.contracts.b4 import (
@@ -229,11 +230,14 @@ def _row_to_exception_dto(r: Any) -> ExceptionDTO:
 def list_exceptions(
     run_id: UUID | None = Query(default=None),
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ExceptionDTO]:
     require_capability(principal, "run.read", "exception.resolve", "audit.read")
+    filters = {"run_id": str(run_id) if run_id else None, "status": status}
     clauses = ["e.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if run_id is not None:
@@ -242,6 +246,18 @@ def list_exceptions(
     if status is not None:
         clauses.append("e.status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /exceptions",
+            filters=filters,
+        )
+        clauses.append("(e.created_at, e.id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -262,9 +278,23 @@ def list_exceptions(
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /exceptions",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ExceptionDTO](
-        items=[_row_to_exception_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_exception_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -478,11 +508,28 @@ def create_exception_resolution(
 @router.get("/exceptions/{exc_id}/resolutions", response_model=PageResponse[ExceptionResolutionDTO])
 def list_exception_resolutions(
     exc_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ExceptionResolutionDTO]:
     require_capability(principal, "run.read", "exception.resolve", "audit.read")
+    filters = {"exc_id": str(exc_id)}
+    clauses = ["workspace_id = :ws", "exception_id = :eid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "eid": str(exc_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /exceptions/{exc_id}/resolutions",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) > (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -490,14 +537,28 @@ def list_exception_resolutions(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, exception_id, member_id, operation, reason, patch, result "
-                "FROM zo.exception_resolutions WHERE workspace_id = :ws AND exception_id = :eid "
-                "ORDER BY created_at ASC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, exception_id, member_id, operation, reason, patch, result "
+                f"FROM zo.exception_resolutions WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at ASC, id ASC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "eid": str(exc_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /exceptions/{exc_id}/resolutions",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ExceptionResolutionDTO](
         items=[
             ExceptionResolutionDTO(
@@ -511,9 +572,9 @@ def list_exception_resolutions(
                 patch=dict(r["patch"]) if isinstance(r["patch"], dict) else None,
                 result=dict(r["result"]) if isinstance(r["result"], dict) else None,
             )
-            for r in rows[:limit]
+            for r in page
         ],
-        next_cursor=None,
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -543,12 +604,15 @@ def _row_to_change_dto(r: Any) -> ChangeReceiptDTO:
 def list_workspace_changes(
     run_id: UUID | None = Query(default=None),
     reversible: bool | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ChangeReceiptDTO]:
     """Document 05 v1.1 workspace-level change receipts list (strictly requires run.read + can_read_run RLS)."""
     require_capability(principal, "run.read", "audit.read")
+    filters = {"run_id": str(run_id) if run_id else None, "reversible": reversible}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if run_id is not None:
@@ -557,6 +621,18 @@ def list_workspace_changes(
     if reversible is not None:
         clauses.append("reversible = :rev")
         params["rev"] = reversible
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /changes",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -574,9 +650,23 @@ def list_workspace_changes(
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /changes",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ChangeReceiptDTO](
-        items=[_row_to_change_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_change_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -584,11 +674,28 @@ def list_workspace_changes(
 @router.get("/runs/{run_id}/changes", response_model=PageResponse[ChangeReceiptDTO])
 def list_run_changes(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ChangeReceiptDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters = {"run_id": str(run_id)}
+    clauses = ["workspace_id = :ws", "run_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/changes",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -596,18 +703,32 @@ def list_run_changes(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, run_id, attempt_id, item_id, "
-                "before_state, after_state, target_ref, effect::text AS effect, reversible, compensation_spec "
-                "FROM zo.change_receipts WHERE workspace_id = :ws AND run_id = :rid "
-                "ORDER BY created_at DESC, id DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, run_id, attempt_id, item_id, "
+                f"before_state, after_state, target_ref, effect::text AS effect, reversible, compensation_spec "
+                f"FROM zo.change_receipts WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/changes",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ChangeReceiptDTO](
-        items=[_row_to_change_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_change_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

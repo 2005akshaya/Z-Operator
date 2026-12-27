@@ -20,10 +20,16 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import (
+    decode_cursor,
+    decode_int_cursor,
+    encode_cursor,
+    encode_int_cursor,
+    parse_if_match,
+)
 from z_operator.application.guarded_execution import ensure_synthetic_device
 from z_operator.application.workflow_reuse import require_active_consent
-from z_operator.config import get_settings
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b5 import (
     DiscoveryCandidateDTO,
@@ -88,11 +94,14 @@ def _row_to_candidate_dto(r: Any) -> DiscoveryCandidateDTO:
 @router.get("/recordings", response_model=PageResponse[RecordingDTO])
 def list_recordings(
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RecordingDTO]:
     require_capability(principal, "recording.manage", "workflow.write", "audit.read")
+    filters = {"status": status}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if "audit.read" not in principal.capabilities:
@@ -101,6 +110,18 @@ def list_recordings(
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /recordings",
+            filters=filters,
+        )
+        clauses.append("(started_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -112,7 +133,7 @@ def list_recordings(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, device_id, site_id, "
                     f"name, consent_at, status, workflow_id, started_at, stopped_at "
-                    f"FROM zo.recordings WHERE {' AND '.join(clauses)} ORDER BY started_at DESC LIMIT :lim"
+                    f"FROM zo.recordings WHERE {' AND '.join(clauses)} ORDER BY started_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -120,7 +141,21 @@ def list_recordings(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[RecordingDTO](items=[_row_to_recording_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /recordings",
+            filters=filters,
+            created_at=page[-1]["started_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[RecordingDTO](items=[_row_to_recording_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/recordings", status_code=201, response_model=RecordingDTO)
@@ -234,11 +269,28 @@ def create_recording(
 @router.get("/recordings/{recording_id}/events", response_model=PageResponse[RecordingEventDTO])
 def list_recording_events(
     recording_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=100, ge=1, le=500),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RecordingEventDTO]:
     require_capability(principal, "recording.manage", "workflow.write", "audit.read")
+    filters = {"recording_id": str(recording_id)}
+    clauses = ["workspace_id = :ws", "recording_id = :rid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(recording_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_seq, cur_id = decode_int_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /recordings/{recording_id}/events",
+            filters=filters,
+        )
+        clauses.append("(seq, id) > (:cur_seq, CAST(:cur_id AS uuid))")
+        params["cur_seq"] = cur_seq
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -262,17 +314,31 @@ def list_recording_events(
         rows = (
             conn.execute(
                 text(
-                    "SELECT id, workspace_id, created_at, recording_id, seq, action_kind, target, value_placeholder, occurred_at "
-                    "FROM zo.recording_events WHERE workspace_id = :ws AND recording_id = :rid "
-                    "ORDER BY seq ASC LIMIT :lim"
+                    f"SELECT id, workspace_id, created_at, recording_id, seq, action_kind, target, value_placeholder, occurred_at "
+                    f"FROM zo.recording_events WHERE {' AND '.join(clauses)} "
+                    f"ORDER BY seq ASC, id ASC LIMIT :lim"
                 ),
-                {"ws": str(principal.workspace_id), "rid": str(recording_id), "lim": limit + 1},
+                params,
             )
             .mappings()
             .all()
         )
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_int_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /recordings/{recording_id}/events",
+            filters=filters,
+            sort_int=int(page[-1]["seq"]),
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[RecordingEventDTO](
         items=[
             RecordingEventDTO(
@@ -286,9 +352,9 @@ def list_recording_events(
                 value_placeholder=r["value_placeholder"],
                 occurred_at=r["occurred_at"],
             )
-            for r in rows[:limit]
+            for r in page
         ],
-        next_cursor=None,
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -602,17 +668,32 @@ def discard_recording(
 @router.get("/discovery/candidates", response_model=PageResponse[DiscoveryCandidateDTO])
 def list_discovery_candidates(
     status: str | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[DiscoveryCandidateDTO]:
     """List discovery suggestions belonging strictly to the requesting member."""
     require_capability(principal, "discovery.manage", "workflow.write", "task.write")
+    filters = {"status": status}
     clauses = ["workspace_id = :ws", "member_id = :mid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "mid": str(principal.member_id), "lim": limit + 1}
     if status is not None:
         clauses.append("status = :st")
         params["st"] = status
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /discovery/candidates",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -624,7 +705,7 @@ def list_discovery_candidates(
                 text(
                     f"SELECT id, workspace_id, created_at, updated_at, revision, member_id, signal_id, "
                     f"title, rationale, proposal, status, workflow_id "
-                    f"FROM zo.discovery_candidates WHERE {' AND '.join(clauses)} ORDER BY created_at DESC LIMIT :lim"
+                    f"FROM zo.discovery_candidates WHERE {' AND '.join(clauses)} ORDER BY created_at DESC, id DESC LIMIT :lim"
                 ),
                 params,
             )
@@ -632,7 +713,21 @@ def list_discovery_candidates(
             .all()
         )
     has_more = len(rows) > limit
-    return PageResponse[DiscoveryCandidateDTO](items=[_row_to_candidate_dto(r) for r in rows[:limit]], next_cursor=None, has_more=has_more)
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /discovery/candidates",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
+    return PageResponse[DiscoveryCandidateDTO](items=[_row_to_candidate_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
 @router.post("/discovery/candidates/{candidate_id}/decision", response_model=DiscoveryCandidateDTO)

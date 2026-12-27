@@ -21,10 +21,16 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import (
+    decode_cursor,
+    decode_str_cursor,
+    encode_cursor,
+    encode_str_cursor,
+    parse_if_match,
+)
 from z_operator.application.model_router import SUPPORTED_PROVIDERS, ModelRouter
 from z_operator.application.quotas import ensure_default_quota_window
-from z_operator.config import get_settings
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import LimitsDTO, PageResponse
 from z_operator.contracts.b2 import AcceptedOperationDTO
 from z_operator.contracts.b3 import (
@@ -391,11 +397,28 @@ def _row_to_provider_dto(r: Any) -> ProviderDTO:
 
 @workspace_models_router.get("/providers", response_model=PageResponse[ProviderDTO])
 def list_providers(
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[ProviderDTO]:
     require_capability(principal, "provider.manage", "workspace.manage")
+    filters: dict[str, Any] = {}
+    clauses = ["workspace_id = :ws"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_prov, cur_id = decode_str_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /providers",
+            filters=filters,
+        )
+        clauses.append("(provider, id) > (:cur_prov, CAST(:cur_id AS uuid))")
+        params["cur_prov"] = cur_prov
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -404,18 +427,32 @@ def list_providers(
         _ensure_workspace_providers(conn, principal.workspace_id, principal.member_id)
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, revision, provider, status, "
-                "allowed_classes, verified_at, quota_config "
-                "FROM zo.provider_connections WHERE workspace_id = :ws "
-                "ORDER BY provider ASC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, revision, provider, status, "
+                f"allowed_classes, verified_at, quota_config "
+                f"FROM zo.provider_connections WHERE {' AND '.join(clauses)} "
+                f"ORDER BY provider ASC, id ASC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_str_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /providers",
+            filters=filters,
+            sort_str=str(page[-1]["provider"]),
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[ProviderDTO](
-        items=[_row_to_provider_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_provider_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -607,11 +644,28 @@ def enroll_provider_secret(
 @workspace_models_router.get("/runs/{run_id}/model-routes", response_model=PageResponse[RouteRecordDTO])
 def list_run_model_routes(
     run_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[RouteRecordDTO]:
     require_capability(principal, "run.read", "audit.read")
+    filters = {"run_id": str(run_id)}
+    clauses = ["workspace_id = :ws", "(run_id = :rid OR task_id = :tid)"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "rid": str(run_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/model-routes",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -623,19 +677,34 @@ def list_run_model_routes(
         ).mappings().first()
         if run_row is None:
             raise ApiProblem(status=404, code="NOT_FOUND", title="Run not found", detail="Run not found.")
+        params["tid"] = str(run_row["task_id"])
 
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, run_id, task_id, agent_id, model_id, "
-                "modality, privacy, route_reason, input_tokens, output_tokens, latency_ms, status "
-                "FROM zo.model_calls "
-                "WHERE workspace_id = :ws AND (run_id = :rid OR task_id = :tid) "
-                "ORDER BY created_at DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, run_id, task_id, agent_id, model_id, "
+                f"modality, privacy, route_reason, input_tokens, output_tokens, latency_ms, status "
+                f"FROM zo.model_calls "
+                f"WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "rid": str(run_id), "tid": str(run_row["task_id"]), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /runs/{run_id}/model-routes",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[RouteRecordDTO](
         items=[
             RouteRecordDTO(
@@ -654,9 +723,9 @@ def list_run_model_routes(
                 latency_ms=int(r["latency_ms"]),
                 status=str(r["status"]),
             )
-            for r in rows[:limit]
+            for r in page
         ],
-        next_cursor=None,
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

@@ -20,7 +20,8 @@ from z_operator.api.dependencies import (
     save_idempotency,
 )
 from z_operator.api.errors import ApiProblem
-from z_operator.api.security import parse_if_match
+from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b4 import (
     CredentialCreateRequest,
@@ -62,16 +63,31 @@ def _row_to_cred_dto(r: Any) -> CredentialDTO:
 @router.get("", response_model=PageResponse[CredentialDTO])
 def list_credentials(
     site_id: UUID | None = Query(default=None),
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[CredentialDTO]:
     require_capability(principal, "vault.manage", "run.start", "workspace.manage")
+    filters = {"site_id": str(site_id) if site_id else None}
     clauses = ["workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if site_id is not None:
         clauses.append("site_id = :sid")
         params["sid"] = str(site_id)
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /credentials",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -83,15 +99,29 @@ def list_credentials(
                 f"SELECT id, workspace_id, created_at, updated_at, revision, owner_id, site_id, "
                 f"label, storage_mode, opaque_ref, key_version, status, last_used_at "
                 f"FROM zo.credential_refs WHERE {' AND '.join(clauses)} "
-                f"ORDER BY created_at DESC LIMIT :lim"
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
             params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route="GET /credentials",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[CredentialDTO](
-        items=[_row_to_cred_dto(r) for r in rows[:limit]],
-        next_cursor=None,
+        items=[_row_to_cred_dto(r) for r in page],
+        next_cursor=next_cur,
         has_more=has_more,
     )
 
@@ -409,11 +439,28 @@ def revoke_credential(
 @router.get("/{cred_id}/grants", response_model=PageResponse[CredentialGrantDTO])
 def list_credential_grants(
     cred_id: UUID,
+    cursor: str | None = Query(default=None),
     limit: int = Query(default=25, ge=1, le=100),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[CredentialGrantDTO]:
     require_capability(principal, "vault.manage", "workspace.manage")
+    filters = {"cred_id": str(cred_id)}
+    clauses = ["workspace_id = :ws", "credential_id = :cid"]
+    params: dict[str, Any] = {"ws": str(principal.workspace_id), "cid": str(cred_id), "lim": limit + 1}
+    if cursor is not None:
+        cur_ts, cur_id = decode_cursor(
+            token=cursor,
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /credentials/{cred_id}/grants",
+            filters=filters,
+        )
+        clauses.append("(created_at, id) < (:cur_ts, CAST(:cur_id AS uuid))")
+        params["cur_ts"] = cur_ts
+        params["cur_id"] = str(cur_id)
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -421,15 +468,29 @@ def list_credential_grants(
     ) as conn:
         rows = conn.execute(
             text(
-                "SELECT id, workspace_id, created_at, updated_at, credential_id, member_id, "
-                "granted_by, allowed_ops, expires_at, revoked_at "
-                "FROM zo.credential_grants WHERE workspace_id = :ws AND credential_id = :cid "
-                "ORDER BY created_at DESC LIMIT :lim"
+                f"SELECT id, workspace_id, created_at, updated_at, credential_id, member_id, "
+                f"granted_by, allowed_ops, expires_at, revoked_at "
+                f"FROM zo.credential_grants WHERE {' AND '.join(clauses)} "
+                f"ORDER BY created_at DESC, id DESC LIMIT :lim"
             ),
-            {"ws": str(principal.workspace_id), "cid": str(cred_id), "lim": limit + 1},
+            params,
         ).mappings().all()
 
     has_more = len(rows) > limit
+    page = rows[:limit]
+    next_cur = (
+        encode_cursor(
+            secret=settings.zo_cursor_secret,
+            actor_id=str(principal.member_id),
+            workspace_id=str(principal.workspace_id),
+            route=f"GET /credentials/{cred_id}/grants",
+            filters=filters,
+            created_at=page[-1]["created_at"],
+            row_id=page[-1]["id"],
+        )
+        if has_more and page
+        else None
+    )
     return PageResponse[CredentialGrantDTO](
         items=[
             CredentialGrantDTO(
@@ -444,9 +505,9 @@ def list_credential_grants(
                 expires_at=r["expires_at"],
                 revoked_at=r["revoked_at"],
             )
-            for r in rows[:limit]
+            for r in page
         ],
-        next_cursor=None,
+        next_cursor=next_cur,
         has_more=has_more,
     )
 

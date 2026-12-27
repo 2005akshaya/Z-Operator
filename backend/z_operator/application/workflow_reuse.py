@@ -87,6 +87,34 @@ def _has_cycle(adj: dict[str, list[str]]) -> bool:
     return False
 
 
+_FIELD_KEY_RE = re.compile(r"^[a-zA-Z][a-zA-Z0-9_]*$")
+
+
+def normalize_workflow_field_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
+    """Preserve workflow schema metadata while mechanically defaulting omitted field `label` to `key`."""
+    if not isinstance(schema, dict):
+        return {"fields": []}
+    raw_fields = schema.get("fields")
+    if not isinstance(raw_fields, list):
+        return dict(schema)
+    normalized_fields: list[Any] = []
+    for f in raw_fields:
+        if not isinstance(f, dict):
+            normalized_fields.append(f)
+            continue
+        entry = dict(f)
+        key = str(entry.get("key", "")).strip()
+        raw_label = entry.get("label")
+        if key and (not isinstance(raw_label, str) or not raw_label.strip()):
+            entry["label"] = key[:120]
+        if "required" not in entry:
+            entry["required"] = True
+        if "type" not in entry or not str(entry.get("type", "")).strip():
+            entry["type"] = "string"
+        normalized_fields.append(entry)
+    return {**schema, "fields": normalized_fields}
+
+
 def _validate_field_schema(schema: dict[str, Any], label: str) -> list[str]:
     errs: list[str] = []
     if not isinstance(schema, dict):
@@ -103,10 +131,15 @@ def _validate_field_schema(schema: dict[str, Any], label: str) -> list[str]:
         ftype = str(f.get("type", "string")).strip()
         if not key:
             errs.append(f"{label}.fields[{idx}].key is required.")
+        elif len(key) > 64 or not _FIELD_KEY_RE.match(key):
+            errs.append(f"{label}.fields[{idx}].key '{key}' must match ^[a-zA-Z][a-zA-Z0-9_]*$ (max 64 chars).")
         elif key in seen:
             errs.append(f"{label}.fields has duplicate key '{key}'.")
         else:
             seen.add(key)
+        if "label" in f and f["label"] is not None:
+            if not isinstance(f["label"], str) or not (1 <= len(f["label"].strip()) <= 120):
+                errs.append(f"{label}.fields[{idx}].label must be 1..120 characters when provided.")
         if ftype not in ALLOWED_FIELD_TYPES:
             errs.append(f"{label}.fields[{idx}] has unsupported type '{ftype}'.")
     return errs

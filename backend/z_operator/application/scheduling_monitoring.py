@@ -233,16 +233,19 @@ def _enqueue_pinned_workflow_run(
         return None, None, "POLICY_DENIED"
     policy_id = UUID(str(pol_row["id"]))
 
-    output_spec = dict(wv["output_schema"]) if isinstance(wv["output_schema"], dict) else {}
-    if "format" not in output_spec:
-        output_spec["format"] = "json"
-    if "fields" not in output_spec or not output_spec["fields"]:
-        output_spec["fields"] = [
+    raw_output_spec = dict(wv["output_schema"]) if isinstance(wv["output_schema"], dict) else {}
+    if "format" not in raw_output_spec:
+        raw_output_spec["format"] = "json"
+    if "fields" not in raw_output_spec or not raw_output_spec["fields"]:
+        raw_output_spec["fields"] = [
             {"key": "enquiry_id", "label": "Enquiry ID", "type": "string", "required": True},
             {"key": "customer", "label": "Customer", "type": "string", "required": True},
             {"key": "status", "label": "Status", "type": "string", "required": True},
             {"key": "amount", "label": "Amount", "type": "integer", "required": False},
         ]
+    from z_operator.contracts.b2 import normalize_stored_output_spec
+
+    output_spec = normalize_stored_output_spec(raw_output_spec).model_dump(mode="json")
 
     # 1. Create pinned task (status='planned')
     task_row = (
