@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -21,6 +21,7 @@ from z_operator.api.dependencies import (
 )
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import decode_cursor, encode_cursor, parse_if_match
+from z_operator.application.deletion_queue import enqueue_deletion
 from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b7 import (
@@ -547,21 +548,7 @@ def create_deletion_job(
         )
         del_id = UUID(str(row["id"]))
 
-        # Enqueue durable worker job for retry-safe cleanup
-        deadline_dt = datetime.now(UTC) + timedelta(minutes=30)
-        conn.execute(
-            text(
-                "INSERT INTO zo.jobs "
-                "(workspace_id, kind, dedupe_key, payload, due_at, deadline, status, max_attempts) "
-                "VALUES (:ws, 'deletion.execute', :dk, CAST(:pl AS jsonb), now(), :dl, 'queued', 3)"
-            ),
-            {
-                "ws": str(principal.workspace_id),
-                "dk": f"deletion-execute:{del_id}",
-                "pl": json.dumps({"deletion_job_id": str(del_id), "resource_kind": payload.resource_kind}),
-                "dl": deadline_dt,
-            },
-        )
+        enqueue_deletion(conn, principal.workspace_id, del_id, payload.resource_kind)
         record_audit_event(
             conn,
             workspace_id=principal.workspace_id,

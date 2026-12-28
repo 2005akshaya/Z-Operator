@@ -253,6 +253,14 @@ def test_e2e_synthetic_crm_extraction_and_all_report_formats(
         dash = client.get(f"/api/v1/workspaces/{ws_id}/dashboard").json()
         assert dash["counts"].get("completed", 0) >= 1
 
+        endpoint = f"/api/v1/workspaces/{ws_id}/reports/{rep_id}"
+        headers = {"X-CSRF-Token": csrf, "Idempotency-Key": f"delete-{uuid4()}"}
+        deletion = client.delete(endpoint, headers=headers)
+        assert deletion.status_code == 202
+        assert client.delete(endpoint, headers=headers).json() == deletion.json()
+        assert worker.drain() >= 1
+        assert client.get(deletion.json()["status_url"]).json()["status"] == "complete"
+
 
 def test_clarification_partial_extraction_cancellation_and_cross_tenant(
     test_settings: Settings, db_registry: DatabaseRegistry
@@ -376,6 +384,14 @@ def test_clarification_partial_extraction_cancellation_and_cross_tenant(
             res = client_b.get(f"/api/v1/workspaces/{ws_a}{path}")
             assert res.status_code == 404
             assert res.json()["code"] == "NOT_FOUND"
+
+        endpoint = f"/api/v1/workspaces/{ws_a}/artifacts/{art_json['id']}"
+        headers = {"X-CSRF-Token": csrf_a, "Idempotency-Key": f"delete-{uuid4()}"}
+        deletion = client_a.delete(endpoint, headers=headers)
+        assert deletion.status_code == 202
+        assert client_a.delete(endpoint, headers=headers).json() == deletion.json()
+        assert worker.drain() >= 1
+        assert client_a.get(deletion.json()["status_url"]).json()["status"] == "complete"
 
 
 def test_worker_lease_expiry_fencing_and_websocket_reconnect(

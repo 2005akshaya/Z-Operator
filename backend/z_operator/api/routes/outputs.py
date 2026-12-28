@@ -22,6 +22,7 @@ from z_operator.api.dependencies import (
 )
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import decode_cursor, encode_cursor
+from z_operator.application.deletion_queue import enqueue_deletion
 from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
 from z_operator.contracts.b2 import (
@@ -638,6 +639,7 @@ def delete_artifact(
             ),
             {"ws": str(principal.workspace_id), "req": str(principal.member_id), "aid": str(artifact_id)},
         ).mappings().one()
+        enqueue_deletion(conn, principal.workspace_id, dj["id"], "artifact")
         dto = AcceptedOperationDTO(
             operation_id=dj["id"],
             state="queued",
@@ -1027,6 +1029,7 @@ def delete_report(
             ),
             {"ws": str(principal.workspace_id), "req": str(principal.member_id), "repid": str(report_id)},
         ).mappings().one()
+        enqueue_deletion(conn, principal.workspace_id, dj["id"], "report")
         dto = AcceptedOperationDTO(
             operation_id=dj["id"],
             state="queued",
