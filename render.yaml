@@ -19,7 +19,7 @@ services:
       - key: ZO_COOKIE_SAMESITE
         value: lax
       - key: ZO_ALLOW_SELF_REGISTRATION
-        value: "true"
+        value: "false"
       - key: ZO_ALLOW_SYNTHETIC_ADAPTERS
         value: "false"
       - key: ZO_ALLOW_LIVE_PROVIDERS
