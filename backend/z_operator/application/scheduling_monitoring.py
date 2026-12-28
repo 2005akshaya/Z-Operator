@@ -28,6 +28,33 @@ from sqlalchemy import Connection, text
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256
 from z_operator.application.events import emit_run_event
+from z_operator.application.local_browser import PILOT_ORIGIN
+from z_operator.config import Settings, get_settings
+
+
+def pilot_crm_allowed(settings: Settings, workspace_id: UUID) -> bool:
+    return (
+        settings.zo_free_only and settings.zo_plane == "cloud" and settings.zo_allow_cloud_runner
+        and settings.zo_pilot_crm_workspace_id == str(workspace_id)
+        and settings.zo_cloud_browser_provider == "none" and not settings.zo_allow_synthetic_adapters
+    )
+
+
+def pilot_crm_graph(nodes: list[dict[str, Any]], site_id: str) -> bool:
+    """One fixed read-only path. No generic browser commands or user URLs."""
+    if len(nodes) != 3 or not all(isinstance(node, dict) for node in nodes):
+        return False
+    if [n.get("kind") for n in nodes] != ["navigate", "extract", "verify"]:
+        return False
+    for i, node in enumerate(nodes):
+        if (node.get("site_id") != site_id or node.get("site_origin") != PILOT_ORIGIN
+                or node.get("risk") != "read" or node.get("condition_expr") or node.get("wait_seconds")
+                or node.get("depends_on") != ([nodes[i - 1].get("key")] if i else [])
+                or node.get("fields") != (["enquiry_id", "status"] if i else [])
+                or node.get("max_items") != (500 if i == 1 else None)
+                or set(node.get("arguments") or {}) - ({"frozen_scope"} if i == 0 else set())):
+            return False
+    return True
 
 MAX_CONCURRENT_SUBTASKS = 4
 WEBHOOK_MAX_SKEW_SECONDS = 300
@@ -210,6 +237,14 @@ def _enqueue_pinned_workflow_run(
         .all()
     )
     site_origins = {str(r["id"]): str(r["origin"]) for r in site_rows}
+    pilot_crm = PILOT_ORIGIN in site_origins.values()
+    if pilot_crm and (
+        not pilot_crm_allowed(get_settings(), workspace_id) or len(site_origins) != 1
+        or occurrence_id is None or goal_id or employee_id or trigger_payload
+        or not pilot_crm_graph(wf_nodes, pinned_site_ids[0])
+    ):
+        return None, None, "PILOT_CRM_SCOPE_UNSUPPORTED"
+    browser_mode = "cloud" if pilot_crm else "local"
     if len(site_origins) != len(set(pinned_site_ids)):
         return None, None, "SCOPE_INVALIDATED"
 
@@ -255,13 +290,14 @@ def _enqueue_pinned_workflow_run(
                 "(workspace_id, owner_id, title, goal, locale, privacy, browser_mode, inference_mode, "
                 " status, output_spec, limits, revision) "
                 "VALUES (:ws, :own, :ttl, :gl, 'en', 'internal'::zo.privacy_class, "
-                " 'local'::zo.browser_mode, 'local'::zo.inference_mode, 'planned', "
+                " CAST(:bm AS zo.browser_mode), 'local'::zo.inference_mode, 'planned', "
                 " CAST(:os AS jsonb), CAST(:lim AS jsonb), 1) RETURNING id"
             ),
             {
                 "ws": str(workspace_id),
                 "own": str(owner_id),
                 "ttl": title[:160],
+                "bm": browser_mode,
                 "gl": goal_text[:2000],
                 "os": json.dumps(output_spec),
                 "lim": json.dumps(emp_limits),
@@ -342,7 +378,7 @@ def _enqueue_pinned_workflow_run(
                 " kind, status, verification, browser_mode, inference_mode, deadline) "
                 "VALUES (:ws, :tid, :pid, :own, :pol, :oid, :gid, :eid, "
                 " 'real', 'queued'::zo.run_state, 'unknown'::zo.verification_state, "
-                " 'local'::zo.browser_mode, 'local'::zo.inference_mode, :dl) RETURNING id"
+                " CAST(:bm AS zo.browser_mode), 'local'::zo.inference_mode, :dl) RETURNING id"
             ),
             {
                 "ws": str(workspace_id),
@@ -351,6 +387,7 @@ def _enqueue_pinned_workflow_run(
                 "own": str(owner_id),
                 "pol": str(policy_id),
                 "oid": str(occurrence_id) if occurrence_id else None,
+                "bm": browser_mode,
                 "gid": str(goal_id) if goal_id else None,
                 "eid": str(employee_id) if employee_id else None,
                 "dl": deadline_dt,
@@ -380,6 +417,8 @@ def _enqueue_pinned_workflow_run(
     }
     if occurrence_id is not None:
         job_payload["occurrence_id"] = str(occurrence_id)
+    if pilot_crm:
+        job_payload["pilot_crm"] = True
     if goal_id is not None:
         job_payload["goal_id"] = str(goal_id)
     job_row = (

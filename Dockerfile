@@ -9,6 +9,7 @@ RUN VITE_API_MODE=http npm run build
 FROM python:3.12-slim-bookworm
 WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
+    PLAYWRIGHT_BROWSERS_PATH=/opt/pw \
     PATH="/app/.venv/bin:$PATH" \
     ZO_ENV=production \
     ZO_PLANE=cloud \
@@ -22,7 +23,9 @@ ENV PYTHONUNBUFFERED=1 \
     ZO_WEB_DIST=/app/dist
 COPY backend/pyproject.toml backend/uv.lock ./
 RUN python -m pip install --no-cache-dir uv==0.13.7 \
-    && uv sync --locked --no-dev --no-install-project
+    && uv sync --locked --no-dev --no-install-project --extra runner \
+    && python -m playwright install --with-deps --only-shell chromium
+COPY fixtures/browser_sites/synthetic-crm/*.html /fixtures/browser_sites/synthetic-crm/
 COPY backend/z_operator/ z_operator/
 COPY backend/alembic.ini ./
 COPY backend/migrations/ migrations/

@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import secrets
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -19,6 +20,7 @@ if TYPE_CHECKING:
     from playwright.async_api import Route, WebSocketRoute
 
 ADAPTER_ID = "local_playwright_crm_v1"
+PILOT_ORIGIN = "https://pilot-crm.example.com"
 FIXTURE_ROOT = Path(__file__).resolve().parents[3] / "fixtures" / "browser_sites" / "synthetic-crm"
 PAGE_PATHS = ("/index.html", "/page-2.html", "/page-3.html")
 READABLE_FIELDS = ("enquiry_id", "customer", "status", "amount")
@@ -39,10 +41,11 @@ class FixtureScope:
     capture: bool = False
     timeout_seconds: int = 20
     field_types: tuple[tuple[str, str], ...] = (("amount", "decimal"),)
+    hosted: bool = False
 
     @property
     def origin(self) -> str:
-        return f"http://127.0.0.1:{self.port}"
+        return PILOT_ORIGIN if self.hosted else f"http://127.0.0.1:{self.port}"
 
 
 @dataclass(frozen=True)
@@ -129,10 +132,12 @@ async def extract_fixture(scope: FixtureScope, *, headed: bool = False) -> Fixtu
     """Collect allowed rows with a fresh Chromium context and finite lifetime."""
     from playwright.async_api import Error, async_playwright
 
-    if not 1 <= scope.port <= 65535 or min(scope.max_pages, scope.max_items, scope.timeout_seconds) <= 0:
+    if (not scope.hosted and not 1 <= scope.port <= 65535) or min(scope.max_pages, scope.max_items, scope.timeout_seconds) <= 0:
         raise FixtureBrowserError("Invalid local fixture scope.")
     records: list[SyntheticRecord] = []
     limitations = ["Extracted from the synthetic CRM through isolated local Chromium."]
+    if scope.hosted:
+        limitations = ["Hosted Chromium read the packaged synthetic CRM only. No external site was contacted."]
     screenshot: bytes | None = None
     session = secrets.token_urlsafe(24)
     seen_items: set[str] = set()
@@ -142,11 +147,13 @@ async def extract_fixture(scope: FixtureScope, *, headed: bool = False) -> Fixtu
     budget_seconds = max(2, min(40, scope.timeout_seconds))
     action_timeout_ms = max(5000, min(20000, int(budget_seconds * 600)))
     try:
-        with _serve_fixture(scope.port, session):
+        with nullcontext() if scope.hosted else _serve_fixture(scope.port, session):
             async with asyncio.timeout(budget_seconds):
                 async with async_playwright() as playwright:
                     browser = await playwright.chromium.launch(
                         headless=not headed,
+                        env={k: os.environ[k] for k in ("PATH", "HOME", "TMPDIR", "SYSTEMROOT", "TEMP", "TMP")
+                             if k in os.environ} if scope.hosted else None,
                         args=[
                             "--disable-gpu",
                             "--disable-dev-shm-usage",
@@ -162,20 +169,28 @@ async def extract_fixture(scope: FixtureScope, *, headed: bool = False) -> Fixtu
                         )
 
                         async def restrict_request(route: Route) -> None:
-                            if allow_fixture_request(scope, route.request.url, route.request.method):
-                                await route.continue_()
-                            else:
+                            if not allow_fixture_request(scope, route.request.url, route.request.method):
                                 await route.abort("blockedbyclient")
+                            elif scope.hosted:
+                                # The reserved origin identifies packaged pages only. Never resolve it over the network.
+                                path = urlsplit(route.request.url).path
+                                await route.fulfill(
+                                    body=(FIXTURE_ROOT / path[1:]).read_bytes(), content_type="text/html; charset=utf-8",
+                                    headers={"Content-Security-Policy": "default-src 'none'; base-uri 'none'; form-action 'none'"},
+                                )
+                            else:
+                                await route.continue_()
 
                         async def reject_socket(socket: WebSocketRoute) -> None:
                             await socket.close(code=1008, reason="Fixture scope")
 
                         await context.route("**/*", restrict_request)
                         await context.route_web_socket("**/*", reject_socket)
-                        await context.add_cookies([{
-                            "name": "r1_fixture", "value": session, "url": scope.origin,
-                            "httpOnly": True, "sameSite": "Strict",
-                        }])
+                        if not scope.hosted:
+                            await context.add_cookies([{
+                                "name": "r1_fixture", "value": session, "url": scope.origin,
+                                "httpOnly": True, "sameSite": "Strict",
+                            }])
                         page = await context.new_page()
                         page.set_default_timeout(action_timeout_ms)
                         for index, path in enumerate(PAGE_PATHS):

@@ -46,7 +46,7 @@ def _reg_login(client: TestClient, email: str, name: str) -> tuple[str, str]:
     return str(r.json()["csrf_token"]), str(r.json()["user"]["id"])
 
 
-def _setup_b6_workspace(app: object) -> tuple[TestClient, str, str, str, str, str, str]:
+def _setup_b6_workspace(app: object, *, pilot: bool = False) -> tuple[TestClient, str, str, str, str, str, str]:
     c1 = TestClient(app, base_url="http://127.0.0.1:8000")  # type: ignore[arg-type]
     suf = secrets.token_hex(4)
     csrf1, _ = _reg_login(c1, f"b6-op-{suf}@example.com", "B6 Operator")
@@ -74,7 +74,7 @@ def _setup_b6_workspace(app: object) -> tuple[TestClient, str, str, str, str, st
             f"/api/v1/workspaces/{ws_id}/sites",
             headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-b6-site-{uuid4()}"},
             json={
-                "origin": "http://127.0.0.1:4173",
+                "origin": "https://pilot-crm.example.com" if pilot else "http://127.0.0.1:4173",
                 "label": "Synthetic CRM B6",
                 "capabilities": ["navigate", "observe", "read", "extract", "type", "click", "submit"],
                 "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/"]},
@@ -97,13 +97,14 @@ def _setup_b6_workspace(app: object) -> tuple[TestClient, str, str, str, str, st
         json={
             "graph": {
                 "schema_version": 1,
-                "nodes": [
+                "nodes": _pilot_nodes(site_id) if pilot else [
                     {"key": "nav", "kind": "observe", "title": "Open CRM", "site_id": site_id, "depends_on": []},
                     {"key": "ext", "kind": "extract", "title": "Extract metrics", "site_id": site_id, "depends_on": ["nav"]},
                 ],
             },
             "input_schema": {"fields": [{"key": "region", "type": "string"}]},
-            "output_schema": {"fields": [{"key": "open_tickets", "type": "integer"}]},
+            "output_schema": {"fields": [{"key": k, "type": "string"} for k in ("enquiry_id", "status")]
+                              if pilot else [{"key": "open_tickets", "type": "integer"}]},
         },
     )
     assert ver.status_code == 201
@@ -121,6 +122,64 @@ def _setup_b6_workspace(app: object) -> tuple[TestClient, str, str, str, str, st
     )
     assert pub.status_code == 200
     return c1, ws_id, csrf1, mid1, site_id, wf_id, draft_ver_id
+
+
+def _pilot_nodes(site_id: str) -> list[dict[str, object]]:
+    return [
+        {"key": kind, "kind": kind, "title": kind, "risk": "read", "site_id": site_id,
+         "site_origin": "https://pilot-crm.example.com", "fields": ["enquiry_id", "status"] if prev else [],
+         "max_items": 500 if kind == "extract" else None, "depends_on": [prev] if prev else []}
+        for kind, prev in (("navigate", ""), ("extract", "navigate"), ("verify", "extract"))
+    ]
+
+
+def test_bounded_pilot_graph() -> None:
+    from z_operator.application.scheduling_monitoring import pilot_crm_graph
+
+    nodes = _pilot_nodes("site")
+    assert pilot_crm_graph(nodes, "site")
+    assert not pilot_crm_graph(nodes, "other")
+    for change in ({"kind": "submit"}, {"site_origin": "https://example.com"}, {"arguments": {"url": "other"}},
+                   {"risk": "write"}, {"depends_on": []}, {"fields": ["other"]}):
+        assert not pilot_crm_graph([nodes[0], {**nodes[1], **change}, nodes[2]], "site")
+
+
+def test_bounded_pilot_execution(test_settings: Settings, db_registry: DatabaseRegistry, monkeypatch: pytest.MonkeyPatch) -> None:
+    from z_operator.application.scheduling_monitoring import pilot_crm_allowed
+
+    client, ws, csrf, _, _, _, version = _setup_b6_workspace(create_app(test_settings), pilot=True)
+    workspace = UUID(ws)
+    cfg = test_settings.model_copy(update={"zo_plane": "cloud", "zo_allow_cloud_runner": True,
+                                          "zo_pilot_crm_workspace_id": ws, "zo_allow_synthetic_adapters": False})
+    assert not pilot_crm_allowed(cfg, uuid4())
+    assert not pilot_crm_allowed(cfg.model_copy(update={"zo_allow_cloud_runner": False}), workspace)
+    monkeypatch.setattr("z_operator.application.scheduling_monitoring.get_settings", lambda: cfg)
+    monkeypatch.setattr("z_operator.worker.engine.get_settings", lambda: cfg)
+    with client:
+        path = f"/api/v1/workspaces/{ws}/schedules"
+        result = client.post(path, headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"pilot-{uuid4()}"},
+                             json={"workflow_version_id": version, "name": "Pilot read", "trigger_type": "cron",
+                                   "expression": "*/15 * * * *", "timezone": "UTC", "max_runs": 1})
+        assert result.status_code == 201, result.text
+        sid = result.json()["id"]
+        assert client.patch(f"{path}/{sid}", headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+                            json={"enabled": True}).status_code == 200
+        with db_registry.worker_tx(workspace_id=workspace) as conn:
+            conn.execute(text("UPDATE zo.schedules SET next_due_at=now() WHERE workspace_id=:ws AND id=:sid"),
+                         {"ws": ws, "sid": sid})
+            claimed = claim_due_schedule_occurrences(conn, workspace_id=workspace)
+            assert len(claimed) == 1 and claimed[0]["status"] == "dispatched", claimed
+            assert not claim_due_schedule_occurrences(conn, workspace_id=workspace)
+        engine = WorkerEngine(db_registry, allow_synthetic_adapters=False)
+        job = engine.claim_next()
+        assert job and job.id == claimed[0]["job_id"]
+        assert engine.execute_claimed(job)
+        with db_registry.worker_tx(workspace_id=workspace) as conn:
+            run = conn.execute(text("SELECT browser_mode,status,verification,result_summary FROM zo.runs "
+                                    "WHERE workspace_id=:ws AND id=:id"), {"ws": ws, "id": job.run_id}).one()
+            assert tuple(run[:3]) == ("cloud", "completed", "pass"), run
+            assert run.result_summary["observed_count"] == 3
+            assert "Hosted Chromium" in run.result_summary["limitations"][0]
 
 
 def test_p12_dst_spring_forward_and_fall_back_transitions() -> None:

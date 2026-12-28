@@ -8,6 +8,10 @@
 !public/**
 !src/
 !src/**
+!fixtures/
+!fixtures/browser_sites/
+!fixtures/browser_sites/synthetic-crm/
+!fixtures/browser_sites/synthetic-crm/*.html
 !backend/
 !backend/pyproject.toml
 !backend/uv.lock

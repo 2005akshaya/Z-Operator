@@ -23,7 +23,13 @@ def _public_base_url(settings: Settings) -> str:
 
 
 def _smtp_configured(settings: Settings) -> bool:
-    return bool(settings.zo_smtp_host and settings.zo_smtp_from)
+    if not settings.zo_smtp_host or not settings.zo_smtp_from:
+        return False
+    if bool(settings.zo_smtp_username) != bool(settings.zo_smtp_password):
+        return False
+    if settings.zo_plane == "cloud" or settings.zo_env == "production":
+        return settings.zo_smtp_port == 465 or settings.zo_smtp_use_tls
+    return True
 
 
 def _send_email(settings: Settings, *, to_email: str, subject: str, body: str) -> bool:

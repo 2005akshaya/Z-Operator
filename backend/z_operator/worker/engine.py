@@ -16,7 +16,7 @@ from z_operator.application.fixture_write import execute_fixture_dispatch, prepa
 from z_operator.application.fixture_write_browser import PAGE as FIXTURE_STATUS_PAGE
 from z_operator.application.fixture_write_browser import browser_fixture_status
 from z_operator.application.local_browser import ADAPTER_ID as LOCAL_BROWSER_ADAPTER_ID
-from z_operator.application.local_browser import READABLE_FIELDS, FixtureBrowserError, FixtureResult, FixtureScope, extract_fixture
+from z_operator.application.local_browser import PILOT_ORIGIN, READABLE_FIELDS, FixtureBrowserError, FixtureResult, FixtureScope, extract_fixture
 from z_operator.application.model_router import ModelRouter
 from z_operator.application.operational_completion import deliver_in_app_notification, execute_deletion_job
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
@@ -29,6 +29,8 @@ from z_operator.application.scheduling_monitoring import (
     ensure_agent_subtask,
     fail_open_subtasks,
     finalize_goal_check_from_run,
+    pilot_crm_allowed,
+    pilot_crm_graph,
     propagate_parent_cancellation_to_subtasks,
 )
 from z_operator.application.voice import VoiceTranscriptionError, transcribe_audio_bytes
@@ -225,7 +227,8 @@ class WorkerEngine:
                 path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                 return execute_fixture_dispatch(self.db, job, self.worker_id, self.local_fixture_port, path)
             local_run: LocalFixtureRun | None = None
-            if job.kind == "run.execute" and self.local_fixture_port is not None:
+            hosted_crm = job.payload.get("pilot_crm") is True and pilot_crm_allowed(get_settings(), job.workspace_id)
+            if job.kind == "run.execute" and (self.local_fixture_port is not None or hosted_crm):
                 local_run = LocalFixtureRun()
                 with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
                     if self._local_browser_lease_seconds(conn, job) <= 0:
@@ -680,7 +683,7 @@ class WorkerEngine:
 
         rrow = conn.execute(
             text(
-                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode, control_epoch "
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode, control_epoch, occurrence_id "
                 "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -835,7 +838,8 @@ class WorkerEngine:
 
         adapter_id = ADAPTER_ID
         if local_run is not None:
-            adapter_id = LOCAL_BROWSER_ADAPTER_ID
+            hosted = job.payload.get("pilot_crm") is True
+            adapter_id = "hosted_chromium_packaged_crm_v1" if hosted else LOCAL_BROWSER_ADAPTER_ID
             port = self.local_fixture_port
             site = active_site_rows[0]
             filters = output_spec.get("filters") or {}
@@ -854,9 +858,22 @@ class WorkerEngine:
             required_actions = {"observe", "select", "submit"} if write_requested else {"navigate", "observe", "read", "extract"}
             if write_requested:
                 allowed_actions = {"submit"}
+            if hosted:
+                port = 0
+                valid_target = (
+                    pilot_crm_allowed(get_settings(), ws_id) and rrow["browser_mode"] == "cloud"
+                    and rrow["kind"] == "real" and rrow["occurrence_id"] is not None
+                    and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
+                    and origin == PILOT_ORIGIN and not write_requested
+                    and pilot_crm_graph(nodes_list, pinned_site_ids[0])
+                    and [f.get("key") for f in output_spec.get("fields", [])] == ["enquiry_id", "status"]
+                    and not filters and not denied_actions.intersection({"navigate", "extract", "verify"})
+                )
+            else:
+                valid_target = origin == f"http://127.0.0.1:{port}" and rrow["browser_mode"] == "local"
             if (
-                port is None or origin != f"http://127.0.0.1:{port}" or len(active_site_rows) != 1
-                or pinned_origins.get(pinned_site_ids[0]) != origin or rrow["browser_mode"] != "local"
+                port is None or not valid_target or len(active_site_rows) != 1
+                or pinned_origins.get(pinned_site_ids[0]) != origin
                 or not required_actions.issubset(site["capabilities"])
                 or any(node.get("kind") not in allowed_actions for node in nodes_list)
                 or required_actions.intersection(denied_actions)
@@ -873,7 +890,8 @@ class WorkerEngine:
                 port=port, max_pages=min(int(limits.get("max_pages", 3)), int(restrictions.get("max_pages", 3))),
                 max_items=max_items, allowed_paths=tuple(restrictions.get("allowed_paths") or ()),
                 fields=tuple(str(f["key"]) for f in (output_spec.get("fields") or [])) or READABLE_FIELDS,
-                status_filter=status_filter, capture="screenshot" in site["capabilities"] and "screenshot" not in denied_actions,
+                status_filter=status_filter, hosted=hosted,
+                capture=not hosted and "screenshot" in site["capabilities"] and "screenshot" not in denied_actions,
                 timeout_seconds=min(int(limits.get("timeout_seconds", 20)), int(limits.get("max_browser_seconds", 20))),
                 field_types=tuple((str(f["key"]), str(f["type"])) for f in (output_spec.get("fields") or []))
                 or (("amount", "integer"),),

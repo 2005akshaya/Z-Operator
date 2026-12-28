@@ -4,12 +4,64 @@ from __future__ import annotations
 
 import smtplib
 import ssl
+from email import policy
 from email.message import EmailMessage
+from email.parser import BytesParser
+from socketserver import StreamRequestHandler, TCPServer
+from threading import Thread
 from typing import Any
 
 import pytest
 from z_operator.config import Settings
-from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email
+from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email, send_workspace_invitation
+
+
+def test_local_smtp_receives_all_three_messages(test_settings: Settings) -> None:
+    """Use a real loopback SMTP conversation with an in-memory sink. Never relay mail."""
+    received: list[bytes] = []
+
+    class Mailbox(StreamRequestHandler):
+        def handle(self) -> None:
+            self.connection.settimeout(5)
+            self.wfile.write(b"220 localhost ready\r\n")
+            for line in self.rfile:
+                command = line.split()[0].upper()
+                if command == b"QUIT":
+                    self.wfile.write(b"221 bye\r\n")
+                    return
+                if command == b"DATA":
+                    self.wfile.write(b"354 send mail\r\n")
+                    body = bytearray()
+                    for chunk in self.rfile:
+                        if chunk == b".\r\n":
+                            break
+                        body.extend(chunk)
+                    received.append(bytes(body))
+                self.wfile.write(b"250 ok\r\n")
+
+    with TCPServer(("127.0.0.1", 0), Mailbox) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        cfg = test_settings.model_copy(update={
+            "zo_plane": "local", "zo_env": "test", "zo_smtp_host": "127.0.0.1",
+            "zo_smtp_port": server.server_address[1], "zo_smtp_use_tls": False,
+            "zo_smtp_from": "sender@example.com", "zo_smtp_username": None, "zo_smtp_password": None,
+            "zo_allowed_origins": "https://app.example.com",
+        })
+        try:
+            for i, send in enumerate((send_verification_email, send_password_reset_email, send_workspace_invitation)):
+                assert send(cfg, to_email="inbox@example.com", token=f"local-{i}")
+                assert not send(cfg.model_copy(update={"zo_plane": "cloud"}), to_email="inbox@example.com", token="blocked")
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+    assert len(received) == 3
+    for i, path in enumerate(("/auth/verify", "/auth/reset", "/workspaces")):
+        msg = BytesParser(policy=policy.default).parsebytes(received[i])
+        assert msg["To"] == "inbox@example.com"
+        content = msg.get_payload(decode=True)
+        assert isinstance(content, bytes)
+        assert f"local-{i}".encode() in content and path.encode() in content
 
 
 def test_mailer_noop_when_unconfigured(test_settings: Settings) -> None:
