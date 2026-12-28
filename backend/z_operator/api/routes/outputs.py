@@ -482,17 +482,19 @@ async def upload_artifact(
             return JSONResponse(status_code=cached[0], content=cached[1])
 
         obj_key, nbytes, digest = store.put_bytes(principal.workspace_id, content, ext=ext)
+        storage_backend = getattr(store, "backend_name", "local_fs")
         row = conn.execute(
             text(
                 "INSERT INTO zo.artifacts "
                 "(workspace_id, owner_id, kind, storage_backend, object_key, media_type, bytes, digest, privacy, status) "
-                "VALUES (:ws, :own, :kd, 'local_fs', :ok, :mt, :sz, :dig, CAST(:priv AS zo.privacy_class), 'ready') "
+                "VALUES (:ws, :own, :kd, :sb, :ok, :mt, :sz, :dig, CAST(:priv AS zo.privacy_class), 'ready') "
                 "RETURNING id, workspace_id, created_at, kind, media_type, bytes, digest, privacy, status, expires_at"
             ),
             {
                 "ws": str(principal.workspace_id),
                 "own": str(principal.member_id),
                 "kd": kind.strip(),
+                "sb": storage_backend,
                 "ok": obj_key,
                 "mt": media_type,
                 "sz": nbytes,

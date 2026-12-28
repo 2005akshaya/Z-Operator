@@ -30,7 +30,7 @@ Write-Host ("MV3 extension      : {0}" -f (Test-Path (Join-Path $RepoRoot 'apps\
 Write-Host ("Companion host     : {0}" -f (Test-Path (Join-Path $RepoRoot 'companion\host.py')))
 
 $tracked = & git -C $RepoRoot ls-files
-$leaks = $tracked | Where-Object { $_ -match '(^|/)\.env($|\.)|^dist/|^backend/data/|\.pem$|\.key$|\.sql$|\.dump$' -and $_ -notmatch '\.env\.example$' }
+$leaks = $tracked | Where-Object { $_ -match '(^|/)\.env($|\.)|^dist/|^backend/data/|\.pem$|\.key$|\.sql$|\.dump$' -and $_ -notmatch '\.env(\.[a-z0-9_-]+)?\.example$' }
 Write-Host ("Tracked files      : {0}" -f $tracked.Count)
 Write-Host ("Secret hygiene leaks: {0}" -f $leaks.Count)
 if ($leaks.Count -gt 0) {

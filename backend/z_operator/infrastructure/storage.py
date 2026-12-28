@@ -18,6 +18,8 @@ MAX_UPLOAD_BYTES = 20 * 1024 * 1024  # 20 MiB per Document 05 §1
 
 
 class ArtifactStore(Protocol):
+    backend_name: str
+
     def put_bytes(self, workspace_id: UUID, content: bytes, ext: str = "bin") -> tuple[str, int, bytes]: ...
 
     def read_bytes(self, object_key: str) -> bytes | None: ...
@@ -33,6 +35,8 @@ def _object_key(workspace_id: UUID, content: bytes, ext: str) -> str:
 
 
 class LocalArtifactStore:
+    backend_name: str = "local_fs"
+
     def __init__(self, root: Path | None = None) -> None:
         self.root = (root or DEFAULT_ARTIFACT_ROOT).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -68,6 +72,8 @@ class ArtifactStorageError(RuntimeError):
 
 
 class SupabaseArtifactStore:
+    backend_name: str = "supabase_storage"
+
     def __init__(self, settings: Settings, *, transport: httpx.BaseTransport | None = None) -> None:
         url = settings.zo_supabase_project_url.rstrip("/")
         bucket = settings.zo_supabase_storage_bucket

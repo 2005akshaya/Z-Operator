@@ -5,7 +5,7 @@ services:
     plan: free
     region: singapore
     dockerfilePath: ./Dockerfile
-    healthCheckPath: /api/v1/health/live
+    healthCheckPath: /api/v1/health/ready
     autoDeploy: false
     envVars:
       - key: ZO_ENV
@@ -19,13 +19,17 @@ services:
       - key: ZO_COOKIE_SAMESITE
         value: lax
       - key: ZO_ALLOW_SELF_REGISTRATION
-        value: "false"
+        value: "true"
       - key: ZO_ALLOW_SYNTHETIC_ADAPTERS
         value: "false"
       - key: ZO_ALLOW_LIVE_PROVIDERS
         value: "false"
       - key: ZO_ALLOW_CLOUD_RUNNER
         value: "false"
+      - key: ZO_EMBEDDED_WORKER_ENABLED
+        value: "true"
+      - key: ZO_AUTH_RATE_LIMIT_PER_MINUTE
+        value: "20"
       - key: ZO_ARTIFACT_BACKEND
         value: supabase
       - key: ZO_WEB_DIST

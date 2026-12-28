@@ -6,24 +6,62 @@
 param(
     [int]$ApiPort = 8000,
     [int]$WebPort = 4173,
-    [int]$PgPortOverride = 0
+    [int]$PgPortOverride = 0,
+    [int]$R1FixturePort = 0,
+    [switch]$RebuildWeb
 )
 
 $ErrorActionPreference = 'Stop'
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $BackendDir = Join-Path $RepoRoot 'backend'
 $DataDir = Join-Path $BackendDir 'data'
+$DistDir = Join-Path $RepoRoot 'dist'
+$DistIndex = Join-Path $DistDir 'index.html'
 $PidFile = Join-Path $DataDir 'pids.json'
 $VenvPython = Join-Path $BackendDir '.venv\Scripts\python.exe'
 $ViteBin = Join-Path $RepoRoot 'node_modules\vite\bin\vite.js'
 
 New-Item -ItemType Directory -Force -Path $DataDir | Out-Null
 
+# Ensure dist/ exists and was built in HTTP mode (not a fixture preview build from npm run test:e2e).
+$needsHttpBuild = $RebuildWeb.IsPresent -or (-not (Test-Path $DistIndex))
+if (-not $needsHttpBuild -and (Test-Path (Join-Path $DistDir 'assets'))) {
+    $indexChunks = Get-ChildItem (Join-Path $DistDir 'assets') -Filter 'index-*.js' -ErrorAction SilentlyContinue
+    foreach ($chunk in $indexChunks) {
+        if (Select-String -Path $chunk.FullName -Pattern 'dev-preview-toolbar' -Quiet) {
+            $needsHttpBuild = $true
+            break
+        }
+    }
+}
+if ($needsHttpBuild) {
+    Write-Host 'Building production HTTP frontend bundle (VITE_API_MODE=http)...' -ForegroundColor Cyan
+    Push-Location $RepoRoot
+    try {
+        $prevMode = $env:VITE_API_MODE
+        $env:VITE_API_MODE = 'http'
+        & npm run build
+        if ($LASTEXITCODE -ne 0) { throw 'Frontend HTTP build failed.' }
+    } finally {
+        if ($null -eq $prevMode) {
+            Remove-Item Env:VITE_API_MODE -ErrorAction SilentlyContinue
+        } else {
+            $env:VITE_API_MODE = $prevMode
+        }
+        Pop-Location
+    }
+}
+
 if ($PgPortOverride -ge 1024 -and $PgPortOverride -le 65535) {
     $env:ZO_PG_PORT_OVERRIDE = "$PgPortOverride"
 }
+if ($R1FixturePort -ge 1024 -and $R1FixturePort -le 65535) {
+    $env:ZO_R1_FIXTURE_PORT = "$R1FixturePort"
+}
 
 $defaultOrigins = @(
+    'http://127.0.0.1:3000',
+    'http://localhost:3000',
     'http://127.0.0.1:5173',
     'http://localhost:5173',
     'http://127.0.0.1:4173',

@@ -11,8 +11,13 @@ WORKDIR /app
 ENV PYTHONUNBUFFERED=1 \
     PATH="/app/.venv/bin:$PATH" \
     ZO_ENV=production \
+    ZO_PLANE=cloud \
+    ZO_FREE_ONLY=true \
     ZO_COOKIE_SECURE=true \
-    ZO_ALLOW_SELF_REGISTRATION=false \
+    ZO_ALLOW_SELF_REGISTRATION=true \
+    ZO_ALLOW_SYNTHETIC_ADAPTERS=false \
+    ZO_EMBEDDED_WORKER_ENABLED=true \
+    ZO_AUTH_RATE_LIMIT_PER_MINUTE=20 \
     ZO_ARTIFACT_BACKEND=supabase \
     ZO_WEB_DIST=/app/dist
 COPY backend/pyproject.toml backend/uv.lock ./

@@ -4,7 +4,10 @@ from __future__ import annotations
 import json
 import re
 import secrets
+import time
+from collections import deque
 from datetime import UTC, datetime, timedelta
+from threading import Lock
 from typing import Any
 from uuid import UUID
 
@@ -107,13 +110,57 @@ def _slugify(name: str) -> str:
     return f"{base[:40]}-{secrets.token_hex(4)}"
 
 
+class _SlidingWindowLimiter:
+    def __init__(self) -> None:
+        self._lock = Lock()
+        self._buckets: dict[str, deque[float]] = {}
+
+    def check(self, key: str, *, limit: int, window_seconds: float = 60.0) -> None:
+        now = time.monotonic()
+        cutoff = now - window_seconds
+        with self._lock:
+            if len(self._buckets) > 4096:
+                stale = [k for k, q in self._buckets.items() if not q or q[-1] <= cutoff]
+                for k in stale:
+                    self._buckets.pop(k, None)
+            q = self._buckets.setdefault(key, deque())
+            while q and q[0] <= cutoff:
+                q.popleft()
+            if len(q) >= limit:
+                retry = max(1, int(window_seconds - (now - q[0])) + 1)
+                raise ApiProblem(
+                    status=429,
+                    code="RATE_LIMITED",
+                    title="Too many authentication attempts",
+                    detail="Rate limit exceeded for authentication requests. Wait before retrying.",
+                    retry_after=retry,
+                )
+            q.append(now)
+
+
+def _enforce_auth_rate_limit(request: Request, settings: Settings, *, bucket_scope: str) -> None:
+    app_cfg: Settings = getattr(request.app.state, "settings", settings)
+    limiter: _SlidingWindowLimiter | None = getattr(request.app.state, "auth_rate_limiter", None)
+    if limiter is None:
+        limiter = _SlidingWindowLimiter()
+        request.app.state.auth_rate_limiter = limiter
+    client_host = request.client.host if request.client and request.client.host else "unknown"
+    limiter.check(
+        f"{bucket_scope}:{client_host}",
+        limit=app_cfg.zo_auth_rate_limit_per_minute,
+        window_seconds=60.0,
+    )
+
+
 @router.post("/auth/register", status_code=202, response_model=AcceptedResponse)
 def register(
     payload: RegisterRequest,
+    request: Request,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
     settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
+    _enforce_auth_rate_limit(request, settings, bucket_scope="register")
     if not settings.zo_allow_self_registration:
         raise ApiProblem(
             status=403,
@@ -161,11 +208,13 @@ def register(
 @router.post("/auth/login", response_model=SessionDTO)
 def login(
     payload: LoginRequest,
+    request: Request,
     response: Response,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
     settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> SessionDTO:
+    _enforce_auth_rate_limit(request, settings, bucket_scope="login")
     with db.auth_tx() as conn:
         user = conn.execute(
             text("SELECT * FROM zo.auth_get_user_by_email(:email)"),
@@ -401,10 +450,12 @@ def patch_me(
 @router.post("/auth/recovery", status_code=202, response_model=AcceptedResponse)
 def request_recovery(
     payload: RecoveryRequest,
+    request: Request,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
     settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
+    _enforce_auth_rate_limit(request, settings, bucket_scope="recovery")
     raw_token: str | None = None
     with db.auth_tx() as conn:
         user = conn.execute(
@@ -429,9 +480,12 @@ def request_recovery(
 @router.post("/auth/reset", status_code=204)
 def reset_password(
     payload: ResetPasswordRequest,
+    request: Request,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> Response:
+    _enforce_auth_rate_limit(request, settings, bucket_scope="reset")
     new_hash = hash_password(payload.new_password)
     with db.auth_tx() as conn:
         user_id = conn.execute(
@@ -459,9 +513,12 @@ def reset_password(
 @router.post("/auth/verify-email", status_code=204)
 def verify_email(
     payload: VerifyEmailRequest,
+    request: Request,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> Response:
+    _enforce_auth_rate_limit(request, settings, bucket_scope="verify_email")
     with db.auth_tx() as conn:
         user_id = conn.execute(
             text("SELECT zo.auth_consume_account_token(:th, 'verify_email')"),

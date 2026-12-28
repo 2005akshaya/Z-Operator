@@ -1,7 +1,8 @@
 """Z-Operator FastAPI application entry point (Phase 6 B1 Foundation)."""
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 from fastapi import FastAPI, Request, Response
@@ -34,10 +35,25 @@ from z_operator.api.routes import (
 from z_operator.api.web import CompiledWeb, WebMount
 from z_operator.config import Settings, get_settings
 from z_operator.infrastructure.storage import get_artifact_store
+from z_operator.worker.supervisor import EmbeddedWorkerSupervisor
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or get_settings()
+
+    @asynccontextmanager
+    async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
+        supervisor: EmbeddedWorkerSupervisor | None = None
+        if cfg.zo_embedded_worker_enabled:
+            supervisor = EmbeddedWorkerSupervisor(cfg)
+            supervisor.start()
+            app_instance.state.embedded_worker = supervisor
+        try:
+            yield
+        finally:
+            if supervisor is not None:
+                supervisor.stop()
+                app_instance.state.embedded_worker = None
 
     app = FastAPI(
         title="Z-Operator Control Plane API",
@@ -45,7 +61,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url="/api/v1/openapi.json",
         docs_url="/api/v1/docs" if cfg.zo_env != "production" else None,
         redoc_url=None,
+        lifespan=lifespan,
     )
+    app.state.embedded_worker = None
+    app.state.settings = cfg
+    if settings is not None:
+        app.dependency_overrides[get_settings] = lambda: cfg
 
     # Exact Origin allowlist; never wildcard with credentials
     app.add_middleware(

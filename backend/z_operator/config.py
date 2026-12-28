@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     zo_supabase_storage_password: SecretStr = SecretStr("")
 
     zo_allowed_origins: str = (
+        "http://127.0.0.1:3000,http://localhost:3000,"
         "http://127.0.0.1:5173,http://localhost:5173,"
         "http://127.0.0.1:4173,http://localhost:4173"
     )
@@ -63,6 +64,15 @@ class Settings(BaseSettings):
     zo_cloud_max_concurrent_sessions: int = Field(default=2, ge=1, le=10)
     zo_cloudflare_account_id: str | None = None
     zo_cloudflare_api_token: str | None = None
+    # Hosted embedded background worker (for single-container free hosted deployments where a separate worker dyno is paid).
+    zo_embedded_worker_enabled: bool = False
+    zo_worker_poll_interval: float = Field(default=0.5, ge=0.05, le=30.0)
+    zo_worker_schedule_poll_interval: float = Field(default=1.0, ge=0.1, le=60.0)
+    zo_worker_reclaim_interval: float = Field(default=15.0, ge=1.0, le=300.0)
+    zo_worker_lease_seconds: int = Field(default=45, ge=5, le=600)
+    # Public authentication sliding-window abuse limit (requests per 60s window per IP/account key).
+    zo_auth_rate_limit_per_minute: int = Field(default=60, ge=1, le=1000)
+
     # Optional SMTP delivery for email verification & password reset (e.g., Gmail App Password / Brevo Free).
     zo_smtp_host: str | None = None
     zo_smtp_port: int = Field(default=587, ge=1, le=65535)
@@ -112,6 +122,15 @@ class Settings(BaseSettings):
         url = urlsplit(origin)
         if url.scheme != "https" or not url.hostname or url.username or url.password or url.path or url.query or url.fragment:
             raise ValueError("Serving the hosted web build requires one exact HTTPS origin.")
+        if self.zo_plane == "cloud":
+            if self.zo_artifact_backend != "supabase":
+                raise ValueError(
+                    "Cloud hosted deployments must use private persistent storage (ZO_ARTIFACT_BACKEND=supabase), not ephemeral container disk."
+                )
+            for attr in ("zo_db_migrator_url", "zo_db_api_url", "zo_db_auth_url", "zo_db_worker_url"):
+                db_host = (urlsplit(getattr(self, attr)).hostname or "").lower()
+                if db_host in {"127.0.0.1", "localhost", "::1"}:
+                    raise ValueError(f"Cloud hosted deployment cannot depend on loopback PostgreSQL ({attr}).")
 
 
 @lru_cache(maxsize=4)

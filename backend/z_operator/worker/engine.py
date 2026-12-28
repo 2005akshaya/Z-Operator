@@ -900,6 +900,30 @@ class WorkerEngine:
                                          epoch=int(rrow["control_epoch"]))
                 return
 
+        elif not self.allow_synthetic_adapters:
+            if rrow["browser_mode"] == "cloud":
+                self._block_run(
+                    conn,
+                    workspace_id=ws_id,
+                    run_id=run_id,
+                    previous_status=str(rrow["status"]),
+                    reason_code="REMOTE_BROWSER_GATED",
+                    detail="Remote cloud browser execution is unavailable in this deployment; refusing synthetic fallback.",
+                )
+            else:
+                self._block_run(
+                    conn,
+                    workspace_id=ws_id,
+                    run_id=run_id,
+                    previous_status=str(rrow["status"]),
+                    reason_code="RUNNER_NOT_CONNECTED",
+                    detail=(
+                        "User-authorized browser device (paired MV3 extension or desktop companion) "
+                        "is offline. Connect a paired device to execute browser steps; synthetic fallback is disabled."
+                    ),
+                )
+            return
+
         # Transition queued -> running
         if rrow["status"] == "queued":
             conn.execute(
@@ -998,14 +1022,15 @@ class WorkerEngine:
         if local_run is not None and local_run.result is not None and local_run.result.screenshot is not None:
             screenshot = local_run.result.screenshot
             key, size, digest = self.artifact_store.put_bytes(ws_id, screenshot, ext="png")
+            storage_backend = getattr(self.artifact_store, "backend_name", "local_fs")
             artifact_id = conn.execute(
                 text(
                     "INSERT INTO zo.artifacts (workspace_id, owner_id, kind, storage_backend, object_key, "
                     "media_type, bytes, digest, privacy, status, expires_at) "
-                    "VALUES (:ws, :owner, 'screenshot', 'local', :key, 'image/png', :size, :digest, "
+                    "VALUES (:ws, :owner, 'screenshot', :sb, :key, 'image/png', :size, :digest, "
                     "'internal', 'ready', now() + interval '1 hour') RETURNING id"
                 ),
-                {"ws": ws_id, "owner": rrow["owner_id"], "key": key, "size": size, "digest": digest},
+                {"ws": ws_id, "owner": rrow["owner_id"], "sb": storage_backend, "key": key, "size": size, "digest": digest},
             ).scalar_one()
             conn.execute(
                 text(
@@ -1473,16 +1498,18 @@ class WorkerEngine:
             include_verification_summary=include_verification_summary,
         )
         obj_key, nbytes, digest = self.artifact_store.put_bytes(ws_id, blob, ext=ext)
+        storage_backend = getattr(self.artifact_store, "backend_name", "local_fs")
 
         art_row = conn.execute(
             text(
                 "INSERT INTO zo.artifacts "
                 "(workspace_id, kind, storage_backend, object_key, media_type, bytes, digest, privacy, status) "
-                "VALUES (:ws, 'report', 'local_fs', :ok, :mt, :sz, :dig, 'internal'::zo.privacy_class, 'ready') "
+                "VALUES (:ws, 'report', :sb, :ok, :mt, :sz, :dig, 'internal'::zo.privacy_class, 'ready') "
                 "RETURNING id"
             ),
             {
                 "ws": str(ws_id),
+                "sb": storage_backend,
                 "ok": obj_key,
                 "mt": media_type,
                 "sz": nbytes,

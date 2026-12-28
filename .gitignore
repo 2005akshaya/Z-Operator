@@ -6,6 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+!/backend/.env.production.example
+!/backend/.env.staging.example
+!/backend/.env.test.example
 *.pem
 *.key
 *.p12
@@ -22,3 +25,6 @@ playwright-report/
 test-results/
 auth-state/
 .aistudio/
+
+# Keep browser captures local. Only reviewed JSON summaries belong in source control.
+/docs/decisions/real-user-e2e/screenshots/
