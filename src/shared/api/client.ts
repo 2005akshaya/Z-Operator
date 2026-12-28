@@ -557,7 +557,7 @@ export interface ApiClient {
   listPlans(workspaceId: string, taskId: string, opts?: RequestOptions): Promise<Plan[]>;
   getPlan(workspaceId: string, taskId: string, planId: string, opts?: RequestOptions): Promise<Plan>;
   confirmPlan(workspaceId: string, taskId: string, planId: string, payload: { digest: string; decision?: 'confirm' | 'reject' | 'revoke' }, opts?: RequestOptions): Promise<Plan>;
-  createSimulation(workspaceId: string, payload: { task_id: string; plan_id: string }, opts?: RequestOptions): Promise<Simulation>;
+  createSimulation(workspaceId: string, payload: { task_id: string; plan_id: string; plan_digest: string }, opts?: RequestOptions): Promise<Simulation>;
   getSimulation(workspaceId: string, simulationId: string, opts?: RequestOptions): Promise<Simulation>;
 
   // Milestone 2: Live Runs, Sessions, Mappings & Approvals (R01–R02, AP01–AP02)

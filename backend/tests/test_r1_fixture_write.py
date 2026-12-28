@@ -59,10 +59,14 @@ def test_pinned_workflow_exact_approval_controls_chromium_write(
         assert published.status_code == 200, published.text
 
         if not stale_target:
+            status_file.parent.mkdir(parents=True, exist_ok=True)
+            assert fixture_status(status_file) == "pending"
+            before_dry_run = status_file.read_bytes()
             _, _, dry_run = _create_planned_run(owner, worker, ws_id, csrf, site_id,
                                                 workflow_version=version["id"], kind="dry_run")
             assert worker.drain() >= 1
             assert owner.get(f"{base}/runs/{dry_run}").json()["run"]["status"] == "completed"
+            assert status_file.read_bytes() == before_dry_run
             assert fixture_status(status_file) == "pending"
             assert owner.get(f"{base}/runs/{dry_run}/changes").json()["items"] == []
 

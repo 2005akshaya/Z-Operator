@@ -1551,15 +1551,20 @@ export class HttpApiClient implements ApiClient {
 
   public async createSimulation(
     workspaceId: string,
-    payload: { task_id: string; plan_id: string },
+    payload: { task_id: string; plan_id: string; plan_digest: string },
     opts?: RequestOptions,
   ): Promise<Simulation> {
+    const dryRun = await this.request('POST', this.wsPath(workspaceId, '/runs'), RunSchema, {
+      body: { ...payload, kind: 'dry_run', deadline: new Date(Date.now() + 3_600_000).toISOString() },
+      requireIdempotency: true,
+      opts,
+    });
     const res = await this.request(
       'POST',
       this.wsPath(workspaceId, '/simulations'),
       z.union([AcceptedOperationSchema, wire.simulation]),
       {
-        body: { plan_id: payload.plan_id },
+        body: { plan_id: payload.plan_id, run_id: dryRun.id },
         requireIdempotency: true,
         opts,
       },

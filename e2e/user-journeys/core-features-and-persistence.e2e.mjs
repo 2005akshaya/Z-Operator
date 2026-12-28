@@ -78,6 +78,7 @@ async function main() {
       await page.getByRole('button', { name: /^Add field$/i }).first().click();
     }
 
+    await page.getByLabel('Approved site').locator('option:not([value=""])').first().waitFor({ state: 'attached' });
     // Save draft first, then click Generate plan
     await page.getByRole('button', { name: 'Save draft' }).click();
     await page.getByText(/Draft saved/i).waitFor({ state: 'visible', timeout: 10_000 });
@@ -94,18 +95,14 @@ async function main() {
       await page.waitForTimeout(400);
     }
 
-    // Run zero-write What-If Simulation via UI
-    const simBtn = page.getByRole('button', { name: /Run dry simulation/i });
-    if ((await simBtn.count()) > 0) {
-      await simBtn.first().click();
-      await page.waitForURL(/\/simulations\/[0-9a-f-]+/, { timeout: 20_000 });
-      assert(/0 external writes|zero external writes|Read-only/i.test(await page.locator('main').innerText()), 'Expected zero-write simulation result');
-      await page.goBack({ waitUntil: 'networkidle' });
-    }
+    // Confirmation authorizes the plan. Simulation and real execution remain separate actions.
+    await page.getByRole('button', { name: 'Confirm plan', exact: true }).click();
+    await page.getByRole('button', { name: 'Plan confirmed', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Run dry simulation' }).click();
+    await page.waitForURL(/\/simulations\/[0-9a-f-]+/, { timeout: 30_000 });
+    await page.getByText('Zero external writes performed', { exact: true }).waitFor();
+    await page.goBack({ waitUntil: 'networkidle' });
 
-    // Confirm plan digest & Start reviewed run via UI!
-    await page.getByRole('button', { name: /Confirm plan/i }).click();
-    await page.getByText(/confirmed/i).first().waitFor({ state: 'visible', timeout: 10_000 });
     await page.getByRole('button', { name: 'Start reviewed run' }).click();
     await page.waitForURL(/\/runs\/[0-9a-f-]+/, { timeout: 15_000 });
 

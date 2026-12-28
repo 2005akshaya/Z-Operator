@@ -158,17 +158,24 @@ def test_p07_dry_run_zero_writes_and_exact_human_approval_safety(
         run_uuid = UUID(run_id)
 
         # 1. Dry-run simulation performs ZERO external writes
+        rejected = op_c.post(
+            f"/api/v1/workspaces/{ws_id}/simulations",
+            headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-invalid-{uuid4()}"},
+            json={"plan_id": plan_id, "run_id": run_id},
+        )
+        assert rejected.status_code == 422
+        _, dry_plan, dry_id = _create_planned_run(op_c, worker, ws_id, op_csrf, site_id, kind="dry_run")
         sim_acc = op_c.post(
             f"/api/v1/workspaces/{ws_id}/simulations",
             headers={"X-CSRF-Token": op_csrf, "Idempotency-Key": f"idem-sim-{uuid4()}"},
-            json={"plan_id": plan_id, "run_id": run_id},
+            json={"plan_id": dry_plan, "run_id": dry_id},
         )
         assert sim_acc.status_code == 202
         worker.drain()
         sim = op_c.get(f"/api/v1/workspaces/{ws_id}/simulations/{sim_acc.json()['resource_id']}").json()
         assert sim["status"] == "ready"
         assert sim["external_writes"] == 0
-        assert len(op_c.get(f"/api/v1/workspaces/{ws_id}/runs/{run_id}/changes").json()["items"]) == 0
+        assert len(op_c.get(f"/api/v1/workspaces/{ws_id}/runs/{dry_id}/changes").json()["items"]) == 0
 
         # 2. 10 guarded synthetic write proposals -> separate approver approves exact digest -> single-use consumption
         for i in range(10):

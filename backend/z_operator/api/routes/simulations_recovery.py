@@ -95,6 +95,16 @@ def create_simulation(
         if pv is None:
             raise ApiProblem(status=404, code="NOT_FOUND", title="Plan not found", detail="Plan version not found.")
 
+        binding = conn.execute(
+            text(
+                "SELECT id FROM zo.runs WHERE workspace_id = :ws AND id = :rid "
+                "AND plan_id = :pid AND kind = 'dry_run' AND owner_id = :owner"
+            ),
+            {"ws": principal.workspace_id, "rid": payload.run_id, "pid": payload.plan_id, "owner": principal.member_id},
+        ).first()
+        if binding is None:
+            raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid dry run", detail="Choose your dry run for this plan.")
+
         sim_row = conn.execute(
             text(
                 "INSERT INTO zo.simulations "

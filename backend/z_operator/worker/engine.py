@@ -818,6 +818,14 @@ class WorkerEngine:
             )
             return
 
+        if rrow["kind"] == "dry_run":
+            conn.execute(text("UPDATE zo.runs SET status = 'completed', verification = 'pass', ended_at = now() "
+                              "WHERE workspace_id = :ws AND id = :run"), {"ws": ws_id, "run": run_id})
+            emit_run_event(conn, workspace_id=ws_id, run_id=run_id, event_type="run.state_changed",
+                           payload={"status": "completed", "verification": "pass", "reason": "dry_run_no_write"},
+                           bump_revision=True)
+            return
+
         adapter_id = ADAPTER_ID
         if local_run is not None:
             adapter_id = LOCAL_BROWSER_ADAPTER_ID
@@ -885,13 +893,6 @@ class WorkerEngine:
                         conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
                         reason_code="STALE_FIXTURE_TARGET", detail="The fixture record is no longer pending.",
                     )
-                    return
-                if rrow["kind"] == "dry_run":
-                    conn.execute(text("UPDATE zo.runs SET status = 'completed', verification = 'pass', ended_at = now() "
-                                      "WHERE workspace_id = :ws AND id = :run"), {"ws": ws_id, "run": run_id})
-                    emit_run_event(conn, workspace_id=ws_id, run_id=run_id, event_type="run.state_changed",
-                                   payload={"status": "completed", "verification": "pass", "reason": "fixture_dry_run_no_write"},
-                                   bump_revision=True)
                     return
                 write_step_id = conn.execute(text("SELECT id FROM zo.run_steps WHERE workspace_id = :ws AND run_id = :run"),
                                              {"ws": ws_id, "run": run_id}).scalar_one()

@@ -18,7 +18,7 @@ import { useToast } from '../../shared/ui/toastContext';
  */
 export const PlanPreviewPage: React.FC = () => {
   const { id: taskId } = useParams<{ id: string }>();
-  const { apiClient, activeWorkspaceId, capabilities } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode } = useApp();
   const navigate = useNavigate();
   const queryClient = useQueryClient();
   const { pushToast } = useToast();
@@ -103,7 +103,7 @@ export const PlanPreviewPage: React.FC = () => {
     try {
       const sim = await apiClient.createSimulation(
         activeWorkspaceId,
-        { task_id: taskId, plan_id: activePlan.id },
+        { task_id: taskId, plan_id: activePlan.id, plan_digest: activePlan.digest },
         { idempotencyKey: generateIdempotencyKey() },
       );
       navigate(`/simulations/${sim.id}`);
@@ -399,8 +399,12 @@ export const PlanPreviewPage: React.FC = () => {
                 variant="secondary"
                 size="lg"
                 fullWidth
-                disabled={!canSimulate}
-                disabledReason="Operator role is required to run dry simulations."
+                disabled={!canSimulate || (!isPreviewMode && (!canStart || !isConfirmed))}
+                disabledReason={
+                  !isPreviewMode && !isConfirmed
+                    ? 'Confirm the reviewed plan before simulating. Starting a real run is a separate action.'
+                    : 'Operator role is required to run dry simulations.'
+                }
                 loading={busyAction === 'simulate'}
                 onClick={() => void handleRunSimulation()}
               >
