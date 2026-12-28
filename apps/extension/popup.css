@@ -95,3 +95,8 @@ fieldset { border: 1px solid #cbd5e1; border-radius: 6px; margin: 8px 0; padding
 #read, #save { width: 100%; background: #007c76; }
 button:disabled { opacity: .55; cursor: default; }
 summary { font-size: 12px; cursor: pointer; margin: 12px 0; }
+#task { font-size: 12px; line-height: 1.4; }
+#task summary { color: #007c76; font-size: 15px; font-weight: 600; }
+#task textarea, #task input, #task pre { box-sizing: border-box; width: 100%; padding: 7px; margin: 4px 0; border: 1px solid #cbd5e1; border-radius: 6px; }
+#task pre { white-space: pre-wrap; overflow-wrap: anywhere; background: #f1f5f9; }
+#progress { font-weight: 600; }

@@ -7,14 +7,33 @@ def build(root: Path, target: Path) -> None:
     target.parent.mkdir(parents=True, exist_ok=True)
     with ZipFile(target, "w", ZIP_DEFLATED) as bundle:
         for name in ("manifest.json", "background.js", "content.js", "popup.html", "popup.js",
-                     "popup.css", "reader.js", "sanitizer.js"):
+                     "popup.css", "reader.js", "sanitizer.js", "tasks.js", "task_worker.js"):
             bundle.write(root / "apps" / "extension" / name, "extension/" + name)
-        for name in ("device_planner.py", "setup_planner.py"):
+        for name in ("device_planner.py", "setup_planner.py", "form_task.py", "form_transport.py"):
             bundle.write(root / "companion" / name, name)
-        bundle.writestr("planner.cmd", '@echo off\r\npy -3 -I -B "%~dp0device_planner.py"\r\n')
+        bundle.writestr("planner.cmd", r"""@echo off
+if exist "%~dp0.runtime\Scripts\python.exe" (
+  "%~dp0.runtime\Scripts\python.exe" -I -B "%~dp0device_planner.py"
+) else (
+  py -3 -I -B "%~dp0device_planner.py"
+)
+""".replace("\n", "\r\n"))
+        bundle.writestr("install-browser.cmd", r"""@echo off
+cd /d "%~dp0"
+py -3.12 -I -m venv .runtime || goto failed
+.runtime\Scripts\python.exe -I -m pip install playwright==1.58.0 || goto failed
+.runtime\Scripts\python.exe -I -m playwright install chromium --only-shell || goto failed
+echo Browser installed.
+pause
+exit /b 0
+:failed
+echo Browser installation failed. Check Python 3.12 and network access.
+pause
+exit /b 1
+""".replace("\n", "\r\n"))
         for name, flag in (("setup", ""), ("remove", " --remove")):
             bundle.writestr(name + ".cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py"' + flag + '\r\npause\r\n')
-        bundle.writestr("README.txt", """Z-Operator page reader 0.2
+        bundle.writestr("README.txt", """Z-Operator local companion 0.3
 1. Extract this folder to a permanent location. Use Chrome or Edge on desktop.
 2. Open chrome://extensions or edge://extensions. Enable developer mode and select Load unpacked.
    Select the extension folder. Pin the extension and open an authorized HTTPS page.
@@ -28,6 +47,13 @@ def build(root: Path, target: Path) -> None:
    Keep the popup open. The model receives the typed goal only. No page contents go to the model.
 5. To uninstall run remove.cmd with the same browser and ID before removing the extension.
    This package does not pair an account or install the separate recording and device-pairing host.
+6. Personal form tasks on Windows require Python 3.12. Run install-browser.cmd (downloads Playwright
+   and Chromium) and setup.cmd once. Ollama is optional. Open the authorized site and the popup.
+   Use the Background form task example with exact paths, visible labels and expected success heading.
+   Use public, non-sensitive values only. The task uses fresh Chromium without cookies or scripts.
+   Keep Chrome/Edge running. Reopen the popup within two minutes to approve or cancel the exact POST.
+   Only a direct HTML response containing the expected heading confirms success. If unknown, inspect
+   the site manually. No retries. This feature does not run workspace jobs or use a signed-in profile.
 """)
 
 

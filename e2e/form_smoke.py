@@ -1,0 +1,185 @@
+"""Windows Chromium E2E. A temporary TLS site and native registration, no user profile."""
+import datetime
+import json
+import ssl
+import sys
+import tempfile
+import threading
+import winreg
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from zipfile import ZipFile
+
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from playwright.sync_api import sync_playwright
+
+ROOT = Path(__file__).resolve().parents[1]
+HOST = "forms.example.org"
+ORIGIN = "https://" + HOST
+writes = []
+paths = []
+
+
+class Handler(BaseHTTPRequestHandler):
+    def respond(self, html):
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html")
+        self.end_headers()
+        self.wfile.write(html.encode())
+
+    def do_GET(self):
+        paths.append(self.path)
+        if self.path == "/":
+            self.respond('<a href="/help">Help</a>')
+        elif self.path == "/help":
+            self.respond('<a href="/feedback">Feedback</a>')
+        elif self.path == "/feedback":
+            self.respond("""<form method="post" action="/save">
+            <label for="n">Name</label><input id="n" name="name" required>
+            <label for="t">Topic</label><select name="topic" id="t" required>
+            <option value="">Choose</option><option value="design">Design</option></select>
+            <label for="c">Comment</label><textarea name="comment" id="c"></textarea>
+            <button>Send feedback</button></form>""")
+        else:
+            self.send_error(404)
+
+    def do_POST(self):
+        assert self.path == "/save"
+        writes.append(self.rfile.read(int(self.headers["Content-Length"])))
+        self.respond("<h1>Feedback received</h1>")
+
+
+def fixture(tmp):
+    key = ec.generate_private_key(ec.SECP256R1())
+    now = datetime.datetime.now(datetime.UTC)
+    name = x509.Name([x509.NameAttribute(x509.NameOID.COMMON_NAME, HOST)])
+    cert = (x509.CertificateBuilder().subject_name(name).issuer_name(name).public_key(key.public_key())
+            .serial_number(x509.random_serial_number()).not_valid_before(now - datetime.timedelta(minutes=1))
+            .not_valid_after(now + datetime.timedelta(hours=1))
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(HOST)]), False)
+            .sign(key, hashes.SHA256()))
+    pem = tmp / "site.pem"
+    pem.write_bytes(cert.public_bytes(serialization.Encoding.PEM) + key.private_bytes(
+        serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(pem)
+    server.socket = ctx.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+def test_ui(tmp, pw, server):
+    sys.path.insert(0, str(tmp))
+    import setup_planner as setup
+    vendor = r"Google\Chrome"
+    try:
+        winreg.OpenKey(winreg.HKEY_CURRENT_USER, rf"Software\{vendor}\NativeMessagingHosts\{setup.HOST}")
+    except FileNotFoundError:
+        pass
+    else:
+        sys.exit("Existing registration. Use an isolated user.")
+    ext = tmp / "extension"
+    manifest = ext / "manifest.json"
+    config = json.loads(manifest.read_text())
+    assert "host_permissions" not in config
+    config["host_permissions"] = [ORIGIN + "/*"]
+    manifest.write_text(json.dumps(config))
+    # Only the disposable test launcher substitutes the DNS destination and test CA.
+    (tmp / "test.py").write_text(f"""
+import sys, socket, ssl
+sys.path.append({str(tmp)!r})
+import form_transport, device_planner
+connect = socket.create_connection
+context = ssl.create_default_context
+def pin(host):
+    assert host == {HOST!r}
+    return "127.0.0.1"
+def local(addr, timeout):
+    assert addr == ("127.0.0.1", 443)
+    return connect(("127.0.0.1", {server.server_port}), timeout)
+form_transport.pin = pin
+socket.create_connection = local
+ssl.create_default_context = lambda: context(cafile={str(tmp / 'site.pem')!r})
+device_planner.main()
+""")
+    (tmp / "planner.cmd").write_text(
+        f'@echo off\nset "PLAYWRIGHT_BROWSERS_PATH={ROOT.parents[1] / "backend/data/playwright"}"\n'
+        f'"{sys.executable}" -I -B "%~dp0test.py" 2>"%~dp0err.log"\n')
+    ctx = pw.chromium.launch_persistent_context(
+        str(tmp / "profile"), headless=False, args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
+    installed = False
+    try:
+        worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+        identifier = worker.url.split("/")[2]
+        setup.register(tmp, identifier, vendor)
+        installed = True
+        page = ctx.pages[0]
+        page.route(ORIGIN + "/**", lambda route: route.fulfill(body="Authorized origin"))
+        page.goto(ORIGIN)
+        def popup():
+            panel = ctx.new_page()
+            page.bring_to_front()
+            panel.goto(f"chrome-extension://{identifier}/popup.html")
+            if not panel.locator("#task").evaluate("el => el.open"):
+                panel.locator("#task summary").click()
+            return panel
+        for outcome in ("cancel", "confirmed", "unknown"):
+            panel = popup()
+            panel.fill("#steps", "Open /\nFollow /help\nFollow /feedback\nFill Name = QA\n"
+                       "Fill Topic = Design\nFill Comment = A & B")
+            panel.fill("#expected", "Missing" if outcome == "unknown" else "Feedback received")
+            before = len(writes)
+            panel.click("#start-task")
+            panel.locator("#start-task:disabled").wait_for(timeout=4000)
+            panel.close()
+            panel = popup()
+            try:
+                panel.wait_for_selector("#approve", timeout=22000)
+            except Exception:
+                print(panel.locator("#progress").inner_text(), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
+                raise
+            assert paths[-3:] == ["/", "/help", "/feedback"] and len(writes) == before
+            assert "A & B" in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
+            altered = panel.evaluate("""async () => chrome.runtime.sendMessage({
+                type: 'task.approve.v2', digest: 'changed'
+            })""")
+            assert altered["state"] == "review" and len(writes) == before
+            panel.click("#cancel" if outcome == "cancel" else "#approve")
+            expected = {"cancel": "Cancelled", "confirmed": "Submitted.", "unknown": "Outcome unknown"}[outcome]
+            panel.get_by_text(expected, exact=False).first.wait_for(timeout=16000)
+            assert len(writes) == before + int(outcome != "cancel")
+            if outcome != "cancel":
+                assert writes[-1] == b"name=QA&topic=design&comment=A+%26+B"
+            if outcome == "unknown":
+                assert panel.locator("#start-task").is_disabled()
+                saved = panel.evaluate("async () => chrome.storage.local.get('formTaskStatus')")
+                assert saved == {"formTaskStatus": "unknown"}
+            print("PASS", outcome, "total POSTs", len(writes))
+            panel.close()
+        ctx.close()
+        ctx = pw.chromium.launch_persistent_context(
+            str(tmp / "profile"), headless=False, args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
+        panel = ctx.pages[0]
+        panel.goto(f"chrome-extension://{identifier}/popup.html")
+        panel.get_by_text("Outcome unknown", exact=False).first.wait_for(timeout=8000)
+        assert len(writes) == 2
+        print("PASS unknown preserved on restart")
+    finally:
+        if installed:
+            setup.register(tmp, identifier, vendor, remove=True)
+        ctx.close()
+
+
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as directory, sync_playwright() as playwright:
+        root = Path(directory)
+        with ZipFile(ROOT / "dist/z-operator-reader.zip") as archive:
+            archive.extractall(root)
+        with fixture(root) as site:
+            try:
+                test_ui(root, playwright, site)
+            finally:
+                site.shutdown()

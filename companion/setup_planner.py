@@ -1,4 +1,4 @@
-"""Per-user registration of the local read-only planner. Does not change companion pairing."""
+"""Per-user registration for planning and reviewed personal form tasks."""
 from __future__ import annotations
 
 import json
@@ -30,7 +30,7 @@ def register(folder: Path, extension_id: str, vendor: str, *, remove: bool = Fal
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, key)
         return
     manifest.write_text(json.dumps({
-        "name": HOST, "description": "Z-Operator offline model planner", "type": "stdio",
+        "name": HOST, "description": "Z-Operator personal browser tasks and model planner", "type": "stdio",
         "path": str(launcher), "allowed_origins": ["chrome-extension://" + extension_id + "/"],
     }), encoding="utf-8")
     with winreg.CreateKey(winreg.HKEY_CURRENT_USER, key) as handle:

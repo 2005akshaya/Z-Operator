@@ -12,6 +12,22 @@
         <h1>Z-Operator Companion</h1>
         <span id="host-badge" class="badge">Checking…</span>
       </header>
+      <details id="task">
+        <summary>Background form task</summary>
+        <p id="task-origin"></p>
+        <p>Personal tasks only. Use authorized public pages with one plain HTML form. No login, secrets, payments or scripts. Use exact field labels. Enter one step per line.</p>
+        <label for="steps">Instructions</label>
+        <textarea id="steps" rows="5" maxlength="1800" placeholder="Open /&#10;Follow /feedback&#10;Fill Topic = Design&#10;Fill Comment = Easy to use"></textarea>
+        <label for="expected">Expected success heading</label>
+        <input id="expected" maxlength="100" placeholder="Feedback received">
+        <p>Run install-browser.cmd and setup.cmd once. Navigation and filling run in the background. Reopen within 2 minutes to review the submission.</p>
+        <button id="start-task">Navigate and fill</button>
+        <p role="status" id="progress"></p>
+        <pre hidden id="review"></pre>
+        <button hidden id="approve">Approve this POST once</button>
+        <button hidden id="cancel" class="danger">Cancel task</button>
+        <button hidden id="reconciled">I checked the site manually</button>
+      </details>
       <section id="reader">
         <h2>Read this page</h2>
         <p>Only use pages you have permission to read. Results stay here until this popup closes.</p>
@@ -61,5 +77,6 @@
     </main>
     <script type="module" src="popup.js"></script>
     <script type="module" src="reader.js"></script>
+    <script type="module" src="tasks.js"></script>
   </body>
 </html>

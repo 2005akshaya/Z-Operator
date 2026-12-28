@@ -185,17 +185,18 @@ export const ModelsSettingsPage: React.FC = () => {
       />
 
       {!isPreviewMode && (
-        <Card title="Read a website on this device" subtitle="Chrome and Edge · Read-only">
+        <Card title="Website tools on this device" subtitle="Chrome and Edge · Personal browser tasks">
           <p className="text-sm text-[#526779]">
             Open a permitted HTTPS page to read its title, headings and links. Review the results before downloading JSON.
             On Windows, the optional Qwen planner uses Ollama on your computer. Server verification is separate.
           </p>
           <details className="mt-3 text-sm">
-            <summary className="cursor-pointer font-semibold text-[#007C76]">Set up the page reader</summary>
+            <summary className="cursor-pointer font-semibold text-[#007C76]">Set up the reader and background form tasks</summary>
             <ol className="my-3 list-decimal space-y-2 pl-5">
-              <li><a href="/z-operator-reader.zip" download className="underline">Download the reader</a> and extract the ZIP.</li>
+              <li><a href="/z-operator-reader.zip" download className="underline">Download the companion</a> and extract the ZIP.</li>
               <li>In browser extensions, turn on developer mode. Choose Load unpacked and select the extension folder.</li>
               <li>Open the extension on a page you can read. Choose fields and click Read selected fields.</li>
+              <li>For personal form tasks on Windows, install Python 3.12, run install-browser.cmd and register the extension ID with setup.cmd. Open Background form task on the authorized site. Only public, plain HTML forms are supported. Keep the browser running and review the exact submission within two minutes.</li>
               <li>For local AI, use Python 3.12 and Ollama with qwen2.5:1.5b installed. Run setup.cmd using the ID under Local AI setup. Click Verify Ollama and then Plan with AI.</li>
             </ol>
           </details>

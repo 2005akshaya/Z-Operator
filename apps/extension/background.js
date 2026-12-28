@@ -12,6 +12,8 @@ import {
   validateContentSender,
 } from './sanitizer.js';
 
+import { taskMessage } from './task_worker.js';
+
 export const NATIVE_HOST_NAME = 'com.z3connect.zoperator.companion';
 const STATE_KEY = 'zoperator_r2_state_v1';
 
@@ -94,6 +96,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   void (async () => {
     if (!msg || typeof msg !== 'object') {
       sendResponse({ ok: false, code: 'INVALID_MESSAGE' });
+      return;
+    }
+
+    if (typeof msg.type === 'string' && msg.type.startsWith('task.')) {
+      sendResponse(await taskMessage(msg, sender).catch(() => ({state:'blocked', reason:'Task unavailable.'})));
       return;
     }
 
