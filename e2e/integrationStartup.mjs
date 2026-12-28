@@ -1,5 +1,5 @@
+import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
-import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
 export function applyPgPortOverride(url) {
@@ -9,7 +9,7 @@ export function applyPgPortOverride(url) {
 }
 
 export function startPreview(root, port, apiOrigin) {
-  const vite = path.join(root, 'node_modules', 'vite', 'bin', 'vite.js');
+  const vite = fileURLToPath(new URL('./bin/vite.js', import.meta.resolve('vite/package.json')));
   return spawn(process.execPath, [vite, 'preview', '--host', '127.0.0.1', '--port', String(port), '--strictPort'], {
     cwd: root,
     // Vite otherwise listens for EOF on stdin as a parent shutdown signal.

@@ -1,0 +1,96 @@
+import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
+import { chromium } from 'playwright-core';
+import { findBrowserExecutable, startIsolatedStack } from './_harness.mjs';
+
+const hosted = process.argv.includes('--approved-pilot');
+const origin = 'https://z-operator-pilot-c9bh.onrender.com';
+process.env.VITE_USERNAME_ACCOUNTS = 'true';
+const stack = hosted ? null : await startIsolatedStack({ usernameMode: true, withWorker: false });
+const browser = stack?.browser ?? await chromium.launch({ executablePath: findBrowserExecutable(), headless: true });
+const base = stack?.webOrigin ?? origin;
+const secret = () => randomBytes(24).toString('hex') + 'Q!';
+let stage = 'startup';
+const pages = [];
+async function page() {
+  const p = await (await browser.newContext()).newPage();
+  p.setDefaultTimeout(25000);
+  p.setDefaultNavigationTimeout(120000);
+  pages.push(p);
+  p.on('response', r => {
+    const path = new URL(r.url()).pathname;
+    if (path.startsWith('/api/v1/auth/') || path === '/api/v1/workspaces')
+      console.log(path, r.status());
+  });
+  return p;
+}
+async function login(p, user, password) {
+  await p.getByLabel(/Username or email/i).fill(user);
+  await p.getByLabel(/^Password/i).fill(password);
+  await p.getByRole('button', {name:'Sign in', exact:true}).click();
+  await p.waitForURL(/\/(workspaces|dashboard|onboarding)/);
+}
+async function create() {
+  const p = await page();
+  const user = 'qa_' + randomBytes(7).toString('hex');
+  const password = secret();
+  stage = 'username registration';
+  await p.goto(base + '/auth/register');
+  await p.getByLabel(/Full name/i).fill('QA Workspace Tester');
+  await p.getByLabel(/^Username/i).fill(user);
+  await p.getByLabel(/^Password/i).fill(password);
+  await p.getByRole('button', {name:'Create account'}).click();
+  await p.getByText('Registration request received').waitFor();
+  const codes = await p.locator('code').allTextContents();
+  assert.equal(new Set(codes).size, 3);
+  await p.getByText('Continue to sign in').click();
+  stage = 'login';
+  await login(p,user,password);
+  stage = 'create workspace';
+  await p.getByRole('button', {name:/Create your first workspace/i}).click();
+  const dialog = p.getByRole('dialog');
+  await dialog.getByLabel('Workspace name').fill('QA ' + user.slice(3));
+  await dialog.getByRole('button',{name:'Create workspace'}).click();
+  await p.waitForURL(/\/dashboard/);
+  await p.reload();
+  await p.getByText('Governance-only role active',{exact:true}).waitFor();
+  const ids = await p.evaluate(async () => (await (await fetch('/api/v1/workspaces')).json()).items.map(w => w.id));
+  assert.equal(ids.length,1);
+  console.log('PASS signup, login, workspace, reload');
+  return { p,user,id:ids[0],code:codes[0] };
+}
+try {
+  const a = await create(), b = await create();
+  stage = 'workspace separation';
+  assert.notEqual(a.id,b.id);
+  for (const [own,other] of [[a,b],[b,a]]) {
+    const status = await own.p.evaluate(async id => (await fetch('/api/v1/workspaces/' + id + '/me')).status, other.id);
+    assert.equal(status,404);
+  }
+  console.log('PASS separate memberships, both cross-workspace reads denied');
+  stage = 'recovery';
+  const r = await page();
+  await r.goto(base + '/auth/login');
+  await r.getByText('Forgot password?').click();
+  const password = secret();
+  await r.getByLabel(/^Recovery code/i).fill(a.code);
+  await r.getByLabel(/^New password/i).fill(password);
+  await r.getByLabel(/^Confirm new password/i).fill(password);
+  await r.getByRole('button',{name:'Update password'}).click();
+  await r.getByText('Password updated',{exact:true}).waitFor();
+  stage = 'session revocation';
+  for (const [entry,expected] of [[a,401],[b,200]]) {
+    assert.equal(await entry.p.evaluate(async () => (await fetch('/api/v1/auth/session')).status),expected);
+  }
+  stage = 'login after reset';
+  await r.getByText('Continue to sign in').click();
+  await login(r,a.user,password);
+  assert.equal(await r.evaluate(async id => (await fetch('/api/v1/workspaces/' + id + '/me')).status, a.id),200);
+  console.log('PASS reset, old session revoked, second user unaffected, new login');
+} catch (err) {
+  console.error('FAIL',stage,err.name,err.code ?? '',err.stack?.match(/username-access.e2e.mjs:\d+/)?.[0]);
+  for (const p of pages) console.error(new URL(p.url()).pathname, await p.locator('h2, [role=alert] strong').allTextContents().catch(()=>[]));
+  process.exitCode = 1;
+} finally {
+  if (stack) await stack.stop(); else await browser.close();
+}
