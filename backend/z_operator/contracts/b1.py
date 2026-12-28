@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Generic, Literal, TypeVar
+from typing import Annotated, Any, Generic, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -88,16 +88,27 @@ class SessionDTO(StrictModel):
     workspaces: list[WorkspaceDTO]
 
 
-class RegisterRequest(StrictModel):
-    email: EmailStr
+class RegistrationResult(AcceptedResponse):
+    recovery_codes: list[str] | None = None
+
+
+class AccountIdentifier(StrictModel):
+    email: EmailStr | Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{2,31}$")]
+
+    @field_validator("email")
+    @classmethod
+    def normalize_handle(cls, value: str) -> str:
+        return value if "@" in value else value.lower()
+
+
+class RegisterRequest(AccountIdentifier):
     name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=12, max_length=128)
     locale: str = Field(default="en", min_length=2, max_length=16)
     timezone: str = Field(default="UTC", min_length=1, max_length=64)
 
 
-class LoginRequest(StrictModel):
-    email: EmailStr
+class LoginRequest(AccountIdentifier):
     password: str = Field(min_length=1, max_length=128)
 
 
@@ -199,13 +210,13 @@ class MemberRolesPutRequest(StrictModel):
     role_ids: list[UUID] = Field(min_length=1)
 
 
-class InviteCreateRequest(StrictModel):
-    email: EmailStr
+class InviteCreateRequest(AccountIdentifier):
     role_id: UUID
     expires_in_seconds: int = Field(default=86400, ge=300, le=604800)
 
 
 class InviteDTO(StrictModel):
+    invitation_token: str | None = None
     id: UUID
     workspace_id: UUID
     created_at: datetime

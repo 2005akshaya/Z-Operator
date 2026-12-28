@@ -4,7 +4,8 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY index.html tsconfig.json vite.config.ts ./
 COPY src/ src/
-RUN VITE_API_MODE=http npm run build
+ARG VITE_USERNAME_ACCOUNTS=false
+RUN VITE_API_MODE=http VITE_USERNAME_ACCOUNTS=$VITE_USERNAME_ACCOUNTS npm run build
 
 FROM python:3.12-slim-bookworm
 WORKDIR /app

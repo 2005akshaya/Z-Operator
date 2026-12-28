@@ -9,6 +9,8 @@ import {
   TOKEN_MAX_LENGTH,
   validateAccountPassword,
   validateEmailAddress,
+  usernameAccounts,
+  validateUsername,
   validateSecurityToken,
 } from './authValidation';
 import { useApp } from '../../app/appContext';
@@ -41,7 +43,9 @@ export const RegisterPage: React.FC = () => {
   const { apiClient, isPreviewMode } = useApp();
   const navigate = useNavigate();
 
+  const [codes, setCodes] = useState<string[]>([]);
   const [name, setName] = useState('');
+  const handles = usernameAccounts && !isPreviewMode;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [locale, setLocale] = useState('en');
@@ -76,7 +80,7 @@ export const RegisterPage: React.FC = () => {
     } else if (countUnicodeChars(trimmedName) > 120) {
       nextErrors.name = 'Full name must be 120 characters or fewer.';
     }
-    const emailErr = validateEmailAddress(email, isPreviewMode);
+    const emailErr = handles ? validateUsername(email) : validateEmailAddress(email, isPreviewMode);
     if (emailErr) {
       nextErrors.email = emailErr;
     }
@@ -91,7 +95,7 @@ export const RegisterPage: React.FC = () => {
     inFlightRef.current = true;
     setSubmitting(true);
     try {
-      await apiClient.register({
+      const result = await apiClient.register({
         name: trimmedName,
         email: email.trim(),
         password,
@@ -99,6 +103,8 @@ export const RegisterPage: React.FC = () => {
         timezone,
       });
       if (seq !== submitSeqRef.current) return;
+      setCodes(result.recovery_codes ?? []);
+      setPassword("");
       setSubmitted(true);
     } catch (err) {
       if (seq !== submitSeqRef.current) return;
@@ -152,15 +158,16 @@ export const RegisterPage: React.FC = () => {
           <Banner
             tone="success"
             title="Registration request received"
-            description="Sign in with your email and password. If this is your first visit, create a workspace and select Continue workspace setup on the dashboard. If you received a verification token, you can enter it below."
+            description={codes.length ? 'Save these recovery codes offline before you continue. Each works once for 365 days. Anyone with a code can change your password.' : "Sign in with your email and password. If this is your first visit, create a workspace and select Continue workspace setup on the dashboard. If you received a verification token, you can enter it below."}
           />
+          {codes.map((code) => <code key={code} className="block break-all select-all">{code}</code>)}
           <div className="flex flex-col sm:flex-row gap-2.5">
             <Button variant="primary" fullWidth onClick={() => navigate('/auth/login')}>
               Continue to sign in
             </Button>
-            <Button variant="secondary" fullWidth onClick={() => navigate('/auth/verify')}>
+            {!handles && <Button variant="secondary" fullWidth onClick={() => navigate('/auth/verify')}>
               Verify email token
-            </Button>
+            </Button>}
           </div>
         </div>
       ) : (
@@ -180,17 +187,17 @@ export const RegisterPage: React.FC = () => {
             error={fieldError.name}
           />
           <TextField
-            label="Work email"
-            type="email"
+            label={handles ? 'Username' : 'Work email'}
+            type={handles ? 'text' : 'email'}
             name="email"
-            autoComplete="email"
+            autoComplete={handles ? 'username' : 'email'}
             required
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
               clearField('email');
             }}
-            placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
+            placeholder={handles ? 'alex_42' : isPreviewMode ? 'operator@example.test' : 'name@company.com'}
             error={fieldError.email}
           />
           <TextField
@@ -479,7 +486,7 @@ export const ResetPasswordPage: React.FC = () => {
         Set a new password
       </h2>
       <p className="mt-1 text-[14px] text-[#526779]">
-        Paste your single-use recovery token and choose a new password.
+        {usernameAccounts ? 'Use one of the recovery codes saved during signup. Choose a new password.' : 'Paste your single-use recovery token and choose a new password.'}
       </p>
 
       {problem && (
@@ -505,8 +512,9 @@ export const ResetPasswordPage: React.FC = () => {
       ) : (
         <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
           <TextField
-            label="Single-use reset token"
+            label={usernameAccounts ? 'Recovery code' : 'Single-use reset token'}
             name="token"
+            type={usernameAccounts ? "password" : "text"}
             required
             maxLength={TOKEN_MAX_LENGTH}
             value={token}
@@ -514,7 +522,7 @@ export const ResetPasswordPage: React.FC = () => {
               setToken(e.target.value);
               clearField('token');
             }}
-            placeholder="Paste reset token"
+            placeholder={usernameAccounts ? 'Paste recovery code' : 'Paste reset token'}
             helperText={isPreviewMode ? 'Preview hint: enter "expired" to test 400 TOKEN_INVALID.' : undefined}
             error={fieldError.token}
           />

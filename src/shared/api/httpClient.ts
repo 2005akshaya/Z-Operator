@@ -793,8 +793,8 @@ export class HttpApiClient implements ApiClient {
     return session;
   }
 
-  public register(payload: RegisterPayload, opts?: RequestOptions): Promise<{ accepted: boolean }> {
-    return this.request('POST', '/api/v1/auth/register', z.object({ accepted: z.boolean() }), {
+  public register(payload: RegisterPayload, opts?: RequestOptions): Promise<{ accepted: boolean; recovery_codes?: string[] }> {
+    return this.request('POST', '/api/v1/auth/register', z.object({ accepted: z.boolean(), recovery_codes: z.array(z.string()).optional() }), {
       body: payload,
       opts,
     });
@@ -3762,6 +3762,7 @@ export class HttpApiClient implements ApiClient {
           )
           .optional(),
         role_id: z.string().optional(),
+        invitation_token: z.string().optional(),
         revision: z.string().optional(),
         updated_at: z.string().optional(),
         created_at: z.string().optional(),
@@ -3791,6 +3792,7 @@ export class HttpApiClient implements ApiClient {
         role_label: roleLabel,
         status: statusMap[raw.status] ?? 'active',
         is_owner: roles.some((r) => r.key === 'owner'),
+        invitation_token: raw.invitation_token,
         invitation_id: raw.role_id ? raw.id : null,
         revision: raw.revision ?? '1',
         updated_at: raw.updated_at ?? raw.created_at ?? new Date().toISOString(),

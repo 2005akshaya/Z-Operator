@@ -39,8 +39,12 @@ export const WorkspacesPage: React.FC = () => {
   const [newKind, setNewKind] = useState<'individual' | 'organization'>('organization');
   const [creating, setCreating] = useState(false);
 
-  const [inviteModalOpen, setInviteModalOpen] = useState(false);
-  const [inviteToken, setInviteToken] = useState('');
+  const [initialInvite] = useState(() => new URLSearchParams(window.location.hash.slice(1)).get('invite') ?? '');
+  React.useEffect(() => {
+    if (initialInvite) window.history.replaceState(window.history.state, '', window.location.pathname + window.location.search);
+  }, [initialInvite]);
+  const [inviteModalOpen, setInviteModalOpen] = useState(Boolean(initialInvite));
+  const [inviteToken, setInviteToken] = useState(initialInvite);
   const [inviteTokenError, setInviteTokenError] = useState<string | undefined>();
   const [acceptingInvite, setAcceptingInvite] = useState(false);
 
@@ -342,7 +346,7 @@ export const WorkspacesPage: React.FC = () => {
         open={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}
         title="Accept workspace invitation"
-        description="Paste the single-use invitation token issued for your account email address."
+        description="Paste the single-use invitation token issued for your account."
         footer={
           <>
             <Button

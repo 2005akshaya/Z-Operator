@@ -50,6 +50,7 @@ class Settings(BaseSettings):
     zo_cookie_samesite: Literal["lax", "strict"] = "lax"
     zo_session_ttl_seconds: int = Field(default=28800, ge=300, le=86400)
 
+    zo_username_accounts: bool = False
     zo_allow_self_registration: bool = True
     zo_free_only: bool = True
     # Strict synthetic/provider boundary: disabled by default in normal HTTP operation;

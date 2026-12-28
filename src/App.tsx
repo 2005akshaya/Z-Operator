@@ -1,4 +1,5 @@
 import React from 'react';
+import { usernameAccounts } from './features/auth/authValidation';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { AppProvider } from './app/AppProvider';
 import { AppShell } from './app/AppShell';
@@ -180,9 +181,9 @@ export const AppRoutes: React.FC = () => (
       {/* Milestone 1 Public Auth Routes (A01, A02) */}
       <Route path="/auth/login" element={<SignInPage />} />
       <Route path="/auth/register" element={<RegisterPage />} />
-      <Route path="/auth/recovery" element={<RecoveryPage />} />
+      <Route path="/auth/recovery" element={usernameAccounts ? <Navigate to="/auth/reset" replace /> : <RecoveryPage />} />
       <Route path="/auth/reset" element={<ResetPasswordPage />} />
-      <Route path="/auth/verify" element={<VerifyEmailPage />} />
+      <Route path="/auth/verify" element={usernameAccounts ? <Navigate to="/auth/login" replace /> : <VerifyEmailPage />} />
 
       {/* Milestone 1 System States (SYS) */}
       <Route path="/403" element={<ForbiddenPage />} />

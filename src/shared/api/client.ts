@@ -483,7 +483,7 @@ export interface ApiClient {
     expires_at: string;
     workspaces: Workspace[];
   }>;
-  register(payload: RegisterPayload, opts?: RequestOptions): Promise<{ accepted: boolean }>;
+  register(payload: RegisterPayload, opts?: RequestOptions): Promise<{ accepted: boolean; recovery_codes?: string[] }>;
   requestRecovery(email: string, opts?: RequestOptions): Promise<{ accepted: boolean }>;
   resetPassword(payload: ResetPasswordPayload, opts?: RequestOptions): Promise<void>;
   verifyEmail(token: string, opts?: RequestOptions): Promise<void>;

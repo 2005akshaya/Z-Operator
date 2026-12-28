@@ -87,10 +87,10 @@ export const ProfileSettingsPage: React.FC = () => {
               onChange={(e) => setDraftName(e.target.value)}
             />
             <TextField
-              label="Email address"
+              label={user?.email && !user.email.includes('@') ? 'Username' : 'Email address'}
               value={user?.email ?? ''}
               readOnly
-              helperText="Email changes require out-of-band identity verification."
+              helperText={user?.email && !user.email.includes('@') ? 'Your sign-in username is permanent.' : 'Email changes require out-of-band identity verification.'}
             />
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <Select
@@ -123,7 +123,9 @@ export const ProfileSettingsPage: React.FC = () => {
               {
                 label: 'Account status',
                 value:
-                  isPreviewMode || Boolean(user?.verified_at) ? (
+                  user?.email && !user.email.includes('@') ? (
+                    <StatusChip tone="neutral" label="Username account" />
+                  ) : isPreviewMode || Boolean(user?.verified_at) ? (
                     <StatusChip tone="success" label="Verified" icon={<ShieldCheck className="h-3.5 w-3.5" />} />
                   ) : (
                     <StatusChip tone="neutral" label="Active · Email unverified" />

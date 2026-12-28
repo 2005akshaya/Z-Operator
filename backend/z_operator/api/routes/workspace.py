@@ -712,7 +712,7 @@ def list_members(
     return PageResponse[MemberDTO](items=items, next_cursor=next_cursor, has_more=has_more)
 
 
-@router.post("/invitations", status_code=201, response_model=InviteDTO)
+@router.post("/invitations", status_code=201, response_model=InviteDTO, response_model_exclude_none=True)
 def create_invitation(
     payload: InviteCreateRequest,
     request: Request,
@@ -723,6 +723,9 @@ def create_invitation(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> InviteDTO | JSONResponse:
     require_capability(principal, "members.manage")
+    if not settings.zo_username_accounts and "@" not in payload.email:
+        raise ApiProblem(status=400, code="BAD_REQUEST", title="Email address required",
+                         detail="Username invitations are disabled.")
     canonical_req = payload.model_dump(mode="json")
 
     with db.tenant_tx(
@@ -797,11 +800,15 @@ def create_invitation(
             idem_key=idem_key,
             request_digest=req_digest,
             status_code=201,
-            response_body=dto.model_dump(mode="json"),
+            response_body=dto.model_dump(mode="json", exclude_none=True),
         )
 
     # Dispatch only after commit. Idempotent replays return before generating another token.
-    send_workspace_invitation(settings, to_email=str(payload.email), token=raw_token)
+    if settings.zo_username_accounts:
+        response.headers["Cache-Control"] = "no-store"
+        dto.invitation_token = raw_token
+    else:
+        send_workspace_invitation(settings, to_email=str(payload.email), token=raw_token)
     response.headers["Location"] = f"/api/v1/workspaces/{principal.workspace_id}/invitations/{dto.id}"
     return dto
 

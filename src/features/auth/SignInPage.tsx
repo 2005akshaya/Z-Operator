@@ -1,3 +1,4 @@
+import { useToast } from '../../shared/ui/toastContext';
 import React, { useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AuthLayout } from './AuthLayout';
@@ -5,6 +6,8 @@ import {
   extractProblemFieldErrors,
   PASSWORD_MAX_LENGTH,
   validateEmailAddress,
+  usernameAccounts,
+  validateUsername,
   validateSignInPassword,
 } from './authValidation';
 import { useApp } from '../../app/appContext';
@@ -28,8 +31,10 @@ function resolveSafeExplicitNextPath(raw: string | null): string | null {
 export const SignInPage: React.FC = () => {
   const { signIn, isPreviewMode, lastAuthProblem, clearLastAuthProblem } = useApp();
   const navigate = useNavigate();
+  const { pushToast } = useToast();
   const [searchParams] = useSearchParams();
 
+  const handles = usernameAccounts && !isPreviewMode;
   const [email, setEmail] = useState(isPreviewMode ? 'operator@example.test' : '');
   const [password, setPassword] = useState(isPreviewMode ? 'northstar-pilot-12' : '');
   const [fieldError, setFieldError] = useState<{ email?: string; password?: string }>({});
@@ -78,7 +83,7 @@ export const SignInPage: React.FC = () => {
     }
 
     const nextFieldErrors: { email?: string; password?: string } = {};
-    const emailErr = validateEmailAddress(email, isPreviewMode);
+    const emailErr = handles && !email.includes('@') ? validateUsername(email) : validateEmailAddress(email, isPreviewMode);
     if (emailErr) {
       nextFieldErrors.email = emailErr;
     }
@@ -100,6 +105,7 @@ export const SignInPage: React.FC = () => {
         !(explicitNextPath === '/dashboard' && defaultLandingPath !== '/dashboard')
           ? explicitNextPath
           : defaultLandingPath;
+      if (handles) pushToast({ tone: 'success', title: 'Signed in', description: new Date().toLocaleString() });
       navigate(destination, { replace: true });
     } catch (err) {
       if (seq !== submitSeqRef.current) return;
@@ -151,17 +157,17 @@ export const SignInPage: React.FC = () => {
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         <TextField
-          label="Email address"
-          type="email"
+          label={handles ? 'Username or email address' : 'Email address'}
+          type={handles ? 'text' : 'email'}
           name="email"
-          autoComplete="email"
+          autoComplete={handles ? 'username' : 'email'}
           required
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
             clearFieldAndStaleBanner('email');
           }}
-          placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
+          placeholder={handles ? 'alex_42' : isPreviewMode ? 'operator@example.test' : 'name@company.com'}
           error={fieldError.email}
         />
 
@@ -181,7 +187,7 @@ export const SignInPage: React.FC = () => {
           error={fieldError.password}
           rightAction={
             <Link
-              to="/auth/recovery"
+              to={handles ? '/auth/reset' : '/auth/recovery'}
               className="text-[12px] font-medium text-[#007C76] hover:text-[#00645F] hover:underline"
             >
               Forgot password?

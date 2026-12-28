@@ -43,6 +43,7 @@ from z_operator.contracts.b1 import (
     PolicyRulesDTO,
     RecoveryRequest,
     RegisterRequest,
+    RegistrationResult,
     ResetPasswordRequest,
     RoleDTO,
     SessionDTO,
@@ -152,16 +153,21 @@ def _enforce_auth_rate_limit(request: Request, settings: Settings, *, bucket_sco
     )
 
 
-@router.post("/auth/register", status_code=202, response_model=AcceptedResponse)
+@router.post("/auth/register", status_code=202, response_model=RegistrationResult, response_model_exclude_none=True)
 def register(
     payload: RegisterRequest,
+    response: Response,
     request: Request,
     _origin_ok: None = Depends(verify_origin_and_fetch_site),
     settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
     _enforce_auth_rate_limit(request, settings, bucket_scope="register")
-    if not settings.zo_allow_self_registration or (settings.zo_plane == "cloud" and not smtp_configured(settings)):
+    handles = settings.zo_username_accounts
+    response.headers["Cache-Control"] = "no-store"
+    if not settings.zo_allow_self_registration or (
+        not handles and settings.zo_plane == "cloud" and not smtp_configured(settings)
+    ):
         raise ApiProblem(
             status=403,
             code="POLICY_DENIED",
@@ -169,13 +175,21 @@ def register(
             detail="Self-registration is disabled in this environment.",
         )
 
+    if handles != ("@" not in payload.email):
+        raise ApiProblem(status=400, code="BAD_REQUEST", title="Invalid login identifier",
+                         detail="Use a username." if handles else "Use an email address.")
     pw_hash = hash_password(payload.password)
     raw_verify: str | None = None
     with db.auth_tx() as conn:
+        if handles:
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:handle))"), {"handle": payload.email})
         existing = conn.execute(
             text("SELECT id FROM zo.auth_get_user_by_email(:email)"),
             {"email": str(payload.email)},
         ).first()
+        if handles and existing is not None:
+            raise ApiProblem(status=409, code="CONFLICT", title="Username taken",
+                             detail="Choose another username or sign in.")
         if existing is None:
             user_row = conn.execute(
                 text(
@@ -190,6 +204,15 @@ def register(
                 },
             ).mappings().first()
             if user_row is not None:
+                if handles:
+                    codes = [generate_opaque_token(32) for _ in range(3)]
+                    for code in codes:
+                        conn.execute(
+                            text("SELECT zo.auth_create_account_token(:uid, :th, 'reset_password', :exp)"),
+                            {"uid": str(user_row["id"]), "th": sha256_bytes(code),
+                             "exp": datetime.now(UTC) + timedelta(days=365)},
+                        )
+                    return RegistrationResult(recovery_codes=codes)
                 raw_verify = generate_opaque_token(32)
                 conn.execute(
                     text("SELECT zo.auth_create_account_token(:uid, :th, 'verify_email', :exp)"),
@@ -456,6 +479,9 @@ def request_recovery(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
     _enforce_auth_rate_limit(request, settings, bucket_scope="recovery")
+    if settings.zo_username_accounts:
+        raise ApiProblem(status=403, code="POLICY_DENIED", title="Email recovery disabled",
+                         detail="Use a saved recovery code on the password reset page.")
     raw_token: str | None = None
     with db.auth_tx() as conn:
         user = conn.execute(

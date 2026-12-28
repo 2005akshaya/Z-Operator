@@ -1,3 +1,4 @@
+import { usernameAccounts } from '../auth/authValidation';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -25,6 +26,7 @@ export const TeamSettingsPage: React.FC = () => {
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
+  const [inviteLink, setInviteLink] = useState('');
   const [inviteOpen, setInviteOpen] = useState(false);
   const [inviteEmail, setInviteEmail] = useState('');
   const [inviteRoleId, setInviteRoleId] = useState('');
@@ -95,13 +97,14 @@ export const TeamSettingsPage: React.FC = () => {
       ),
     onSuccess: (member) => {
       setActionProblem(null);
+      setInviteLink(member.invitation_token ? window.location.origin + '/workspaces#invite=' + encodeURIComponent(member.invitation_token) : '');
       setInviteOpen(false);
       setInviteEmail('');
       void queryClient.invalidateQueries({ queryKey: ['members', activeWorkspaceId] });
       pushToast({
         tone: 'success',
         title: 'Invitation created',
-        description: `Invitation created for ${member.email}. Delivery requires configured email.`,
+        description: member.invitation_token ? "Share the private link with the recipient." : `Invitation created for ${member.email}. Delivery requires configured email.`,
       });
     },
     onError: (err) => {
@@ -217,6 +220,11 @@ export const TeamSettingsPage: React.FC = () => {
 
   return (
     <div className="space-y-6">
+      {inviteLink && <div className="mb-4 space-y-2">
+        <p>Share this private link only with the invited user. Ask them to sign in first.</p>
+        <input aria-label="Private invitation link" readOnly value={inviteLink} className="w-full" onFocus={e => e.target.select()} />
+        <Button variant="secondary" onClick={() => setInviteLink('')}>Dismiss link</Button>
+      </div>}
       <PageHeader
         title="Team & permissions"
         subtitle={`${activeWorkspace?.name ?? 'Workspace'} · Scoped roles and protected access`}
@@ -510,10 +518,10 @@ export const TeamSettingsPage: React.FC = () => {
         <div className="space-y-4">
           {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
-            label="Email address"
-            type="email"
+            label={usernameAccounts ? 'Username or existing email' : 'Email address'}
+            type={usernameAccounts ? 'text' : 'email'}
             required
-            placeholder={isPreviewMode ? 'teammate@example.test' : 'teammate@company.com'}
+            placeholder={usernameAccounts ? 'alex_42' : isPreviewMode ? 'teammate@example.test' : 'teammate@company.com'}
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
           />
