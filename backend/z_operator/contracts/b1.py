@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated, Any, Generic, Literal, TypeVar
+from typing import Any, Generic, Literal, TypeVar
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
@@ -93,12 +93,12 @@ class RegistrationResult(AcceptedResponse):
 
 
 class AccountIdentifier(StrictModel):
-    email: EmailStr | Annotated[str, Field(pattern=r"^[a-zA-Z][a-zA-Z0-9_]{2,31}$")]
+    email: EmailStr
 
     @field_validator("email")
     @classmethod
-    def normalize_handle(cls, value: str) -> str:
-        return value if "@" in value else value.lower()
+    def normalize_email(cls, value: str) -> str:
+        return value.lower()
 
 
 class RegisterRequest(AccountIdentifier):
@@ -118,8 +118,8 @@ class UserPatchRequest(StrictModel):
     timezone: str | None = Field(default=None, min_length=1, max_length=64)
 
 
-class RecoveryRequest(StrictModel):
-    email: EmailStr
+class RecoveryRequest(AccountIdentifier):
+    pass
 
 
 class ResetPasswordRequest(StrictModel):

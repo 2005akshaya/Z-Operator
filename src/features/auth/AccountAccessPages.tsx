@@ -9,8 +9,7 @@ import {
   TOKEN_MAX_LENGTH,
   validateAccountPassword,
   validateEmailAddress,
-  usernameAccounts,
-  validateUsername,
+  recoveryCodeMode,
   validateSecurityToken,
 } from './authValidation';
 import { useApp } from '../../app/appContext';
@@ -43,9 +42,11 @@ export const RegisterPage: React.FC = () => {
   const { apiClient, isPreviewMode } = useApp();
   const navigate = useNavigate();
 
+  const [confirmation, setConfirmation] = useState('');
+  const [confirmationError, setConfirmationError] = useState<string>();
   const [codes, setCodes] = useState<string[]>([]);
   const [name, setName] = useState('');
-  const handles = usernameAccounts && !isPreviewMode;
+  const offlineRecovery = recoveryCodeMode && !isPreviewMode;
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [locale, setLocale] = useState('en');
@@ -80,7 +81,7 @@ export const RegisterPage: React.FC = () => {
     } else if (countUnicodeChars(trimmedName) > 120) {
       nextErrors.name = 'Full name must be 120 characters or fewer.';
     }
-    const emailErr = handles ? validateUsername(email) : validateEmailAddress(email, isPreviewMode);
+    const emailErr = validateEmailAddress(email, isPreviewMode);
     if (emailErr) {
       nextErrors.email = emailErr;
     }
@@ -88,7 +89,10 @@ export const RegisterPage: React.FC = () => {
     if (passwordErr) {
       nextErrors.password = passwordErr;
     }
+    const mismatch = offlineRecovery && password !== confirmation;
+    setConfirmationError(mismatch ? 'Passwords must match.' : undefined);
     setFieldError(nextErrors);
+    if (mismatch) return;
     if (Object.keys(nextErrors).length > 0) return;
 
     const seq = ++submitSeqRef.current;
@@ -104,7 +108,8 @@ export const RegisterPage: React.FC = () => {
       });
       if (seq !== submitSeqRef.current) return;
       setCodes(result.recovery_codes ?? []);
-      setPassword("");
+      setPassword('');
+      setConfirmation('');
       setSubmitted(true);
     } catch (err) {
       if (seq !== submitSeqRef.current) return;
@@ -144,7 +149,7 @@ export const RegisterPage: React.FC = () => {
         Create your account
       </h2>
       <p className="mt-1 text-[14px] text-[#526779]">
-        Set up a personal or organization workspace with local-first defaults.
+        {offlineRecovery ? 'Use your email address to sign in. Save your recovery codes after signup. No email will be sent.' : 'Set up a personal or organization workspace with local-first defaults.'}
       </p>
 
       {problem && (
@@ -165,7 +170,7 @@ export const RegisterPage: React.FC = () => {
             <Button variant="primary" fullWidth onClick={() => navigate('/auth/login')}>
               Continue to sign in
             </Button>
-            {!handles && <Button variant="secondary" fullWidth onClick={() => navigate('/auth/verify')}>
+            {!offlineRecovery && <Button variant="secondary" fullWidth onClick={() => navigate('/auth/verify')}>
               Verify email token
             </Button>}
           </div>
@@ -187,17 +192,17 @@ export const RegisterPage: React.FC = () => {
             error={fieldError.name}
           />
           <TextField
-            label={handles ? 'Username' : 'Work email'}
-            type={handles ? 'text' : 'email'}
+            label={offlineRecovery ? 'Email address' : 'Work email'}
+            type="email"
             name="email"
-            autoComplete={handles ? 'username' : 'email'}
+            autoComplete="email"
             required
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
               clearField('email');
             }}
-            placeholder={handles ? 'alex_42' : isPreviewMode ? 'operator@example.test' : 'name@company.com'}
+            placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
             error={fieldError.email}
           />
           <TextField
@@ -211,12 +216,29 @@ export const RegisterPage: React.FC = () => {
             value={password}
             onChange={(e) => {
               setPassword(e.target.value);
+              setConfirmationError(undefined);
               clearField('password');
             }}
             helperText={`Use ${PASSWORD_MIN_LENGTH} to ${PASSWORD_MAX_LENGTH} characters.`}
             placeholder="Create a strong password"
             error={fieldError.password}
           />
+          {offlineRecovery && (
+            <TextField
+              label="Confirm password"
+              type="password"
+              name="confirm_password"
+              autoComplete="new-password"
+              required
+              maxLength={PASSWORD_MAX_LENGTH}
+              value={confirmation}
+              onChange={(e) => {
+                setConfirmation(e.target.value);
+                setConfirmationError(undefined);
+              }}
+              error={confirmationError}
+            />
+          )}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <Select
               label="Preferred language"
@@ -486,7 +508,7 @@ export const ResetPasswordPage: React.FC = () => {
         Set a new password
       </h2>
       <p className="mt-1 text-[14px] text-[#526779]">
-        {usernameAccounts ? 'Use one of the recovery codes saved during signup. Choose a new password.' : 'Paste your single-use recovery token and choose a new password.'}
+        {recoveryCodeMode ? 'Use one of the recovery codes saved during signup. Choose a new password.' : 'Paste your single-use recovery token and choose a new password.'}
       </p>
 
       {problem && (
@@ -512,9 +534,9 @@ export const ResetPasswordPage: React.FC = () => {
       ) : (
         <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
           <TextField
-            label={usernameAccounts ? 'Recovery code' : 'Single-use reset token'}
+            label={recoveryCodeMode ? 'Recovery code' : 'Single-use reset token'}
             name="token"
-            type={usernameAccounts ? "password" : "text"}
+            type={recoveryCodeMode ? "password" : "text"}
             required
             maxLength={TOKEN_MAX_LENGTH}
             value={token}
@@ -522,7 +544,7 @@ export const ResetPasswordPage: React.FC = () => {
               setToken(e.target.value);
               clearField('token');
             }}
-            placeholder={usernameAccounts ? 'Paste recovery code' : 'Paste reset token'}
+            placeholder={recoveryCodeMode ? 'Paste recovery code' : 'Paste reset token'}
             helperText={isPreviewMode ? 'Preview hint: enter "expired" to test 400 TOKEN_INVALID.' : undefined}
             error={fieldError.token}
           />

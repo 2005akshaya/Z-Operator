@@ -6,8 +6,7 @@ import {
   extractProblemFieldErrors,
   PASSWORD_MAX_LENGTH,
   validateEmailAddress,
-  usernameAccounts,
-  validateUsername,
+  recoveryCodeMode,
   validateSignInPassword,
 } from './authValidation';
 import { useApp } from '../../app/appContext';
@@ -34,7 +33,7 @@ export const SignInPage: React.FC = () => {
   const { pushToast } = useToast();
   const [searchParams] = useSearchParams();
 
-  const handles = usernameAccounts && !isPreviewMode;
+  const offlineRecovery = recoveryCodeMode && !isPreviewMode;
   const [email, setEmail] = useState(isPreviewMode ? 'operator@example.test' : '');
   const [password, setPassword] = useState(isPreviewMode ? 'northstar-pilot-12' : '');
   const [fieldError, setFieldError] = useState<{ email?: string; password?: string }>({});
@@ -83,7 +82,7 @@ export const SignInPage: React.FC = () => {
     }
 
     const nextFieldErrors: { email?: string; password?: string } = {};
-    const emailErr = handles && !email.includes('@') ? validateUsername(email) : validateEmailAddress(email, isPreviewMode);
+    const emailErr = validateEmailAddress(email, isPreviewMode);
     if (emailErr) {
       nextFieldErrors.email = emailErr;
     }
@@ -105,7 +104,7 @@ export const SignInPage: React.FC = () => {
         !(explicitNextPath === '/dashboard' && defaultLandingPath !== '/dashboard')
           ? explicitNextPath
           : defaultLandingPath;
-      if (handles) pushToast({ tone: 'success', title: 'Signed in', description: new Date().toLocaleString() });
+      if (offlineRecovery) pushToast({ tone: 'success', title: 'Signed in', description: new Date().toLocaleString() });
       navigate(destination, { replace: true });
     } catch (err) {
       if (seq !== submitSeqRef.current) return;
@@ -157,17 +156,17 @@ export const SignInPage: React.FC = () => {
 
       <form onSubmit={(e) => void handleSubmit(e)} noValidate className="mt-6 space-y-4">
         <TextField
-          label={handles ? 'Username or email address' : 'Email address'}
-          type={handles ? 'text' : 'email'}
+          label="Email address"
+          type="email"
           name="email"
-          autoComplete={handles ? 'username' : 'email'}
+          autoComplete="email"
           required
           value={email}
           onChange={(e) => {
             setEmail(e.target.value);
             clearFieldAndStaleBanner('email');
           }}
-          placeholder={handles ? 'alex_42' : isPreviewMode ? 'operator@example.test' : 'name@company.com'}
+          placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
           error={fieldError.email}
         />
 
@@ -187,7 +186,7 @@ export const SignInPage: React.FC = () => {
           error={fieldError.password}
           rightAction={
             <Link
-              to={handles ? '/auth/reset' : '/auth/recovery'}
+              to={offlineRecovery ? '/auth/reset' : '/auth/recovery'}
               className="text-[12px] font-medium text-[#007C76] hover:text-[#00645F] hover:underline"
             >
               Forgot password?

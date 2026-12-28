@@ -1,4 +1,3 @@
-import { usernameAccounts } from '../auth/authValidation';
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -518,10 +517,10 @@ export const TeamSettingsPage: React.FC = () => {
         <div className="space-y-4">
           {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
-            label={usernameAccounts ? 'Username or existing email' : 'Email address'}
-            type={usernameAccounts ? 'text' : 'email'}
+            label="Email address"
+            type="email"
             required
-            placeholder={usernameAccounts ? 'alex_42' : isPreviewMode ? 'teammate@example.test' : 'teammate@company.com'}
+            placeholder={isPreviewMode ? 'teammate@example.test' : 'teammate@company.com'}
             value={inviteEmail}
             onChange={(e) => setInviteEmail(e.target.value)}
           />

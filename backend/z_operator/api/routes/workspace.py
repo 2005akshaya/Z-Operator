@@ -723,9 +723,6 @@ def create_invitation(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> InviteDTO | JSONResponse:
     require_capability(principal, "members.manage")
-    if not settings.zo_username_accounts and "@" not in payload.email:
-        raise ApiProblem(status=400, code="BAD_REQUEST", title="Email address required",
-                         detail="Username invitations are disabled.")
     canonical_req = payload.model_dump(mode="json")
 
     with db.tenant_tx(
@@ -804,7 +801,7 @@ def create_invitation(
         )
 
     # Dispatch only after commit. Idempotent replays return before generating another token.
-    if settings.zo_username_accounts:
+    if settings.zo_recovery_code_mode:
         response.headers["Cache-Control"] = "no-store"
         dto.invitation_token = raw_token
     else:

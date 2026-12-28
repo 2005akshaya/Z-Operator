@@ -5,15 +5,15 @@ from z_operator.config import Settings
 from z_operator.main import create_app
 
 
-def test_username_lifecycle(test_settings: Settings) -> None:
+def test_email_lifecycle(test_settings: Settings) -> None:
     origin = "https://app.example.com"
     cfg = test_settings.model_copy(update={
         "zo_allowed_origins": origin, "zo_allow_self_registration": True, "zo_plane": "cloud",
-        "zo_username_accounts": True, "zo_smtp_host": None,
+        "zo_recovery_code_mode": True, "zo_smtp_host": None,
     })
     with TestClient(create_app(cfg), base_url=origin, headers={"Origin": origin}) as client:
         base = "/api/v1/auth/"
-        handle = "Tester_" + uuid4().hex[:10]
+        handle = "Tester_" + uuid4().hex[:10] + "@example.com"
         login = {"email": handle, "password": "StrongPassword123!"}
         signup = {**login, "name": "Test"}
         response = client.post(base + "register", json=signup)
@@ -23,8 +23,9 @@ def test_username_lifecycle(test_settings: Settings) -> None:
         assert len(set(codes)) == 3
         dup = client.post(base + "register", json={**signup, "email": handle.lower()})
         assert dup.status_code == 409 and "recovery_codes" not in dup.json()
-        assert client.post(base + "register", json={**signup, "email": "old@example.com"}).status_code == 400
-        assert client.post(base + "login", json=login).status_code == 200
+        assert client.post(base + "register", json={**signup, "email": "username_only"}).status_code == 422
+        assert client.post(base + "login", json={**login, "email": "username_only"}).status_code == 422
+        assert client.post(base + "login", json={**login, "email": handle.upper()}).status_code == 200
         reset = {"token": codes[0], "new_password": "DifferentPassword123!"}
         assert client.post(base + "reset", json=reset).status_code == 204
         assert client.get(base + "session").status_code == 401
@@ -35,10 +36,10 @@ def test_username_lifecycle(test_settings: Settings) -> None:
 
 
 def test_private_link_and_replay(test_settings: Settings) -> None:
-    cfg = test_settings.model_copy(update={"zo_username_accounts": True, "zo_allow_self_registration": True})
+    cfg = test_settings.model_copy(update={"zo_recovery_code_mode": True, "zo_allow_self_registration": True})
     with TestClient(create_app(cfg), base_url="http://127.0.0.1:8000") as client:
         def signup() -> tuple[str, str]:
-            handle = "user_" + uuid4().hex[:12]
+            handle = "user_" + uuid4().hex[:12] + "@example.com"
             login = {"email": handle, "password": "StrongPassword123!"}
             assert client.post("/api/v1/auth/register", json={**login, "name": "User"}).status_code == 202
             return handle, client.post("/api/v1/auth/login", json=login).json()["csrf_token"]

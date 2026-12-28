@@ -116,10 +116,4 @@ export function extractProblemFieldErrors(problem: Problem | null | undefined): 
   return out;
 }
 
-export const usernameAccounts = import.meta.env.VITE_USERNAME_ACCOUNTS === 'true';
-
-export function validateUsername(value: string): string | undefined {
-  return /^[a-zA-Z][a-zA-Z0-9_]{2,31}$/.test(value.trim())
-    ? undefined
-    : 'Start with a letter. Use 3–32 English letters, numbers or underscores.';
-}
+export const recoveryCodeMode = import.meta.env.VITE_RECOVERY_CODE_MODE === 'true';

@@ -113,7 +113,7 @@ export interface Page<T> {
 
 export const UserSchema = z.object({
   id: UuidSchema,
-  email: z.union([z.string().email(), z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{2,31}$/)]),
+  email: z.string().email(),
   name: z.string().min(1),
   locale: z.string(),
   timezone: z.string(),
@@ -183,7 +183,7 @@ export const MemberSchema = z.object({
   revision: UnsignedIntStringSchema,
   user_id: UuidSchema,
   name: z.string(),
-  email: z.union([z.string().email(), z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{2,31}$/)]),
+  email: z.string().email(),
   status: z.enum(['invited', 'active', 'suspended', 'revoked']),
   roles: z.array(RoleSchema),
 });
@@ -1327,7 +1327,7 @@ export const WorkspaceMemberSchema = z.object({
   workspace_id: UuidSchema,
   user_id: UuidSchema.nullable(),
   name: z.string(),
-  email: z.union([z.string().email(), z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{2,31}$/)]),
+  email: z.string().email(),
   role_ids: z.array(UuidSchema),
   role_label: z.string(),
   status: z.enum(['active', 'invited', 'suspended', 'revoked']),

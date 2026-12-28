@@ -117,7 +117,7 @@ export function ensureHttpDistBuilt() {
 }
 
 export async function startIsolatedStack({
-  usernameMode = false,
+  recoveryCodeMode = false,
   mailPort = null,
   withWorker = true,
   allowSyntheticAdapters = false,
@@ -173,7 +173,7 @@ export async function startIsolatedStack({
     ...envFromFile,
     ZO_ENV: 'test',
     ZO_PLANE: 'local',
-    ...(usernameMode ? { ZO_USERNAME_ACCOUNTS: 'true' } : {}),
+    ...(recoveryCodeMode ? { ZO_RECOVERY_CODE_MODE: 'true' } : {}),
     ZO_SMTP_HOST: mailPort ? '127.0.0.1' : '',
     ZO_SMTP_FROM: 'qa@example.com',
     ZO_SMTP_USERNAME: '',

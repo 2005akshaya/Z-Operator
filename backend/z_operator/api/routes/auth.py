@@ -163,10 +163,10 @@ def register(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
     _enforce_auth_rate_limit(request, settings, bucket_scope="register")
-    handles = settings.zo_username_accounts
+    offline_recovery = settings.zo_recovery_code_mode
     response.headers["Cache-Control"] = "no-store"
     if not settings.zo_allow_self_registration or (
-        not handles and settings.zo_plane == "cloud" and not smtp_configured(settings)
+        not offline_recovery and settings.zo_plane == "cloud" and not smtp_configured(settings)
     ):
         raise ApiProblem(
             status=403,
@@ -175,21 +175,18 @@ def register(
             detail="Self-registration is disabled in this environment.",
         )
 
-    if handles != ("@" not in payload.email):
-        raise ApiProblem(status=400, code="BAD_REQUEST", title="Invalid login identifier",
-                         detail="Use a username." if handles else "Use an email address.")
     pw_hash = hash_password(payload.password)
     raw_verify: str | None = None
     with db.auth_tx() as conn:
-        if handles:
-            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(:handle))"), {"handle": payload.email})
+        if offline_recovery:
+            conn.execute(text("SELECT pg_advisory_xact_lock(hashtext(lower(:email)))"), {"email": payload.email})
         existing = conn.execute(
             text("SELECT id FROM zo.auth_get_user_by_email(:email)"),
             {"email": str(payload.email)},
         ).first()
-        if handles and existing is not None:
-            raise ApiProblem(status=409, code="CONFLICT", title="Username taken",
-                             detail="Choose another username or sign in.")
+        if offline_recovery and existing is not None:
+            raise ApiProblem(status=409, code="CONFLICT", title="Registration unavailable",
+                             detail="Sign in or choose a different email address.")
         if existing is None:
             user_row = conn.execute(
                 text(
@@ -204,7 +201,7 @@ def register(
                 },
             ).mappings().first()
             if user_row is not None:
-                if handles:
+                if offline_recovery:
                     codes = [generate_opaque_token(32) for _ in range(3)]
                     for code in codes:
                         conn.execute(
@@ -224,7 +221,7 @@ def register(
                 )
     if raw_verify is not None:
         send_verification_email(settings, to_email=str(payload.email), token=raw_verify)
-    # Generic anti-enumeration 202 response whether email was new or existing
+    # SMTP mode returns the same acceptance for new and existing addresses.
     return AcceptedResponse(accepted=True)
 
 
@@ -479,7 +476,7 @@ def request_recovery(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
     _enforce_auth_rate_limit(request, settings, bucket_scope="recovery")
-    if settings.zo_username_accounts:
+    if settings.zo_recovery_code_mode:
         raise ApiProblem(status=403, code="POLICY_DENIED", title="Email recovery disabled",
                          detail="Use a saved recovery code on the password reset page.")
     raw_token: str | None = None

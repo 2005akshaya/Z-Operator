@@ -48,10 +48,10 @@ function renderHttpApp(initialRoute: string, fetchImpl: typeof fetch, timeoutMs 
 
 vi.mock('../features/auth/authValidation', async (original) => ({
   ...(await original<typeof import('../features/auth/authValidation')>()),
-  usernameAccounts: true,
+  recoveryCodeMode: true,
 }));
 
-it('registers a username, shows codes once and routes to offline recovery', async () => {
+it('registers an email address, shows codes once and routes to offline recovery', async () => {
   const code = 'sample-code-for-render-test';
   const requests: string[] = [];
   renderHttpApp('/auth/register', async (input, init) => {
@@ -66,16 +66,20 @@ it('registers a username, shows codes once and routes to offline recovery', asyn
     }, 401);
   });
   fireEvent.change(await screen.findByLabelText(/Full name/i), { target: { value: 'Test Person' } });
-  const username = screen.getByLabelText(/Username/i);
-  fireEvent.change(username, { target: { value: 'bad@example.com' } });
+  const username = screen.getByLabelText(/Email address/i);
+  fireEvent.change(username, { target: { value: 'bad_name' } });
   fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: 'Example-password-321' } });
   const submit = screen.getByRole('button', { name: 'Create account' });
   fireEvent.click(submit);
   expect(requests).toEqual([]);
-  fireEvent.change(username, { target: { value: 'river_42' } });
+  fireEvent.change(username, { target: { value: 'river_42@example.com' } });
+  fireEvent.click(submit);
+  expect(screen.getByText('Passwords must match.')).toBeInTheDocument();
+  expect(requests).toEqual([]);
+  fireEvent.change(screen.getByLabelText(/Confirm password/i), {target: {value:'Example-password-321'}});
   fireEvent.click(submit);
   expect(await screen.findByText(code)).toBeInTheDocument();
-  expect(requests).toEqual(['river_42']);
+  expect(requests).toEqual(['river_42@example.com']);
   expect(screen.queryByText('Verify email token')).toBeNull();
   fireEvent.click(screen.getByText('Continue to sign in'));
   fireEvent.click(await screen.findByText('Forgot password?'));
