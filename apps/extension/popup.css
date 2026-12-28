@@ -81,3 +81,17 @@ button.danger {
   margin: 8px 0 0;
   min-height: 14px;
 }
+
+body { width: 380px; max-height: 560px; overflow: auto; }
+#reader { font-size: 12px; line-height: 1.45; }
+#reader h2 { font-size: 16px; margin: 12px 0 4px; }
+#reader p { margin: 6px 0; overflow-wrap: anywhere; }
+#reader textarea, #reader pre { box-sizing: border-box; width: 100%; border: 1px solid #cbd5e1; border-radius: 6px; padding: 8px; color: #14283c; background: white; }
+#reader textarea { resize: vertical; font: inherit; margin: 4px 0; }
+#reader pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.row, fieldset { display: flex; gap: 8px; }
+fieldset { border: 1px solid #cbd5e1; border-radius: 6px; margin: 8px 0; padding: 8px; }
+.row button { flex: 1; }
+#read, #save { width: 100%; background: #007c76; }
+button:disabled { opacity: .55; cursor: default; }
+summary { font-size: 12px; cursor: pointer; margin: 12px 0; }

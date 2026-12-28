@@ -12,6 +12,16 @@
 !fixtures/browser_sites/
 !fixtures/browser_sites/synthetic-crm/
 !fixtures/browser_sites/synthetic-crm/*.html
+!apps/
+!apps/extension/
+!apps/extension/*.js
+!apps/extension/popup.html
+!apps/extension/popup.css
+!apps/extension/manifest.json
+!companion/
+!companion/device_planner.py
+!companion/setup_planner.py
+!companion/build_reader.py
 !backend/
 !backend/pyproject.toml
 !backend/uv.lock

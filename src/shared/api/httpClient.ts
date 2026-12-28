@@ -347,7 +347,7 @@ function normalizeWireProvider(raw: z.infer<typeof WireProviderSchema>): Provide
         : 'unverified';
   const quotaEntries = Object.entries(raw.quota_config);
   const quotaSummary =
-    quotaEntries.length > 0 ? quotaEntries.map(([k, v]) => `${k}: ${v}`).join(', ') : 'Free-only quota active';
+    quotaEntries.length > 0 ? quotaEntries.map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v.replace(/\.0+$/, '')}`).join(', ') : 'Free-only quota active';
 
   return ProviderConnectionSchema.parse({
     provider: raw.provider,

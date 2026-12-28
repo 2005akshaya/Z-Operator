@@ -846,6 +846,21 @@ describe('Z-Operator HTTP Contract Alignment — Document 05 Successful Paths', 
     });
   });
 
+  it.each(['gemini', 'groq', 'ollama'])('preserves the %s verification error during polling', async (provider) => {
+    const problem = {
+      type: 'about:blank', title: 'Provider unavailable', status: 503,
+      detail: provider + ' verification unavailable', instance: '/operations/' + OP_ID,
+      code: 'PROVIDER_UNAVAILABLE', correlation_id: OP_ID,
+    };
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ operation_id: OP_ID, state: 'queued', resource_id: null, status_url: null }, 202))
+      .mockResolvedValueOnce(jsonResponse({ id: OP_ID, kind: 'provider.verify', status: 'failed',
+        result_resource_id: null, error: problem })) as unknown as typeof fetch;
+    const client = new HttpApiClient('https://api.example.test');
+    client.setCsrfToken('csrf-b3');
+    await expect(client.verifyProvider(WS_ID, provider)).rejects.toMatchObject({ status: 503, problem });
+  });
+
   it('validates actual backend-serialized B3 ModelPreferenceDTO, ProviderDTO, RouteRecordDTO, and async 202 verifyProvider', async () => {
     const MODEL_ID = '00000000-0000-4000-8000-000000001101';
     const PROV_ID = '00000000-0000-4000-8000-000000001201';

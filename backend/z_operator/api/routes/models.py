@@ -375,10 +375,10 @@ def _row_to_provider_dto(r: Any) -> ProviderDTO:
     # Never expose synthetic verification timestamps or synthetic-ready state in normal HTTP mode
     status = r["status"]
     verified_at = r["verified_at"]
-    if not settings.zo_allow_synthetic_adapters and not settings.zo_allow_live_providers:
-        if is_synth_verified:
+    if not settings.zo_allow_synthetic_adapters:
+        if is_synth_verified or not settings.zo_allow_live_providers:
             verified_at = None
-            if status == "ready":
+            if is_synth_verified and status == "ready":
                 status = "disabled"
     qc = {str(k): str(v) for k, v in raw_qc.items() if str(k) != "verification_mode"}
     return ProviderDTO(

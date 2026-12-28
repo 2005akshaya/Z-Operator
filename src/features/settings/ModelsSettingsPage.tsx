@@ -26,12 +26,12 @@ function providerStatusTone(status: ProviderConnection['verification_status']): 
 
 function providerStatusLabel(status: ProviderConnection['verification_status']): string {
   if (status === 'ready') return 'Ready';
-  if (status === 'policy_blocked') return 'Policy blocked';
+  if (status === 'policy_blocked') return 'Unavailable';
   return 'Unverified';
 }
 
 export const ModelsSettingsPage: React.FC = () => {
-  const { apiClient, activeWorkspaceId, capabilities } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode } = useApp();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -108,13 +108,16 @@ export const ModelsSettingsPage: React.FC = () => {
   });
 
   const verifyProviderMutation = useMutation({
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['providers', activeWorkspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['model-availability', activeWorkspaceId] });
+    },
     mutationFn: (provider: string) => apiClient.verifyProvider(activeWorkspaceId!, provider),
     onSuccess: (updated) => {
       setActionProblem(null);
-      void queryClient.invalidateQueries({ queryKey: ['providers', activeWorkspaceId] });
       pushToast({
         tone: updated.verification_status === 'ready' ? 'success' : 'warning',
-        title: `Verified ${updated.label}`,
+        title: updated.verification_status === 'ready' ? `Verified ${updated.label}` : `${updated.label} is unavailable`,
         description: `Current status: ${providerStatusLabel(updated.verification_status)}.`,
       });
     },
@@ -181,6 +184,24 @@ export const ModelsSettingsPage: React.FC = () => {
         description="Unavailable or exhausted models block execution. No automatic paid fallback or cloud egress."
       />
 
+      {!isPreviewMode && (
+        <Card title="Read a website on this device" subtitle="Chrome and Edge · Read-only">
+          <p className="text-sm text-[#526779]">
+            Open a permitted HTTPS page to read its title, headings and links. Review the results before downloading JSON.
+            On Windows, the optional Qwen planner uses Ollama on your computer. Server verification is separate.
+          </p>
+          <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-semibold text-[#007C76]">Set up the page reader</summary>
+            <ol className="my-3 list-decimal space-y-2 pl-5">
+              <li><a href="/z-operator-reader.zip" download className="underline">Download the reader</a> and extract the ZIP.</li>
+              <li>In browser extensions, turn on developer mode. Choose Load unpacked and select the extension folder.</li>
+              <li>Open the extension on a page you can read. Choose fields and click Read selected fields.</li>
+              <li>For local AI, use Python 3.12 and Ollama with qwen2.5:1.5b installed. Run setup.cmd using the ID under Local AI setup. Click Verify Ollama and then Plan with AI.</li>
+            </ol>
+          </details>
+        </Card>
+      )}
+
       {errorProblem && (
         <InlineProblem
           problem={errorProblem}
@@ -245,8 +266,8 @@ export const ModelsSettingsPage: React.FC = () => {
             </Card>
 
             <Card
-              title="Eligible catalog"
-              subtitle="Configured providers and availability under active privacy policy"
+              title="Server providers"
+              subtitle="Enabling a provider saves a preference. Only a successful model check confirms availability."
             >
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
@@ -264,6 +285,11 @@ export const ModelsSettingsPage: React.FC = () => {
                         <td className="py-3 pr-4">
                           <p className="font-semibold text-[#14283C]">{p.label}</p>
                           <p className="text-[12px] text-[#526779]">{p.quota_summary}</p>
+                          {!isPreviewMode && p.verification_status !== 'ready' && (
+                            <p className="text-[12px] text-[#526779]">
+                              {p.provider === 'ollama' ? 'Verify on your device in the reader.' : 'Live checks unavailable on this server.'}
+                            </p>
+                          )}
                         </td>
                         <td className="py-3 pr-4 text-[#526779]">
                           <span className="capitalize">{p.locality}</span> · {p.allowed_classes.join(', ')}
@@ -292,6 +318,7 @@ export const ModelsSettingsPage: React.FC = () => {
                                   verifyProviderMutation.isPending &&
                                   verifyProviderMutation.variables === p.provider
                                 }
+                                disabled={verifyProviderMutation.isPending || toggleProviderMutation.isPending}
                                 onClick={() => verifyProviderMutation.mutate(p.provider)}
                               >
                                 Verify
@@ -303,6 +330,7 @@ export const ModelsSettingsPage: React.FC = () => {
                                   toggleProviderMutation.isPending &&
                                   toggleProviderMutation.variables?.provider === p.provider
                                 }
+                                disabled={verifyProviderMutation.isPending || toggleProviderMutation.isPending}
                                 onClick={() => toggleProviderMutation.mutate(p)}
                               >
                                 {p.enabled ? 'Disable' : 'Enable'}

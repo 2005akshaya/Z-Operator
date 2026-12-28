@@ -11,7 +11,7 @@ function render(res) {
     return;
   }
   const hostOk = Boolean(res.host && res.host.ok);
-  badgeEl.textContent = hostOk ? 'Companion connected' : 'Host offline';
+  badgeEl.textContent = hostOk ? 'Companion connected' : 'Workspace offline';
   badgeEl.classList.toggle('ok', hostOk);
   const st = res.state || {};
   wsEl.textContent = st.workspaceId || res.host?.workspace_id || 'Not paired';

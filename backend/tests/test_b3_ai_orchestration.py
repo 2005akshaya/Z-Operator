@@ -700,18 +700,25 @@ def test_b3_remediation_strict_synthetic_boundary_in_normal_mode(
             assert provs["ollama"]["verified_at"] is None
 
             # Verify provider fails truthfully instead of faking verified_at
-            ver = client.post(
-                f"/api/v1/workspaces/{ws_id}/providers/gemini/verify",
-                headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-norm-v-{uuid4()}"},
-                json={},
-            )
-            assert ver.status_code == 202
-            normal_worker.drain()
-            op = client.get(f"/api/v1/workspaces/{ws_id}/operations/{ver.json()['operation_id']}").json()
-            assert op["status"] == "failed"
-            provs_after = {p["provider"]: p for p in client.get(f"/api/v1/workspaces/{ws_id}/providers").json()["items"]}
-            assert provs_after["gemini"]["verified_at"] is None
-            assert provs_after["gemini"]["status"] == "blocked"
+            for provider in ("gemini", "groq", "ollama"):
+                ver = client.post(
+                    f"/api/v1/workspaces/{ws_id}/providers/{provider}/verify",
+                    headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-norm-v-{uuid4()}"},
+                    json={},
+                )
+                assert ver.status_code == 202
+                normal_worker.drain()
+                op = client.get(f"/api/v1/workspaces/{ws_id}/operations/{ver.json()['operation_id']}").json()
+                assert op["status"] == "failed"
+                assert op["error"]["status"] == 503
+                assert op["error"]["code"] == "PROVIDER_UNAVAILABLE"
+                assert op["error"]["type"] == "about:blank"
+                assert op["error"]["instance"].endswith(str(op["id"]))
+                assert op["error"]["correlation_id"] == str(op["id"])
+                assert provider in op["error"]["detail"].lower()
+                provs_after = {p["provider"]: p for p in client.get(f"/api/v1/workspaces/{ws_id}/providers").json()["items"]}
+                assert provs_after[provider]["verified_at"] is None
+                assert provs_after[provider]["status"] == "blocked"
 
             # Normal-mode router rejects invocation with 503 PROVIDER_UNAVAILABLE
             normal_router = ModelRouter(allow_synthetic_adapters=False)

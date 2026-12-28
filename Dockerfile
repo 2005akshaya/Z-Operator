@@ -31,6 +31,9 @@ COPY backend/z_operator/ z_operator/
 COPY backend/alembic.ini ./
 COPY backend/migrations/ migrations/
 COPY --from=web-build /build/dist/ dist/
+COPY apps/extension/ apps/extension/
+COPY companion/ companion/
+RUN python companion/build_reader.py
 USER 10001
 EXPOSE 10000
 CMD ["uvicorn", "z_operator.main:app", "--host", "0.0.0.0", "--port", "10000"]

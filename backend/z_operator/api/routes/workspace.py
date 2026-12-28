@@ -2136,11 +2136,26 @@ def get_operation(
             payload_dict = dict(jrow["payload"]) if isinstance(jrow["payload"], dict) else {}
             res_id = payload_dict.get("result_resource_id")
             result_uuid = UUID(str(res_id)) if res_id else jrow["run_id"]
-            err_dict = (
-                {"code": "INTERNAL_ERROR", "detail": str(payload_dict["last_error"])}
-                if jrow["status"] == "dead" and "last_error" in payload_dict
-                else None
-            )
+            err_dict: dict[str, Any] | None = None
+            if jrow["status"] == "dead":
+                # Never forward raw worker exceptions, which may contain request or DB data.
+                is_provider = jrow["kind"] == "provider.verify"
+                provider = payload_dict.get("provider")
+                details = {
+                    "ollama": "The server cannot verify Ollama on your computer. Local inference needs a connected local runtime.",
+                    "gemini": "Gemini verification is unavailable on this deployment. No model request was sent.",
+                    "groq": "Groq verification is unavailable on this deployment. No model request was sent.",
+                }
+                err_dict = {
+                    "type": "about:blank",
+                    "title": "Provider unavailable" if is_provider else "Operation failed",
+                    "status": 503 if is_provider else 500,
+                    "detail": details.get(str(provider), "Provider verification failed.") if is_provider
+                    else "The background operation failed. Check its status before retrying.",
+                    "instance": f"/api/v1/workspaces/{principal.workspace_id}/operations/{operation_id}",
+                    "code": "PROVIDER_UNAVAILABLE" if is_provider else "INTERNAL_ERROR",
+                    "correlation_id": str(operation_id),
+                }
             return OperationDTO(
                 id=jrow["id"],
                 kind=str(jrow["kind"]),

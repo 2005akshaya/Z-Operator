@@ -214,7 +214,7 @@ class WorkerEngine:
         elif job.kind == "provider.verify" and "provider" in job.payload and not self.allow_synthetic_adapters:
             conn.execute(
                 text(
-                    "UPDATE zo.provider_connections SET status = 'blocked', revision = revision + 1 "
+                    "UPDATE zo.provider_connections SET status = 'blocked', verified_at = NULL, revision = revision + 1 "
                     "WHERE workspace_id = :ws AND provider = :prov"
                 ),
                 {"ws": str(job.workspace_id), "prov": str(job.payload["provider"])},
