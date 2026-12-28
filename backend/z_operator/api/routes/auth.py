@@ -53,7 +53,7 @@ from z_operator.contracts.b1 import (
     WorkspaceDTO,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
-from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email
+from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email, smtp_configured
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
 
@@ -161,7 +161,7 @@ def register(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> AcceptedResponse:
     _enforce_auth_rate_limit(request, settings, bucket_scope="register")
-    if not settings.zo_allow_self_registration:
+    if not settings.zo_allow_self_registration or (settings.zo_plane == "cloud" and not smtp_configured(settings)):
         raise ApiProblem(
             status=403,
             code="POLICY_DENIED",

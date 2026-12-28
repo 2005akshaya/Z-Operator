@@ -10,6 +10,7 @@
  *   -> Account menu Sign out -> Re-login -> Browser refresh session persistence.
  */
 import path from 'node:path';
+import { startMailbox } from './_mailbox.mjs';
 import {
   SHOT_DIR,
   assert,
@@ -20,7 +21,8 @@ import {
 } from './_harness.mjs';
 
 async function main() {
-  const stack = await startIsolatedStack({ withWorker: false, allowSyntheticAdapters: false });
+  const mailbox = await startMailbox();
+  const stack = await startIsolatedStack({ withWorker: false, allowSyntheticAdapters: false, mailPort: mailbox.port });
   const { browser, webOrigin } = stack;
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await ctx.newPage();
@@ -69,7 +71,11 @@ async function main() {
     await dupPage.close();
 
     // 5. Continue to sign in -> test wrong password error preservation -> valid sign in
-    await page.getByRole('button', { name: 'Continue to sign in' }).click();
+    await page.getByRole('button', { name: 'Verify email token' }).click();
+    await page.getByLabel('Verification token').fill(mailbox.take(id.email, 'verify'));
+    await page.getByRole('button', { name: 'Verify email', exact: true }).click();
+    await page.getByText('Email verified', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Sign in', exact: true }).click();
     await page.waitForURL(/\/auth\/login/, { timeout: 10_000 });
     await page.getByLabel(/^Email/i).fill(id.email);
     await page.getByLabel(/^Password/i).fill('WrongPassword-12345!');
@@ -98,7 +104,8 @@ async function main() {
     assert((await page.locator('body').innerText()).includes('Governance-only role active'), 'Expected separation-of-duties notice');
 
     // 7. Complete /onboarding stepper UI & enable Operator + Editor roles via UI button
-    await page.goto(`${webOrigin}/onboarding`, { waitUntil: 'networkidle' });
+    await page.getByRole('link', { name: 'Continue workspace setup', exact: true }).click();
+    await page.waitForURL(/\/onboarding$/, { timeout: 15_000 });
     await page.getByRole('button', { name: /Continue with current workspace/i }).click();
     await page.getByRole('heading', {name:/Free-only model eligibility/i}).waitFor({ state: 'visible' });
     await page.getByRole('button', { name: /Continue to device pairing/i }).click();
@@ -144,10 +151,16 @@ async function main() {
     ]);
     assert(recovery.status() === 202, 'Recovery request must receive generic acceptance');
     await page.getByText('Recovery request processed', { exact: true }).waitFor();
-
-    await page.goto(`${webOrigin}/auth/login`, { waitUntil: 'networkidle' });
+    await page.getByRole('link', { name: 'Enter reset token' }).click();
+    const replacement = makeSyntheticIdentity('reset').password + 'X';
+    await page.getByLabel('Single-use reset token').fill(mailbox.take(id.email, 'reset'));
+    await page.getByLabel(/^New password/i).fill(replacement);
+    await page.getByLabel(/^Confirm new password/i).fill(replacement);
+    await page.getByRole('button', { name: 'Update password' }).click();
+    await page.getByText('Password updated', { exact: true }).waitFor();
+    await page.getByRole('link', { name: 'Continue to sign in' }).click();
     await page.getByLabel(/^Email/i).fill(id.email);
-    await page.getByLabel(/^Password/i).fill(id.password);
+    await page.getByLabel(/^Password/i).fill(replacement);
     await page.getByRole('button', { name: 'Sign in' }).click();
     await page.waitForURL(/\/dashboard/, { timeout: 15_000 });
     await page.getByText(wsName, { exact:true }).first().waitFor();
@@ -160,6 +173,7 @@ async function main() {
       suite: 'auth-and-onboarding.e2e.mjs',
       status: 'PASS',
       unicodeVerified: true,
+      localVerificationAndResetConfirmed: true,
       storageHygieneVerified: true,
       mutationsCaptured: audit.entries.filter((e) => e.method !== 'GET').map(
         ({ method, path, status, hasCsrfHeader, hasIdempotencyHeader, hasIfMatchHeader }) =>
@@ -169,6 +183,7 @@ async function main() {
     writeSanitizedEvidence('auth-and-onboarding.evidence.json', summary);
     console.log(JSON.stringify({ suite: summary.suite, status: 'PASS', mutationCount: summary.mutationsCaptured.length }, null, 2));
   } finally {
+    mailbox.close();
     await ctx.close().catch(() => {});
     await stack.stop();
   }

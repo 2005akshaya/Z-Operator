@@ -9,7 +9,7 @@
  *   - Membership revocation enforces immediate 403 access denial
  */
 import path from 'node:path';
-import net from 'node:net';
+import { startMailbox } from './_mailbox.mjs';
 import {
   SHOT_DIR,
   assert,
@@ -20,44 +20,9 @@ import {
   writeSanitizedEvidence,
 } from './_harness.mjs';
 
-// Test-only loopback SMTP sink. No relay, disk storage or token logging.
 async function main() {
-  const inbox = new Map();
-  const smtp = net.createServer(socket => {
-    let data = false, buffer = '', body = '';
-    socket.setEncoding('utf8');
-    socket.on('error', () => socket.destroy());
-    socket.write('220 localhost ESMTP\r\n');
-    socket.on('data', chunk => {
-      buffer += chunk;
-      while (buffer.includes('\r\n')) {
-        const end = buffer.indexOf('\r\n');
-        const line = buffer.slice(0, end);
-        buffer = buffer.slice(end + 2);
-        if (data && line !== '.') {
-          body += line + '\n';
-          continue;
-        }
-        if (data) {
-          const recipient = body.match(/^To: (.*)$/im)?.[1]?.trim();
-          const invite = body.match(/^Invitation token: (\S+)$/m)?.[1];
-          if (recipient && invite) inbox.set(recipient, invite);
-          data = false;
-          body = '';
-        } else if (/^DATA$/i.test(line)) {
-          data = true;
-          socket.write('354 Continue\r\n');
-          continue;
-        } else if (/^QUIT$/i.test(line)) {
-          return socket.end('221 Bye\r\n');
-        }
-        socket.write('250 OK\r\n');
-      }
-    });
-  });
-  await new Promise((resolve, reject) => smtp.once('error', reject).listen(0, '127.0.0.1', resolve));
-  smtp.unref();
-  const stack = await startIsolatedStack({ withWorker: false, allowSyntheticAdapters: false, mailPort: smtp.address().port });
+  const mailbox = await startMailbox();
+  const stack = await startIsolatedStack({ withWorker: false, allowSyntheticAdapters: false, mailPort: mailbox.port });
   const { browser, webOrigin } = stack;
 
   const ownerCtx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -116,8 +81,8 @@ async function main() {
     await invDlg.getByRole('button', { name: 'Send invitation' }).click();
 
     await invDlg.waitFor({ state: 'hidden' });
-    const rawInviteToken = inbox.get(peerId.email);
-    inbox.clear();
+    const rawInviteToken = mailbox.take(peerId.email, 'invite');
+
     assert(rawInviteToken?.length >= 20, 'Expected delivery to the synthetic recipient inbox');
 
     // 5. Peer accepts invitation via /workspaces "Accept invitation" UI modal
@@ -216,7 +181,7 @@ async function main() {
   } finally {
     await ownerCtx.close().catch(() => {});
     await peerCtx.close().catch(() => {});
-    smtp.close();
+    mailbox.close();
     await stack.stop();
   }
 }

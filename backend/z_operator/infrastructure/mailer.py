@@ -22,8 +22,8 @@ def _public_base_url(settings: Settings) -> str:
     return "http://127.0.0.1:4173"
 
 
-def _smtp_configured(settings: Settings) -> bool:
-    if not settings.zo_smtp_host or not settings.zo_smtp_from:
+def smtp_configured(settings: Settings) -> bool:
+    if not (settings.zo_smtp_host or "").strip() or not (settings.zo_smtp_from or "").strip():
         return False
     if bool(settings.zo_smtp_username) != bool(settings.zo_smtp_password):
         return False
@@ -33,7 +33,7 @@ def _smtp_configured(settings: Settings) -> bool:
 
 
 def _send_email(settings: Settings, *, to_email: str, subject: str, body: str) -> bool:
-    if not _smtp_configured(settings):
+    if not smtp_configured(settings):
         return False
 
     msg = EmailMessage()
@@ -88,7 +88,7 @@ def send_password_reset_email(settings: Settings, *, to_email: str, token: str) 
 
 
 def send_workspace_invitation(settings: Settings, *, to_email: str, token: str) -> bool:
-    if not _smtp_configured(settings):
+    if not smtp_configured(settings):
         return False
     body = (
         "You have been invited to a Z-Operator workspace. Sign in with this email at "

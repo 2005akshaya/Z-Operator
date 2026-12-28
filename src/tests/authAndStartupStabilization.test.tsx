@@ -354,6 +354,7 @@ describe('Phase 1 & 2 Stabilization — Auth Validation, Session Lifecycle & Sta
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Operations overview' })).toBeInTheDocument();
       expect(screen.getByText('Governance-only role active')).toBeInTheDocument();
+      expect(screen.getByRole('link', { name: 'Continue workspace setup' })).toHaveAttribute('href', '/onboarding');
     });
     ownerView.unmount();
 
@@ -519,7 +520,7 @@ describe('Phase 1 & 2 Stabilization — Auth Validation, Session Lifecycle & Sta
     fireEvent.click(screen.getByRole('button', { name: 'Send recovery instructions' }));
     await waitFor(() => {
       expect(screen.getByText('Recovery request processed')).toBeInTheDocument();
-      expect(screen.getByText(/only when SMTP mail delivery \(ZO_SMTP_HOST\) is configured/i)).toBeInTheDocument();
+      expect(screen.getByText(/check your inbox and spam folder/i)).toBeInTheDocument();
     });
     recView.unmount();
   });

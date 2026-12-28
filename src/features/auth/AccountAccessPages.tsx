@@ -152,7 +152,7 @@ export const RegisterPage: React.FC = () => {
           <Banner
             tone="success"
             title="Registration request received"
-            description="If this email address is not already registered, your account is ready for sign-in. When SMTP mail delivery is configured, a verification token is also sent; in local deployments without mail delivery, continue directly to sign in."
+            description="Sign in with your email and password. If this is your first visit, create a workspace and select Continue workspace setup on the dashboard. If you received a verification token, you can enter it below."
           />
           <div className="flex flex-col sm:flex-row gap-2.5">
             <Button variant="primary" fullWidth onClick={() => navigate('/auth/login')}>
@@ -328,7 +328,7 @@ export const RecoveryPage: React.FC = () => {
           <Banner
             tone="info"
             title="Recovery request processed"
-            description="If an active account matches that address, a 1-hour single-use reset token was generated and emailed only when SMTP mail delivery (ZO_SMTP_HOST) is configured. In local deployments without SMTP configured, no email is sent — use your configured local mail sink or ask a local administrator to rotate credentials."
+            description="If your account is active and email delivery is available, check your inbox and spam folder for a single-use reset token. It expires in one hour. If no message arrives, contact your workspace administrator."
           />
           <div className="flex flex-col sm:flex-row gap-2.5">
             <Link

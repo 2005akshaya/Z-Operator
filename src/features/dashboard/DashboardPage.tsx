@@ -258,14 +258,22 @@ export const DashboardPage: React.FC = () => {
         <Banner
           tone="info"
           title="Governance-only role active"
-          description="Separation of duties is active: Owner and Admin roles manage governance without implicit execution privileges. Assign the Operator or Workflow Editor role in Team & permissions to create tasks and workflows."
+          description="Owners and admins manage the workspace. Continue setup to choose Operator and Workflow Editor access for tasks, workflows and schedules. A separate teammate can handle approvals."
           action={
+            <div className="flex flex-wrap gap-2">
+            <Link
+              to="/onboarding"
+              className="inline-flex items-center rounded-lg bg-[#00645F] px-3 py-1.5 text-[12px] font-medium text-white hover:bg-[#004E4A]"
+            >
+              Continue workspace setup
+            </Link>
             <Link
               to="/settings/team"
               className="inline-flex items-center rounded-lg border border-[#245B9B]/30 bg-white px-3 py-1.5 text-[12px] font-medium text-[#245B9B] hover:bg-[#E7F0FC]"
             >
               Assign operational roles
             </Link>
+            </div>
           }
         />
       )}

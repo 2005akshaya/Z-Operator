@@ -12,8 +12,28 @@ from threading import Thread
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 from z_operator.config import Settings
 from z_operator.infrastructure.mailer import send_password_reset_email, send_verification_email, send_workspace_invitation
+from z_operator.main import create_app
+
+
+@pytest.mark.parametrize("host,sender,tls", [(None, None, True), ("smtp.example.com", " ", True),
+                                             ("smtp.example.com", "sender@example.com", False)])
+def test_cloud_signup_requires_mail_configuration(
+    test_settings: Settings, host: str | None, sender: str | None, tls: bool,
+) -> None:
+    origin = "https://app.example.com"
+    cfg = test_settings.model_copy(update={
+        "zo_allowed_origins": origin, "zo_allow_self_registration": True, "zo_plane": "cloud",
+        "zo_smtp_host": host, "zo_smtp_from": sender, "zo_smtp_port": 2525, "zo_smtp_use_tls": tls,
+    })
+    with TestClient(create_app(cfg), base_url=origin) as client:
+        response = client.post("/api/v1/auth/register", headers={"Origin": origin}, json={
+            "email": "closed@example.com", "password": "Example-Password-321!", "name": "Closed Signup",
+        })
+        assert response.status_code == 403
+        assert response.json()["code"] == "POLICY_DENIED"
 
 
 def test_local_smtp_receives_all_three_messages(test_settings: Settings) -> None:
