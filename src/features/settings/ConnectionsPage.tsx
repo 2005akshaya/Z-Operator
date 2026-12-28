@@ -73,11 +73,15 @@ export const ConnectionsPage: React.FC = () => {
   });
 
   const approvePairingMutation = useMutation({
-    mutationFn: (pairing: Pairing) =>
-      apiClient.approveDevicePairing(activeWorkspaceId!, pairing.id, {
+    mutationFn: async (pairing: Pairing) => {
+      if (!pairing.fingerprint?.trim() || !fingerprintConfirmed || pairing.workspace_id !== activeWorkspaceId) {
+        throw new Error('Verify the device fingerprint in the current workspace before approving.');
+      }
+      return apiClient.approveDevicePairing(activeWorkspaceId, pairing.id, {
         challenge: pairing.challenge,
-        fingerprint: pairing.fingerprint ?? '9A:72:3E',
-      }),
+        fingerprint: pairing.fingerprint,
+      });
+    },
     onSuccess: (approved) => {
       setActionProblem(null);
       setActivePairing(approved);
@@ -169,7 +173,7 @@ export const ConnectionsPage: React.FC = () => {
           <div className="flex flex-wrap items-center gap-2.5">
             <Link to="/extension-preview/pair">
               <Button variant="secondary" leftIcon={<Puzzle className="h-4 w-4" />}>
-                MV3 extension scaffold
+                {isPreviewMode ? 'MV3 extension scaffold' : 'Browser extension'}
               </Button>
             </Link>
             <Button
@@ -393,7 +397,7 @@ export const ConnectionsPage: React.FC = () => {
                   />
                 </div>
                 <p className="font-mono text-[15px] font-semibold text-[#14283C]">
-                  {activePairing.fingerprint ?? '9A:72:3E'}
+                  {activePairing.fingerprint?.trim() || 'Fingerprint unavailable. Start a new pairing.'}
                 </p>
                 <p className="font-mono text-[12px] text-[#526779] break-all">
                   Challenge: {activePairing.challenge}
@@ -414,7 +418,7 @@ export const ConnectionsPage: React.FC = () => {
                   <Button
                     variant="primary"
                     fullWidth
-                    disabled={!fingerprintConfirmed}
+                    disabled={!fingerprintConfirmed || !activePairing.fingerprint?.trim() || activePairing.workspace_id !== activeWorkspaceId}
                     loading={approvePairingMutation.isPending}
                     onClick={() => approvePairingMutation.mutate(activePairing)}
                   >

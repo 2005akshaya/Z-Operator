@@ -11,6 +11,30 @@ import type { PreviewPersonaId } from '../shared/security/rbac';
 import type { PreviewScenarioId } from '../shared/api/client';
 import { AppProvider } from '../app/AppProvider';
 import { AppRoutes } from '../App';
+import { ToastProvider } from '../shared/ui/Surfaces';
+import { useToast } from '../shared/ui/toastContext';
+
+it('cancels notification timers on dismissal and unmount', () => {
+  function Trigger() {
+    const { pushToast } = useToast();
+    return <button onClick={() => pushToast({ tone: 'info', title: 'Saved' })}>Notify</button>;
+  }
+  vi.useFakeTimers();
+  try {
+    const view = render(<ToastProvider><Trigger /></ToastProvider>);
+    const notify = screen.getByText('Notify');
+    const baseline = vi.getTimerCount();
+    fireEvent.click(notify);
+    expect(vi.getTimerCount()).toBe(baseline + 1);
+    fireEvent.click(screen.getByLabelText('Dismiss notification'));
+    expect(vi.getTimerCount()).toBe(baseline);
+    fireEvent.click(notify);
+    view.unmount();
+    expect(vi.getTimerCount()).toBe(baseline);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 function renderMilestone5App(
   route: string,
@@ -189,6 +213,29 @@ describe('Z-Operator Milestone 5 — Governance, Analytics, Settings & Companion
     fireEvent.click(screen.getByRole('button', { name: 'Add credential' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.querySelectorAll('input[type="password"]')).toHaveLength(0);
+  });
+
+  it('blocks pairing when the server supplies no fingerprint', async () => {
+    const pairing = vi.spyOn(FixtureApiClient.prototype, 'createDevicePairing').mockResolvedValueOnce({
+      id: crypto.randomUUID(),
+      workspace_id: FIXTURE_IDS.workspaceNorthstar,
+      device_id: null,
+      challenge: 'incomplete-challenge',
+      created_at: null,
+      expires_at: new Date(Date.now() + 60000).toISOString(),
+      status: 'pending',
+    });
+    try {
+      renderMilestone5App('/connections');
+      fireEvent.click(await screen.findByRole('button', { name: 'Pair new device' }));
+      const dialog = within(await screen.findByRole('dialog'));
+      fireEvent.click(dialog.getByRole('button', { name: 'Create pairing challenge' }));
+      expect(await dialog.findByText(/Fingerprint unavailable/)).toBeInTheDocument();
+      fireEvent.click(dialog.getByRole('checkbox'));
+      expect(dialog.getByRole('button', { name: 'Approve pairing' })).toBeDisabled();
+    } finally {
+      pairing.mockRestore();
+    }
   });
 
   it('SET03: renders paired devices and completes pairing challenge, local fingerprint approval, and key exchange', async () => {

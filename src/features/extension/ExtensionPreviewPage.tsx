@@ -53,6 +53,82 @@ const ExtensionChrome: React.FC<{
 );
 
 export const ExtensionPreviewPage: React.FC<ExtensionPreviewPageProps> = ({ panel }) => {
+  const { isPreviewMode } = useApp();
+  return isPreviewMode ? <PreviewPanels panel={panel} /> : <CompanionPanels panel={panel} />;
+};
+
+const CompanionPanels: React.FC<ExtensionPreviewPageProps> = ({ panel }) => {
+  const { apiClient, activeWorkspaceId, capabilities } = useApp();
+  const allowed = {
+    pair: hasCapability(capabilities, 'device.manage'),
+    task: hasCapability(capabilities, 'task.write'),
+    run: hasCapability(capabilities, 'run.read'),
+    record: hasCapability(capabilities, 'recording.manage'),
+  };
+  const visible = (key: keyof typeof allowed) => panel === 'popup' || panel === key;
+  const devices = useQuery({
+    queryKey: ['devices', activeWorkspaceId, 'companion'],
+    enabled: !!activeWorkspaceId && visible('pair') && allowed.pair,
+    queryFn: ({ signal }) => apiClient.listDevices(activeWorkspaceId!, undefined, { signal }),
+  });
+  const runs = useQuery({
+    queryKey: ['runs', activeWorkspaceId, 'companion'],
+    enabled: !!activeWorkspaceId && visible('run') && allowed.run,
+    queryFn: ({ signal }) => apiClient.listRuns(activeWorkspaceId!, { limit: 1 }, { signal }),
+  });
+  const recordings = useQuery({
+    queryKey: ['recordings', activeWorkspaceId, 'companion'],
+    enabled: !!activeWorkspaceId && visible('record') && allowed.record,
+    queryFn: ({ signal }) => apiClient.listRecordings(activeWorkspaceId!, { signal }),
+  });
+  const run = runs.data?.items[0];
+  const recording = recordings.data?.items[0];
+  const linkStyle = 'inline-block text-sm font-semibold text-[#00645F] underline underline-offset-4';
+  return (
+    <div className="space-y-6">
+      <PageHeader title="Browser extension · side panel"
+        subtitle="To attach or detach a tab, open Z-Operator Companion in the browser toolbar on that tab." />
+      <nav aria-label="Extension panels" className="flex flex-wrap gap-3">
+        {PANEL_TABS.map(tab => (
+          <NavLink key={tab.id} to={tab.to} className={linkStyle}>
+            {tab.id === 'popup' ? 'Overview' : tab.label}
+          </NavLink>
+        ))}
+      </nav>
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+        {visible('pair') && allowed.pair && <ExtensionChrome badge="Pair">
+          <h2 className="font-semibold">Workspace devices</h2>
+          {devices.isLoading ? 'Loading devices…' : devices.isError ? 'Could not load devices.' :
+            devices.data?.items.length ? devices.data.items.map(device => (
+              <p key={device.id} className="break-words">{device.name} · {device.status}</p>
+            )) : 'No devices paired.'}
+          <Link className={linkStyle} to="/connections">Pair or manage devices</Link>
+        </ExtensionChrome>}
+        {visible('task') && allowed.task && <ExtensionChrome badge="Quick task">
+          <h2 className="font-semibold">Create a task</h2>
+          <p>Choose an approved site and review the plan before you run it.</p>
+          <Link className={linkStyle} to="/tasks/new">New task</Link>
+        </ExtensionChrome>}
+        {visible('run') && allowed.run && <ExtensionChrome badge="Run">
+          <h2 className="font-semibold">Latest run</h2>
+          {runs.isLoading ? 'Loading run…' : runs.isError ? 'Could not load runs.' :
+            run ? <RunStateChip status={run.status} /> : 'No runs yet.'}
+          <Link className={linkStyle} to={run ? '/runs/' + run.id : '/runs'}>View runs</Link>
+        </ExtensionChrome>}
+        {visible('record') && allowed.record && <ExtensionChrome badge="Recording">
+          <h2 className="font-semibold">Recordings</h2>
+          {recordings.isLoading ? 'Loading recordings…' : recordings.isError ? 'Could not load recordings.' :
+            recording ? <p className="break-words">{recording.name} · {recording.status}</p> : 'No recordings yet.'}
+          <Link className={linkStyle} to="/recordings">Review consent and recordings</Link>
+        </ExtensionChrome>}
+      </div>
+      {((panel !== 'popup' && !allowed[panel]) || !Object.values(allowed).some(Boolean)) &&
+        <p>Your workspace role does not include access to these actions.</p>}
+    </div>
+  );
+};
+
+const PreviewPanels: React.FC<ExtensionPreviewPageProps> = ({ panel }) => {
   const { apiClient, activeWorkspaceId, activeWorkspace, capabilities, isPreviewMode } = useApp();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();

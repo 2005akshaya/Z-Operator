@@ -818,7 +818,14 @@ class WorkerEngine:
             )
             return
 
-        if rrow["kind"] == "dry_run":
+        # An isolated R1 fixture can collect read-only evidence. Never dispatch
+        # a write-capable plan or an external adapter during a simulation.
+        read_actions = {"navigate", "observe", "scroll", "read", "extract", "verify", "report", "wait", "checkpoint"}
+        fixture_inspection = (
+            local_run is not None and bool(nodes_list)
+            and all(isinstance(node, dict) and node.get("kind") in read_actions for node in nodes_list)
+        )
+        if rrow["kind"] == "dry_run" and not fixture_inspection:
             conn.execute(text("UPDATE zo.runs SET status = 'completed', verification = 'pass', ended_at = now() "
                               "WHERE workspace_id = :ws AND id = :run"), {"ws": ws_id, "run": run_id})
             emit_run_event(conn, workspace_id=ws_id, run_id=run_id, event_type="run.state_changed",
@@ -832,7 +839,7 @@ class WorkerEngine:
             port = self.local_fixture_port
             site = active_site_rows[0]
             filters = output_spec.get("filters") or {}
-            allowed_actions = {"navigate", "observe", "scroll", "read", "extract", "verify", "report", "wait", "checkpoint"}
+            allowed_actions = read_actions
             denied_actions = set(pol_rules.get("deny_action_kinds") or ()) if isinstance(pol_rules, dict) else set()
             status_filter = filters.get("status")
             restrictions = site["restrictions"] or {}

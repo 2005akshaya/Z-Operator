@@ -270,13 +270,38 @@ async function main() {
           if (['completed', 'partial', 'failed', 'blocked'].includes(snap.run.status)) break;
           await new Promise((r) => setTimeout(r, 350));
         }
+        if (!['completed', 'partial'].includes(snap.run.status)) throw Error('Dry run did not finish');
+        const dryChanges = await (await fetch(`/api/v1/workspaces/${wsId}/runs/${run.id}/changes`)).json();
+        if (dryChanges.items.length) throw Error('Dry run produced changes');
+
+        // Verify agents and replay on a separate extraction in the isolated loopback CRM.
+        const extraction = await (
+          await fetch(`/api/v1/workspaces/${wsId}/runs`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'Idempotency-Key': crypto.randomUUID() },
+            body: JSON.stringify({
+              task_id: task.id,
+              plan_id: planId,
+              plan_digest: plan.digest,
+              kind: 'real',
+              deadline: new Date(Date.now() + 10 * 60_000).toISOString(),
+            }),
+          })
+        ).json();
+        snap = null;
+        for (let i = 0; i < 180; i++) {
+          snap = await (await fetch(`/api/v1/workspaces/${wsId}/runs/${extraction.id}`, { credentials: 'include' })).json();
+          if (['completed', 'partial', 'failed', 'blocked'].includes(snap.run.status)) break;
+          await new Promise((r) => setTimeout(r, 350));
+        }
         const [changes, agents, replay] = await Promise.all([
           fetch(`/api/v1/workspaces/${wsId}/changes`, { credentials: 'include' }).then((r) => r.json()),
-          fetch(`/api/v1/workspaces/${wsId}/runs/${run.id}/agents`, { credentials: 'include' }).then((r) => r.json()),
-          fetch(`/api/v1/workspaces/${wsId}/runs/${run.id}/replay`, { credentials: 'include' }).then((r) => r.json()),
+          fetch(`/api/v1/workspaces/${wsId}/runs/${extraction.id}/agents`, { credentials: 'include' }).then((r) => r.json()),
+          fetch(`/api/v1/workspaces/${wsId}/runs/${extraction.id}/replay`, { credentials: 'include' }).then((r) => r.json()),
         ]);
         return {
-          runId: run.id,
+          runId: extraction.id,
           runStatus: snap.run.status,
           changeCount: changes.items.length,
           agentCount: agents.items.length,
@@ -285,7 +310,7 @@ async function main() {
       },
       { wsId: setup.wsId, csrf: setup.csrf, siteId: setup.siteId },
     );
-    assert(['completed', 'partial'].includes(dryRun.runStatus), `Dry-run failed: ${JSON.stringify(dryRun)}`);
+    assert(['completed', 'partial'].includes(dryRun.runStatus), `Loopback extraction failed: ${JSON.stringify(dryRun)}`);
     assert(dryRun.changeCount === 0, `Dry-run MUST produce 0 change_receipts, got ${dryRun.changeCount}`);
     assert(dryRun.agentCount >= 1 && dryRun.replayCount >= 6, `Agents/replay check failed: ${JSON.stringify(dryRun)}`);
     results.dryRunZeroWritesAgentsAndReplay = 'passed';
@@ -633,6 +658,41 @@ async function main() {
       );
       assert((await pageA.getByTestId('dev-preview-toolbar').count()) === 0, `Fixture toolbar leaked on ${route}`);
     }
+    await pageA.goto(webOrigin + '/vault', { waitUntil: 'networkidle' });
+    await pageA.getByRole('button', { name: 'Add credential' }).click();
+    const modal = pageA.getByRole('dialog');
+    const register = modal.getByRole('button', { name: 'Register reference' });
+    assert(await register.isDisabled(), 'An empty credential alias must be rejected locally');
+    await modal.getByLabel('Credential alias').fill('QA disposable reference');
+    await register.click();
+    await pageA.getByText('Selected: QA disposable reference').waitFor();
+    await pageA.getByRole('button', { name: 'Confirm local enrollment' }).click();
+    await pageA.getByRole('button', { name: 'Reconnect', exact: true }).waitFor();
+    await pageA.getByRole('button', { name: 'Revoke access', exact: true }).click();
+    const removed = pageA.waitForResponse(r => r.request().method() === 'DELETE' && r.url().includes('/credentials/'));
+    await pageA.getByRole('button', { name: 'Revoke access', exact: true }).last().click();
+    assert((await removed).status() === 204, 'Expected successful reference revocation');
+    results.vaultReferenceLifecycle = 'passed';
+
+    for (const [panel, destination] of [
+      ['pair', '/connections'],
+      ['task', '/tasks/new'],
+      ['run', '/runs/'],
+      ['record', '/recordings'],
+    ]) {
+      await pageA.goto(`${webOrigin}/extension-preview/${panel}`, { waitUntil: 'networkidle' });
+      const main = pageA.locator('main');
+      const body = await main.innerText();
+      assert(!/crm\.example\.test|scaffold|mock key|Could not load/i.test(body), 'Preview data or failed load in companion ' + panel);
+      const action = main.locator(`a[href^="${destination}"]`);
+      const href = await action.getAttribute('href');
+      if (panel === 'run') assert(/^\/runs\/[0-9a-f-]{36}$/.test(href), 'Expected latest workspace run');
+      await action.click();
+      await pageA.waitForURL(webOrigin + href);
+      await pageA.locator('main h1').first().waitFor();
+      assert(!/Permission required|Page not found|Response contract validation failed/.test(await main.innerText()), 'Invalid companion link ' + panel);
+    }
+    results.liveCompanionLinks = 'passed (4 actions)';
     pageA.off('response', onRouteResponse);
     assert(routeHttpFailures.length === 0, `5xx API errors on extended routes: ${routeHttpFailures.join('; ')}`);
     assert(pageErrors.length === 0, `Uncaught UI errors on extended routes: ${pageErrors.join('; ')}`);

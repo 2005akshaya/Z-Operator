@@ -26,7 +26,7 @@ function deviceStatusTone(status: Device['status']): SemanticTone {
 }
 
 export const VaultPage: React.FC = () => {
-  const { apiClient, activeWorkspaceId, capabilities } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode } = useApp();
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -97,7 +97,7 @@ export const VaultPage: React.FC = () => {
         activeWorkspaceId!,
         {
           site_id: newSiteId || sitesQuery.data?.items[0]?.id || '',
-          alias: newAlias,
+          alias: newAlias.trim(),
           storage_mode: newStorageMode,
         },
         { idempotencyKey: generateIdempotencyKey() },
@@ -121,14 +121,16 @@ export const VaultPage: React.FC = () => {
 
   const enrollMutation = useMutation({
     mutationFn: (cred: CredentialRef) =>
-      apiClient.enrollCredential(activeWorkspaceId!, cred.id, { device_id: cred.device_id ?? undefined }),
+      apiClient.enrollCredential(activeWorkspaceId!, cred.id, { device_id: cred.device_id ?? undefined }, {
+        ifMatch: cred.revision,
+      }),
     onSuccess: (updated) => {
       setActionProblem(null);
       void queryClient.invalidateQueries({ queryKey: ['credentials', activeWorkspaceId] });
       pushToast({
         tone: 'success',
-        title: 'Local keyring enrolled',
-        description: `"${updated.alias}" is verified active without revealing secrets to the browser.`,
+        title: isPreviewMode ? 'Local keyring enrolled' : 'Credential reference active',
+        description: `The workspace marked "${updated.alias}" active. Verify local keyring access on your device.`,
       });
     },
     onError: (err) => {
@@ -137,7 +139,8 @@ export const VaultPage: React.FC = () => {
   });
 
   const revokeCredMutation = useMutation({
-    mutationFn: (cred: CredentialRef) => apiClient.revokeCredential(activeWorkspaceId!, cred.id),
+    mutationFn: (cred: CredentialRef) =>
+      apiClient.revokeCredential(activeWorkspaceId!, cred.id, { ifMatch: cred.revision }),
     onSuccess: () => {
       setActionProblem(null);
       setRevokeCredTarget(null);
@@ -311,6 +314,8 @@ export const VaultPage: React.FC = () => {
                       <Button
                         variant="secondary"
                         size="sm"
+                        disabled={selectedCred.status === 'revoked'}
+                        disabledReason="This reference was revoked."
                         onClick={() => setGrantsOpen(true)}
                       >
                         Manage grants
@@ -318,12 +323,14 @@ export const VaultPage: React.FC = () => {
                       <Button
                         variant="secondary"
                         size="sm"
-                        disabled={!canManageVault}
-                        disabledReason="Requires vault.manage capability"
+                        disabled={!canManageVault || selectedCred.status === 'revoked'}
+                        disabledReason={selectedCred.status === 'revoked' ? 'This reference was revoked.' : 'Requires vault.manage capability'}
                         loading={enrollMutation.isPending && enrollMutation.variables?.id === selectedCred.id}
                         onClick={() => enrollMutation.mutate(selectedCred)}
                       >
-                        {selectedCred.status === 'missing' ? 'Enroll in local keyring' : 'Reconnect'}
+                        {selectedCred.status === 'missing'
+                          ? isPreviewMode ? 'Enroll in local keyring' : 'Confirm local enrollment'
+                          : 'Reconnect'}
                       </Button>
                       <Button
                         variant="danger-outline"
@@ -435,6 +442,8 @@ export const VaultPage: React.FC = () => {
             <Button
               variant="primary"
               loading={createCredMutation.isPending}
+              disabled={!newAlias.trim() || newAlias.trim().length > 160 || !sitesQuery.data?.items.length}
+              disabledReason="Choose an approved site and enter an alias of 1–160 characters."
               onClick={() => createCredMutation.mutate()}
             >
               Register reference
@@ -454,7 +463,7 @@ export const VaultPage: React.FC = () => {
           />
           <Select
             label="Approved site"
-            value={newSiteId}
+            value={newSiteId || sitesQuery.data?.items[0]?.id || ''}
             onChange={(e) => setNewSiteId(e.target.value)}
             options={(sitesQuery.data?.items ?? []).map((s) => ({
               value: s.id,
