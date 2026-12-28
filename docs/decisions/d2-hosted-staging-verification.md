@@ -10,6 +10,12 @@ The active pilot initially returned a 502 and then a 503 with hibernate-pending-
 
 Two disposable Chromium sessions visited the active service at widths 1366 and 390. After warm-up the sign-in form appeared in 1.93 and 1.81 seconds. Both showed blank email fields and no preview toolbar. Anonymous session requests returned 401 with no-store. Registration and recovery pages rendered and Schedules redirected to login. No forms were submitted. See [anonymous observations](d2-hosted-anonymous.json). Recheck from the repository root with `node e2e/d2_hosted_anonymous.e2e.mjs`.
 
+## Preparation only
+
+The owner selected z-operator-pilot-c9bh and requested no push or deployment. Read-only Render API checks confirmed the live commit, Free plan, main branch, automatic deployment off and the current health path /api/v1/health/live. The candidate blueprint uses /api/v1/health/ready. Liveness alone cannot validate the queue. The workspace listed only two web services and no separate Render worker or cron service.
+
+Before any release, coordinate replacement of the exposed storage and operator credentials in secure configuration, invalidate old sessions and verify the new credentials in isolation. The recipient inbox is known. The sender account and SMTP credentials are separate and still required. Keep secrets and recipient addresses out of tracked files. Recheck the exact service, backup, migration rehearsal, rollback plan and free-tier limits before requesting deployment approval.
+
 ## Hosted capabilities
 
 | Check | Observed | Remaining verification |
