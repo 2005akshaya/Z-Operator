@@ -1,0 +1,62 @@
+{
+  "origin": "https://z-operator-pilot-c9bh.onrender.com",
+  "at": "2026-12-28T06:42:47.947Z",
+  "sessions": [
+    {
+      "width": 1366,
+      "loginMs": 1931,
+      "session": {
+        "status": 401,
+        "cache": "no-store"
+      },
+      "postgres": "ready",
+      "embeddedWorker": "unreported",
+      "emailPrefilled": false,
+      "previewToolbar": 0,
+      "overflow": false,
+      "pages": [
+        [
+          "/auth/register",
+          "/auth/register"
+        ],
+        [
+          "/auth/recovery",
+          "/auth/recovery"
+        ],
+        [
+          "/schedules",
+          "/auth/login"
+        ]
+      ],
+      "pageErrors": []
+    },
+    {
+      "width": 390,
+      "loginMs": 1809,
+      "session": {
+        "status": 401,
+        "cache": "no-store"
+      },
+      "postgres": "ready",
+      "embeddedWorker": "unreported",
+      "emailPrefilled": false,
+      "previewToolbar": 0,
+      "overflow": false,
+      "pages": [
+        [
+          "/auth/register",
+          "/auth/register"
+        ],
+        [
+          "/auth/recovery",
+          "/auth/recovery"
+        ],
+        [
+          "/schedules",
+          "/auth/login"
+        ]
+      ],
+      "pageErrors": []
+    }
+  ]
+}

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import smtplib
+import ssl
 from email.message import EmailMessage
 
 from z_operator.config import Settings
@@ -39,7 +40,7 @@ def _send_email(settings: Settings, *, to_email: str, subject: str, body: str) -
     port = int(settings.zo_smtp_port)
     try:
         if port == 465:
-            with smtplib.SMTP_SSL(host, port, timeout=15) as server:
+            with smtplib.SMTP_SSL(host, port, timeout=15, context=ssl.create_default_context()) as server:
                 if settings.zo_smtp_username and settings.zo_smtp_password:
                     server.login(settings.zo_smtp_username, settings.zo_smtp_password)
                 server.send_message(msg)
@@ -47,7 +48,7 @@ def _send_email(settings: Settings, *, to_email: str, subject: str, body: str) -
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
                 if settings.zo_smtp_use_tls:
-                    server.starttls()
+                    server.starttls(context=ssl.create_default_context())
                     server.ehlo()
                 if settings.zo_smtp_username and settings.zo_smtp_password:
                     server.login(settings.zo_smtp_username, settings.zo_smtp_password)

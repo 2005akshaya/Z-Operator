@@ -47,7 +47,9 @@ class EmbeddedWorkerSupervisor:
         return self._processed_jobs
 
     def is_healthy(self) -> bool:
-        if self._thread is None or not self._thread.is_alive():
+        if self._thread is None or not self._thread.is_alive() or self._stop_event.is_set():
+            return False
+        if not self._last_heartbeat or self._last_error is not None:
             return False
         max_lag = max(30.0, self._settings.zo_worker_lease_seconds * 2.0)
         return (time.monotonic() - self._last_heartbeat) <= max_lag
@@ -56,7 +58,7 @@ class EmbeddedWorkerSupervisor:
         if self._thread is not None and self._thread.is_alive():
             return
         self._stop_event.clear()
-        self._last_heartbeat = time.monotonic()
+        self._last_heartbeat = 0.0
         self._thread = threading.Thread(
             target=self._run_loop,
             name=f"zo-embedded-worker-{str(self._engine.worker_id)[:8]}",
@@ -87,7 +89,6 @@ class EmbeddedWorkerSupervisor:
         last_sched = 0.0
         while not self._stop_event.is_set():
             now = time.monotonic()
-            self._last_heartbeat = now
             try:
                 if now - last_reclaim >= reclaim_s:
                     self._engine.reclaim_expired()
@@ -96,6 +97,8 @@ class EmbeddedWorkerSupervisor:
                     self._engine.poll_due_schedules_and_goals()
                     last_sched = now
                 job_id = self._engine.process_one(lease_seconds=lease_s)
+                # Only a successful queue iteration establishes worker readiness.
+                self._last_heartbeat = time.monotonic()
                 self._last_error = None
                 if job_id is not None:
                     self._processed_jobs += 1

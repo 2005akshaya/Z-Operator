@@ -5,12 +5,14 @@ import secrets
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from threading import Event
 from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from z_operator.config import Settings
 from z_operator.main import create_app
+from z_operator.worker.engine import WorkerEngine
 
 
 def test_cloud_hosted_web_fails_closed_on_local_disk_or_loopback_postgres(
@@ -138,7 +140,11 @@ def test_embedded_worker_supervision_and_honest_no_synthetic_browser_blocking(
     suf = secrets.token_hex(4)
 
     with TestClient(app, base_url="http://127.0.0.1:8000") as client:
+        deadline = time.monotonic() + 10
         ready = client.get("/api/v1/health/ready")
+        while ready.status_code == 503 and time.monotonic() < deadline:
+            time.sleep(0.1)
+            ready = client.get("/api/v1/health/ready")
         assert ready.status_code == 200
         assert ready.json()["dependencies"]["postgres"] == "ready"
         assert ready.json()["dependencies"]["embedded_worker"] == "ready"
@@ -270,3 +276,27 @@ def test_embedded_worker_supervision_and_honest_no_synthetic_browser_blocking(
         # Zero fake synthetic datasets fabricated when allow_synthetic_adapters=False!
         datasets = client.get(f"/api/v1/workspaces/{ws_id}/datasets?run_id={dispatched_run_id}").json()["items"]
         assert datasets == []
+
+
+def test_worker_health_requires_successful_poll(test_settings: Settings, monkeypatch: pytest.MonkeyPatch) -> None:
+    attempted = Event()
+    recover = Event()
+
+    def poll(self: WorkerEngine, *, lease_seconds: int) -> None:
+        attempted.set()
+        if not recover.is_set():
+            raise RuntimeError("simulated queue outage")
+
+    monkeypatch.setattr(WorkerEngine, "process_one", poll)
+    cfg = test_settings.model_copy(update={"zo_embedded_worker_enabled": True, "zo_worker_poll_interval": 0.1})
+    app = create_app(settings=cfg)
+    with TestClient(app) as client:
+        assert attempted.wait(10)
+        response = client.get("/api/v1/health/ready")
+        assert response.status_code == 503
+        assert response.json()["dependencies"] == {"postgres": "ready", "embedded_worker": "unavailable"}
+        recover.set()
+        deadline = time.monotonic() + 10
+        while not app.state.embedded_worker.is_healthy() and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert client.get("/api/v1/health/ready").status_code == 200

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import smtplib
+import ssl
 from email.message import EmailMessage
 from typing import Any
 
@@ -24,6 +25,7 @@ def test_mailer_dispatches_verification_and_reset_via_starttls(
 
     class FakeSMTP:
         def __init__(self, host: str, port: int, timeout: int = 15) -> None:
+            assert port == 2525
             self.host = host
             self.port = port
             self.started_tls = False
@@ -38,7 +40,8 @@ def test_mailer_dispatches_verification_and_reset_via_starttls(
         def ehlo(self) -> None:
             return None
 
-        def starttls(self) -> None:
+        def starttls(self, *, context: ssl.SSLContext) -> None:
+            assert context.check_hostname and context.verify_mode == ssl.CERT_REQUIRED
             self.started_tls = True
 
         def login(self, user: str, pwd: str) -> None:
@@ -53,8 +56,8 @@ def test_mailer_dispatches_verification_and_reset_via_starttls(
     cfg = test_settings.model_copy(
         update={
             "zo_allowed_origins": "https://z-operator-pilot-c9bh.onrender.com",
-            "zo_smtp_host": "smtp.gmail.com",
-            "zo_smtp_port": 587,
+            "zo_smtp_host": "smtp-relay.brevo.com",
+            "zo_smtp_port": 2525,
             "zo_smtp_username": "sender@example.com",
             "zo_smtp_password": "app-secret",
             "zo_smtp_from": "Z-Operator <sender@example.com>",

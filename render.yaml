@@ -61,7 +61,9 @@ services:
       - key: ZO_SMTP_HOST
         sync: false
       - key: ZO_SMTP_PORT
-        value: "587"
+        value: "2525"
+      - key: ZO_SMTP_USE_TLS
+        value: "true"
       - key: ZO_SMTP_USERNAME
         sync: false
       - key: ZO_SMTP_PASSWORD
