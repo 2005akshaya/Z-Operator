@@ -623,9 +623,15 @@ def delete_artifact(
         updated = conn.execute(
             text(
                 "UPDATE zo.artifacts SET status = 'deleted', deleted_at = now() "
-                "WHERE workspace_id = :ws AND id = :aid AND status <> 'deleted' RETURNING id"
+                "WHERE workspace_id = :ws AND id = :aid AND status <> 'deleted' "
+                "AND (:manage OR owner_id = :actor) RETURNING id"
             ),
-            {"ws": str(principal.workspace_id), "aid": str(artifact_id)},
+            {
+                "ws": str(principal.workspace_id),
+                "aid": str(artifact_id),
+                "manage": "retention.manage" in principal.capabilities,
+                "actor": str(principal.member_id),
+            },
         ).first()
         if updated is None:
             raise ApiProblem(status=404, code="NOT_FOUND", title="Artifact not found", detail="Artifact not found.")
@@ -1013,9 +1019,16 @@ def delete_report(
         updated = conn.execute(
             text(
                 "UPDATE zo.reports SET status = 'deleted' "
-                "WHERE workspace_id = :ws AND id = :repid AND status <> 'deleted' RETURNING id"
+                "WHERE workspace_id = :ws AND id = :repid AND status <> 'deleted' "
+                "AND (:manage OR EXISTS (SELECT 1 FROM zo.runs r WHERE r.workspace_id = :ws "
+                "AND r.id = zo.reports.run_id AND r.owner_id = :actor)) RETURNING id"
             ),
-            {"ws": str(principal.workspace_id), "repid": str(report_id)},
+            {
+                "ws": str(principal.workspace_id),
+                "repid": str(report_id),
+                "manage": "retention.manage" in principal.capabilities,
+                "actor": str(principal.member_id),
+            },
         ).first()
         if updated is None:
             raise ApiProblem(status=404, code="NOT_FOUND", title="Report not found", detail="Report not found.")

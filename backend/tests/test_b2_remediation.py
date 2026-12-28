@@ -402,6 +402,15 @@ def test_same_workspace_resource_authorization_and_grant_revocation(
         # Still cannot read unrelated private artifact Art!
         assert client_b.get(f"/api/v1/workspaces/{ws_id}/artifacts/{art_id}").status_code == 404
 
+        # A read grant cannot authorize erasure of someone else's outputs.
+        for resource in (f"artifacts/{art_id}", f"reports/{rep_id}"):
+            denied = client_b.delete(
+                f"/api/v1/workspaces/{ws_id}/{resource}",
+                headers={"X-CSRF-Token": csrf_b, "Idempotency-Key": f"deny-erase-{uuid4()}"},
+            )
+            assert denied.status_code in (403, 404)
+            assert client_a.get(f"/api/v1/workspaces/{ws_id}/{resource}/download").status_code == 200
+
         # 3. Admin revokes resource_grant -> Operator B immediately denied (404) again
         del_g = client_a.delete(
             f"/api/v1/workspaces/{ws_id}/resource-grants/{grant_id}",

@@ -1399,7 +1399,7 @@ class WorkerEngine:
         rep = conn.execute(
             text(
                 "SELECT id, run_id, dataset_id, format, parameters "
-                "FROM zo.reports WHERE workspace_id = :ws AND id = :repid FOR UPDATE"
+                "FROM zo.reports WHERE workspace_id = :ws AND id = :repid AND status <> 'deleted' FOR UPDATE"
             ),
             {"ws": str(ws_id), "repid": str(report_id)},
         ).mappings().first()
