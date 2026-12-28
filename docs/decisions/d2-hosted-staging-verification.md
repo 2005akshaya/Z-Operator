@@ -15,10 +15,10 @@ Two disposable Chromium sessions visited the active service at widths 1366 and 3
 | Check | Observed | Remaining verification |
 |---|---|---|
 | Database | Full hostname and certificate verification with the [dashboard CA](https://supabase.com/docs/guides/platform/ssl-enforcement). All four configured roles connected in read-only transactions without superuser or BYPASSRLS. 90 tables in zo, 85 with forced RLS. Hosted revision 0007. | Review and rehearse 0008 in an isolated copy. Back up and confirm rollback before changing the hosted schema. The configured URLs use sslmode=require. Only this probe explicitly used verify-full. |
-| Private storage | Healthy Supabase Free project. Auth health and Storage status returned 200 with the publishable key. Anonymous bucket metadata returned 400. Dashboard showed the artifact bucket, a 20 MB limit and four policies for authenticated users. | Rotate the exposed storage password. Check private access, upload a synthetic artifact with the app, verify a second user is denied, restore after a restart and remove only the test object. The prior preflight's storage result is historical. |
+| Private storage | Healthy Supabase Free project. Auth health and Storage status returned 200 with the publishable key. Anonymous bucket metadata returned 400. Supabase confirmed public=false and a 20 MiB limit. All four authenticated object policies include a bucket condition and an identity check. No anonymous or public object policy was listed. | Rotate the exposed storage password. Check private access, upload a synthetic artifact with the app, verify a second user is denied, restore after a restart and remove only the test object. The prior preflight's storage result is historical. |
 | Email | No SMTP variables appeared on the active service. [Render Free](https://render.com/docs/free) blocks ports 25, 465 and 587. The local template now uses [Brevo port 2525](https://help.brevo.com/hc/en-us/articles/10905415650322-Which-SMTP-port-should-I-use-Port-587-465-or-2525). A direct local STARTTLS handshake negotiated TLS 1.3 with certificate verification. | Confirm free sender eligibility, verified sender, secrets and authorized inbox. Test verification, reset and invitation receipt from Render. No mail delivery has been demonstrated. |
-| Unattended scheduling | No embedded-worker setting on the live service. The candidate checks queue progress before reporting ready. | A sleeping free web service cannot provide timely execution on its own. Verify an approved independent worker or signed scheduler with the developer PC offline, observe exactly one due occurrence after idle and restart, and measure delay. |
-| Remote browser | Cloud runner disabled in the deployment template. Desktop and mobile page checks used local Chromium. | An eligible remote executor with isolated sessions, hard free-only quotas, and a controlled test site is required. No provider session started. |
+| Unattended scheduling | No embedded-worker setting on the live service. The candidate checks queue progress before reporting ready. Supabase lists pg_cron and pg_net as available, neither installed. | A sleeping free web service cannot provide timely execution on its own. Verify an approved independent worker or signed scheduler with the developer PC offline, observe exactly one due occurrence after idle and restart, and measure delay. |
+| Remote browser | Cloud runner disabled in the deployment template. The Cloudflare path in runner_hybrid.py explicitly reports CLOUDFLARE_ADAPTER_NOT_IMPLEMENTED. Desktop and mobile page checks used local Chromium. | An eligible remote executor with isolated sessions, hard free-only quotas, and a controlled test site is required. No provider session started. |
 
 ## Local candidate
 
@@ -31,3 +31,16 @@ Ruff passed, mypy passed for 67 files and 13 focused pytest tests passed. The te
 ```
 
 A deployment needs a reviewed source revision, a verified zero-spend path and rotated secrets. Test on a separate staging target before changing the existing pilot. Do not use the old service's empty deployment as evidence of a working staging environment. Do not open public registration until verification, account recovery and abuse controls have been checked.
+
+## Storage retest
+
+The opt-in test was collected with its external switch disabled and skipped. After credential rotation, explicitly run the following from backend on the approved pilot. It uploads one randomly named synthetic object, reads it through a fresh storage client, checks that public and anonymous downloads are denied, removes only its new object and confirms absence. This is independent of cross-tenant authorization in the web app.
+
+```powershell
+$env:ZO_D2_STORAGE_SMOKE = 'true'
+try {
+    .\.venv\Scripts\python.exe -m pytest -o addopts= -q --tb=short tests/test_d2_private_pilot.py
+} finally {
+    Remove-Item Env:ZO_D2_STORAGE_SMOKE -ErrorAction SilentlyContinue
+}
+```
