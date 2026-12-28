@@ -1,0 +1,32 @@
+{
+  "executedAtUtc": "2026-12-28T06:29:08.148Z",
+  "totalSuites": 4,
+  "passedSuites": 4,
+  "failedSuites": 0,
+  "results": [
+    {
+      "suite": "auth-and-onboarding.e2e.mjs",
+      "status": "PASS",
+      "exitCode": 0,
+      "durationMs": 24913
+    },
+    {
+      "suite": "schedule-lifecycle.e2e.mjs",
+      "status": "PASS",
+      "exitCode": 0,
+      "durationMs": 98438
+    },
+    {
+      "suite": "workspace-management.e2e.mjs",
+      "status": "PASS",
+      "exitCode": 0,
+      "durationMs": 34893
+    },
+    {
+      "suite": "core-features-and-persistence.e2e.mjs",
+      "status": "PASS",
+      "exitCode": 0,
+      "durationMs": 64980
+    }
+  ]
+}

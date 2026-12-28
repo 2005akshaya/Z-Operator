@@ -1,0 +1,13 @@
+{
+  "suite": "workspace-management.e2e.mjs",
+  "status": "PASS",
+  "rolesTested": [
+    "owner",
+    "auditor",
+    "workflow_editor",
+    "approver",
+    "custom_role"
+  ],
+  "revocationEnforced": true,
+  "crossWorkspaceCacheIsolated": true
+}

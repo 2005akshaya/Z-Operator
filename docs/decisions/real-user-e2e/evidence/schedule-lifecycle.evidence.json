@@ -1,0 +1,63 @@
+{
+  "suite": "schedule-lifecycle.e2e.mjs",
+  "status": "PASS",
+  "scheduledRunStatus": "partial",
+  "verifiedCsvEnquiries": [
+    "ENQ-101",
+    "ENQ-102"
+  ],
+  "scenariosVerified": [
+    "SCHEDULE-01",
+    "SCHEDULE-02",
+    "SCHEDULE-03",
+    "SCHEDULE-04",
+    "SCHEDULE-05",
+    "SCHEDULE-06",
+    "SCHEDULE-07",
+    "SCHEDULE-08",
+    "SCHEDULE-09"
+  ],
+  "createScheduleNetworkEvidence": {
+    "method": "POST",
+    "path": "/api/v1/workspaces/bd606f76-0b7e-4556-abbe-cc5e9e19c969/schedules",
+    "status": 201,
+    "hasCsrfHeader": true,
+    "hasIdempotencyHeader": true,
+    "hasIfMatchHeader": false,
+    "requestBody": {
+      "name": "QA Daily CRM Check",
+      "timezone": "Asia/Kolkata",
+      "end_at": "2027-01-11T23:59:59.000Z",
+      "max_runs": 7,
+      "workflow_version_id": "6edd2eb0-8003-4aef-94e1-2ae96163060b",
+      "trigger_type": "cron",
+      "expression": "0 9 * * *",
+      "config": {
+        "misfire_policy": "coalesce_one"
+      }
+    },
+    "responseBody": {
+      "id": "6e54c277-e01f-4257-8127-9b8a658a30d4",
+      "workspace_id": "bd606f76-0b7e-4556-abbe-cc5e9e19c969",
+      "created_at": "2026-12-28T11:56:09.567423+05:30",
+      "updated_at": "2026-12-28T11:56:09.567423+05:30",
+      "revision": "1",
+      "owner_id": "8a5455a9-6e31-4592-970e-2b291abed8e4",
+      "workflow_version_id": "6edd2eb0-8003-4aef-94e1-2ae96163060b",
+      "employee_id": null,
+      "name": "QA Daily CRM Check",
+      "trigger_type": "cron",
+      "expression": "0 9 * * *",
+      "timezone": "Asia/Kolkata",
+      "next_due_at": "2026-12-29T09:00:00+05:30",
+      "end_at": "2027-01-12T05:29:59+05:30",
+      "max_runs": 7,
+      "config": {
+        "inputs": {},
+        "misfire_policy": "coalesce_one",
+        "concurrency_policy": "forbid"
+      },
+      "enabled": false
+    }
+  }
+}

@@ -12,7 +12,11 @@
     "typecheck": "tsc --noEmit",
     "lint": "eslint . && tsc --noEmit",
     "test": "vitest run",
-    "test:e2e": "node e2e/hardening.e2e.mjs"
+    "test:e2e": "node e2e/hardening.e2e.mjs",
+    "test:e2e:schedules": "node e2e/user-journeys/schedule-lifecycle.e2e.mjs",
+    "test:e2e:auth": "node e2e/user-journeys/auth-and-onboarding.e2e.mjs",
+    "test:e2e:core": "node e2e/user-journeys/core-features-and-persistence.e2e.mjs",
+    "test:e2e:user": "node e2e/user-journeys/run-all.e2e.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.9",

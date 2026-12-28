@@ -99,13 +99,28 @@ export const GoalsPage: React.FC = () => {
     setBusy(true);
     setActionProblem(null);
     try {
-      await apiClient.updateGoal(activeWorkspaceId, goal.id, { status }, { ifMatch: formatQuotedEtag(goal.revision) });
+      // Worker checks advance the revision while the user reads this page.
+      const current = await apiClient.getGoal(activeWorkspaceId, goal.id);
+      if (
+        current.status !== goal.status ||
+        current.name !== goal.name ||
+        current.workflow_version_id !== goal.workflow_version_id ||
+        current.employee_id !== goal.employee_id ||
+        current.condition_summary !== goal.condition_summary ||
+        current.interval_minutes !== goal.interval_minutes ||
+        current.max_checks !== goal.max_checks ||
+        current.deadline_label !== goal.deadline_label
+      ) {
+        throw inputProblem('This monitor changed. Review the latest details before changing its status.');
+      }
+      await apiClient.updateGoal(activeWorkspaceId, goal.id, { status }, { ifMatch: formatQuotedEtag(current.revision) });
       await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'goals'] });
       pushToast({ tone: 'info', title: `Goal monitor "${goal.name}" is now ${status}` });
       setStopTarget(null);
     } catch (err) {
       setActionProblem(err);
       setStopTarget(null);
+      await goalsQuery.refetch();
     } finally {
       setBusy(false);
     }
@@ -147,7 +162,7 @@ export const GoalsPage: React.FC = () => {
       setGoalName('');
       pushToast({
         tone: 'success',
-        title: `Created bounded goal monitor "${created.name}" (paused until activated)`,
+        title: `Created goal monitor "${created.name}" (${created.status})`,
       });
     } catch (err) {
       setActionProblem(err);
@@ -378,7 +393,7 @@ export const GoalsPage: React.FC = () => {
                   <Button
                     variant="primary"
                     className="flex-1"
-                    disabled={!canManage || busy || activeGoal.status === 'stopped'}
+                    disabled={!canManage || busy || ['met', 'expired', 'stopped'].includes(activeGoal.status)}
                     onClick={() => void handleStatusChange(activeGoal, 'active')}
                   >
                     <Play className="h-4 w-4" aria-hidden="true" />
@@ -388,7 +403,7 @@ export const GoalsPage: React.FC = () => {
                 <Button
                   variant="danger"
                   className="flex-1"
-                  disabled={!canManage || busy || activeGoal.status === 'stopped'}
+                  disabled={!canManage || busy || ['met', 'expired', 'stopped'].includes(activeGoal.status)}
                   onClick={() => setStopTarget(activeGoal)}
                 >
                   <StopCircle className="h-4 w-4" aria-hidden="true" />

@@ -179,7 +179,8 @@ def test_b1_scheduled_workflow_missing_field_label_and_historical_records(
         )
         assert pub.status_code == 200
 
-        due_at = (datetime.now(UTC) - timedelta(seconds=5)).isoformat()
+        due = datetime.now(UTC) + timedelta(minutes=1)
+        due_at = due.isoformat()
         sch = c.post(
             f"/api/v1/workspaces/{ws_id}/schedules",
             headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"idem-b1-sch-{uuid4()}"},
@@ -204,7 +205,7 @@ def test_b1_scheduled_workflow_missing_field_label_and_historical_records(
         assert en.status_code == 200
 
         with db_registry.worker_tx(workspace_id=ws_uuid) as wconn:
-            claimed = claim_due_schedule_occurrences(wconn, workspace_id=ws_uuid)
+            claimed = claim_due_schedule_occurrences(wconn, workspace_id=ws_uuid, now_utc=due + timedelta(seconds=1))
             assert any(str(item["schedule_id"]) == sch_id for item in claimed)
 
         worker.drain(max_jobs=15)

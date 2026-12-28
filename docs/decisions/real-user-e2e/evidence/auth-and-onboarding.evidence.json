@@ -1,0 +1,88 @@
+{
+  "suite": "auth-and-onboarding.e2e.mjs",
+  "status": "PASS",
+  "unicodeVerified": true,
+  "storageHygieneVerified": true,
+  "mutationsCaptured": [
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/register",
+      "status": 202,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "status": 401,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "status": 200,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/workspaces",
+      "status": 201,
+      "hasCsrfHeader": true,
+      "hasIdempotencyHeader": true,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/workspaces/2f3e3b8f-7b86-4c56-a2a9-4a6207ff27cf/members/a64e5345-6b77-4f1d-b4cf-41ad02e09563/roles",
+      "status": 200,
+      "hasCsrfHeader": true,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": true
+    },
+    {
+      "method": "PATCH",
+      "path": "/api/v1/auth/me",
+      "status": 200,
+      "hasCsrfHeader": true,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/renew",
+      "status": 200,
+      "hasCsrfHeader": true,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/logout",
+      "status": 204,
+      "hasCsrfHeader": true,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/recovery",
+      "status": 202,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "status": 200,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    }
+  ]
+}

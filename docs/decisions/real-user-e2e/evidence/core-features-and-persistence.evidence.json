@@ -1,0 +1,12 @@
+{
+  "suite": "core-features-and-persistence.e2e.mjs",
+  "status": "PASS",
+  "journeysVerified": [
+    "JOURNEY B",
+    "JOURNEY E",
+    "JOURNEY F",
+    "JOURNEY G",
+    "JOURNEY I"
+  ],
+  "mutationsCount": 25
+}
