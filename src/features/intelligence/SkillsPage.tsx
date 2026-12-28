@@ -646,7 +646,8 @@ export const SkillsPage: React.FC = () => {
         description="Register a versioned deterministic rule bound to one approved site origin."
         onClose={() => setCreateSkillOpen(false)}
       >
-        <form onSubmit={handleCreateSkill} className="space-y-4">
+        <form onSubmit={handleCreateSkill} noValidate className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <Input
             label="Skill name"
             required
@@ -696,7 +697,8 @@ export const SkillsPage: React.FC = () => {
         description="Draft versions must pass read-only synthetic tests before approval."
         onClose={() => setNewVersionOpen(false)}
       >
-        <form onSubmit={handleCreateVersion} className="space-y-4">
+        <form onSubmit={handleCreateVersion} noValidate className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <Input
             label="Task kind"
             required

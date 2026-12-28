@@ -42,6 +42,7 @@ export const TeamSettingsPage: React.FC = () => {
 
   const membersQuery = useQuery({
     queryKey: ['members', activeWorkspaceId],
+    refetchOnWindowFocus: 'always',
     enabled: Boolean(activeWorkspaceId),
     queryFn: ({ signal }) => apiClient.listMembers(activeWorkspaceId!, undefined, { signal }),
   });
@@ -88,7 +89,7 @@ export const TeamSettingsPage: React.FC = () => {
         activeWorkspaceId!,
         {
           email: inviteEmail,
-          role_id: inviteRoleId || rolesQuery.data?.items[0]?.id || '',
+          role_id: inviteRoleId,
         },
         { idempotencyKey: generateIdempotencyKey() },
       ),
@@ -99,8 +100,8 @@ export const TeamSettingsPage: React.FC = () => {
       void queryClient.invalidateQueries({ queryKey: ['members', activeWorkspaceId] });
       pushToast({
         tone: 'success',
-        title: 'Invitation sent',
-        description: `Invited ${member.email} as ${member.role_label}.`,
+        title: 'Invitation created',
+        description: `Invitation created for ${member.email}. Delivery requires configured email.`,
       });
     },
     onError: (err) => {
@@ -497,6 +498,7 @@ export const TeamSettingsPage: React.FC = () => {
             </Button>
             <Button
               variant="primary"
+              disabled={!inviteRoleId || !inviteEmail.trim()}
               loading={inviteMutation.isPending}
               onClick={() => inviteMutation.mutate()}
             >
@@ -506,6 +508,7 @@ export const TeamSettingsPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
             label="Email address"
             type="email"
@@ -518,10 +521,10 @@ export const TeamSettingsPage: React.FC = () => {
             label="Initial role"
             value={inviteRoleId}
             onChange={(e) => setInviteRoleId(e.target.value)}
-            options={(rolesQuery.data?.items ?? []).map((r) => ({
-              value: r.id,
-              label: r.label,
-            }))}
+            options={[
+              {value: '', label: 'Choose a role'},
+              ...(rolesQuery.data?.items ?? []).map((r) => ({value: r.id, label: r.label})),
+            ]}
           />
         </div>
       </Modal>
@@ -547,6 +550,7 @@ export const TeamSettingsPage: React.FC = () => {
         }
       >
         <div className="space-y-2.5">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           {(rolesQuery.data?.items ?? []).map((role) => {
             const checked = selectedRoleIds.includes(role.id);
             return (
@@ -595,6 +599,7 @@ export const TeamSettingsPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <Select
             label="Member"
             value={grantMemberId}

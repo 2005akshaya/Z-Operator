@@ -132,15 +132,26 @@ describe('HTTP projections for populated responses', () => {
       }).success,
     ).toBe(false);
   });
+  it('converts a separate run date and rejects invalid dates, zones and limits', () => {
+    const input = { trigger_type: 'once', time_of_day: '09:00', timezone: 'Asia/Kolkata', run_date: '2099-01-10' } as const;
+    expect(scheduleBody(input).next_due_at).toBe('2099-01-10T03:30:00.000Z');
+    expect(() => scheduleBody({ ...input, run_date: '2000-01-01' })).toThrow();
+    expect(() => scheduleBody({ ...input, timezone: 'Invalid/Zone' })).toThrow();
+    expect(() => scheduleBody({ ...input, run_date: '2099-02-30' })).toThrow();
+    for (const max_runs of [0, 1.5, 10001]) {
+      expect(() => scheduleBody({ ...input, max_runs })).toThrow();
+    }
+  });
+
   it('maps schedule and goal inputs with explicit deadlines', () => {
     expect(
       scheduleBody({
         trigger_type: 'once',
         time_of_day: '09:00',
         timezone: 'Asia/Kolkata',
-        end_date_label: '2027-01-10 / 1 runs',
+        end_date_label: '2099-01-10 / 1 runs',
       }).next_due_at,
-    ).toBe('2027-01-10T03:30:00.000Z');
+    ).toBe('2099-01-10T03:30:00.000Z');
     expect(
       goalBody({
         workflow_version_id: id,
@@ -148,12 +159,12 @@ describe('HTTP projections for populated responses', () => {
         condition_op: 'gte',
         condition_value: '3',
         interval_minutes: 3,
-        deadline_label: '2027-01-10',
+        deadline_label: '2099-01-10',
       }),
     ).toMatchObject({
       condition_spec: { field: 'count', op: 'gte', value: '3' },
       interval_seconds: 180,
-      deadline: '2027-01-10T23:59:59.000Z',
+      deadline: '2099-01-10T23:59:59.000Z',
     });
     expect(() => grantBody({ member_id: id, allowed_ops: ['read'], expires_at: '2000-01-01' })).toThrow();
   });

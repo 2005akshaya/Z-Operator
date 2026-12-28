@@ -871,16 +871,26 @@ export const WorkflowNodeKindSchema = z.enum([
 ]);
 export type WorkflowNodeKind = z.infer<typeof WorkflowNodeKindSchema>;
 
+export const WorkflowBranchRuleSchema = z.object({
+  op: z.enum(['eq', 'ne', 'exists', 'in']),
+  field: z.string().optional(),
+  value: z.unknown().optional(),
+  target: z.string(),
+});
+export type WorkflowBranchRule = z.infer<typeof WorkflowBranchRuleSchema>;
+
 export const WorkflowNodeSchema = z.object({
   key: z.string(),
   kind: WorkflowNodeKindSchema,
   title: z.string(),
   subtitle: z.string(),
   depends_on: z.array(z.string()),
+  site_id: UuidSchema.nullable().optional(),
   site_origin: z.string().nullable(),
   max_items: z.number().int().positive().nullable(),
   fields: z.array(z.string()),
   condition_expr: z.string().nullable(),
+  branches: z.array(WorkflowBranchRuleSchema).optional(),
   wait_seconds: z.number().int().positive().nullable(),
   output_format: ReportFormatSchema.nullable(),
   risk: RiskClassSchema,
@@ -922,6 +932,12 @@ export const WorkflowVersionSchema = z.object({
 });
 export type WorkflowVersion = z.infer<typeof WorkflowVersionSchema>;
 
+export const WorkflowPublishedVersionSummarySchema = z.object({
+  id: UuidSchema,
+  version: z.number().int().positive(),
+});
+export type WorkflowPublishedVersionSummary = z.infer<typeof WorkflowPublishedVersionSummarySchema>;
+
 export const WorkflowSchema = z.object({
   id: UuidSchema,
   workspace_id: UuidSchema,
@@ -931,7 +947,9 @@ export const WorkflowSchema = z.object({
   site_origin: z.string(),
   latest_version_id: UuidSchema.nullable(),
   latest_version_number: z.number().int().nonnegative(),
+  published_version_id: UuidSchema.nullable().optional(),
   published_version_number: z.number().int().positive().nullable(),
+  published_versions: z.array(WorkflowPublishedVersionSummarySchema).optional(),
   risk: RiskClassSchema,
   step_count: z.number().int().nonnegative(),
   revision: UnsignedIntStringSchema,
@@ -999,8 +1017,12 @@ export const ScheduleSchema = z.object({
   name: z.string(),
   trigger_type: z.enum(['once', 'cron', 'webhook']),
   trigger_label: z.string(),
+  expression: z.string().nullable().optional(),
   time_of_day: z.string(),
   timezone: z.string(),
+  run_date_iso: z.string().nullable().optional(),
+  next_due_at: TimestampSchema.nullable().optional(),
+  end_at: TimestampSchema.nullable().optional(),
   next_due_label: z.string(),
   end_date_label: z.string(),
   max_runs: z.number().int().positive().nullable(),

@@ -4,6 +4,8 @@ import { Lock, Plus, ShieldCheck } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { ApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
+import type { CapabilityCode } from '../../shared/security/rbac';
 import { formatQuotedEtag, generateIdempotencyKey, type RoleDefinition } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import { TextField } from '../../shared/ui/FormControls';
@@ -12,21 +14,35 @@ import { Card, Modal, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces
 import { useToast } from '../../shared/ui/toastContext';
 import { GovernanceNav } from './GovernanceNav';
 
-const AVAILABLE_PERMISSIONS = [
-  'workspace.read',
-  'tasks.write',
-  'runs.control',
-  'approvals.read',
-  'approvals.decide',
-  'workflows.write',
-  'recordings.manage',
-  'skills.write',
-  'skills.approve',
-  'exceptions.resolve',
-  'schedules.manage',
-  'evidence.read',
+const AVAILABLE_PERMISSIONS: CapabilityCode[] = [
+  'task.read',
+  'task.write',
+  'plan.confirm',
+  'run.start',
+  'run.read',
+  'run.control',
+  'data.read',
+  'report.create',
+  'workflow.read',
+  'workflow.write',
+  'workflow.publish',
+  'template.manage',
+  'recording.manage',
+  'skill.manage',
+  'schedule.manage',
+  'employee.manage',
+  'goal.manage',
+  'discovery.manage',
+  'simulation.create',
+  'recovery.request',
+  'correction.create',
+  'correction.read',
+  'exception.resolve',
   'roi.read',
   'roi.write',
+  'device.manage',
+  'approval.read',
+  'approval.decide',
   'audit.read',
 ];
 
@@ -39,7 +55,7 @@ export const RolesSettingsPage: React.FC = () => {
   const [editingRole, setEditingRole] = useState<RoleDefinition | null>(null);
   const [label, setLabel] = useState('');
   const [description, setDescription] = useState('');
-  const [selectedPerms, setSelectedPerms] = useState<string[]>(['workspace.read', 'evidence.read']);
+  const [selectedPerms, setSelectedPerms] = useState<string[]>(['task.read', 'run.read']);
   const [actionProblem, setActionProblem] = useState<ApiError | null>(null);
 
   const rolesQuery = useQuery({
@@ -49,17 +65,21 @@ export const RolesSettingsPage: React.FC = () => {
   });
 
   const createRoleMutation = useMutation({
-    mutationFn: () =>
-      apiClient.createRole(
+    mutationFn: async () => {
+      if (!label.trim()) throw inputProblem('Enter a role label.');
+      if (selectedPerms.length === 0) throw inputProblem('Select at least one explicit capability.');
+      const keyBase = label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+      return apiClient.createRole(
         activeWorkspaceId!,
         {
-          key: label.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_'),
-          label,
-          description,
+          key: keyBase.length >= 2 ? keyBase : `role_${keyBase || 'custom'}`,
+          label: label.trim(),
+          description: description.trim(),
           permissions: selectedPerms,
         },
         { idempotencyKey: generateIdempotencyKey() },
-      ),
+      );
+    },
     onSuccess: (role) => {
       setActionProblem(null);
       setCreateOpen(false);
@@ -117,7 +137,7 @@ export const RolesSettingsPage: React.FC = () => {
               setActionProblem(null);
               setLabel('');
               setDescription('');
-              setSelectedPerms(['workspace.read', 'evidence.read']);
+              setSelectedPerms(['task.read', 'run.read']);
               setCreateOpen(true);
             }}
           >
@@ -220,6 +240,7 @@ export const RolesSettingsPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
             label="Role label"
             required

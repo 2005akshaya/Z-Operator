@@ -73,10 +73,14 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
   const { pushToast } = useToast();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const [title, setTitle] = useState(initialTask?.title ?? 'Pending CRM enquiries');
+  const [title, setTitle] = useState(
+    initialTask?.title ?? (isPreviewMode ? 'Pending CRM enquiries' : ''),
+  );
   const [prompt, setPrompt] = useState(
     initialTask?.prompt ??
-      'Open Northstar CRM, retrieve all pending enquiries, and generate an Excel report.',
+      (isPreviewMode
+        ? 'Open Northstar CRM, retrieve all pending enquiries, and generate an Excel report.'
+        : ''),
   );
   const [siteId, setSiteId] = useState(initialTask?.site_id ?? '');
   const [browserMode, setBrowserMode] = useState<BrowserMode>(initialTask?.browser_mode ?? 'local');
@@ -243,7 +247,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
     }
   };
 
-  const persistTask = async (): Promise<string | null> => {
+  const persistTask = async () => {
     if (!activeWorkspaceId) return null;
     setProblem(null);
     const payload = {
@@ -267,20 +271,21 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       });
       setRevision(updated.revision);
       await queryClient.invalidateQueries({ queryKey: ['tasks', activeWorkspaceId] });
-      return updated.id;
+      return updated;
     }
 
     const created = await apiClient.createTask(activeWorkspaceId, payload, {
       idempotencyKey: generateIdempotencyKey(),
     });
     await queryClient.invalidateQueries({ queryKey: ['tasks', activeWorkspaceId] });
-    return created.id;
+    return created;
   };
 
   const handleSaveDraft = async () => {
     setSaving(true);
     try {
-      const taskId = await persistTask();
+      const saved = await persistTask();
+      const taskId = saved?.id;
       if (taskId) {
         pushToast({
           tone: 'success',
@@ -303,9 +308,11 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
     if (!activeWorkspaceId) return;
     setGenerating(true);
     try {
-      const taskId = await persistTask();
-      if (!taskId) return;
+      const saved = await persistTask();
+      const taskId = saved?.id;
+      if (!saved || !taskId) return;
       await apiClient.generatePlan(activeWorkspaceId, taskId, {
+        expectedIntentRevision: saved.revision,
         idempotencyKey: generateIdempotencyKey(),
       });
       await queryClient.invalidateQueries({ queryKey: ['plans', activeWorkspaceId, taskId] });

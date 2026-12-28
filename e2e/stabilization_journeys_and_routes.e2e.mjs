@@ -660,7 +660,7 @@ async function main() {
         ).json();
 
         // Create schedule -> edit ONLY name -> verify timezone & max_runs preserved -> enable immediate due_at -> wait for worker dispatch
-        const dueSoon = new Date(Date.now() - 2_000).toISOString();
+        const dueSoon = new Date(Date.now() + 4_000).toISOString();
         const sched = await (
           await fetch(`/api/v1/workspaces/${wsId}/schedules`, {
             method: 'POST',
@@ -692,7 +692,7 @@ async function main() {
             method: 'PATCH',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json', 'X-CSRF-Token': csrf, 'If-Match': `"${schedEdited.revision}"` },
-            body: JSON.stringify({ enabled: true, next_due_at: dueSoon }),
+            body: JSON.stringify({ enabled: true }),
           })
         ).json();
 

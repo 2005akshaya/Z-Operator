@@ -5,6 +5,7 @@ import { CircleDot, ShieldCheck, Square, Trash2, Video, Wand2 } from 'lucide-rea
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { hasCapability } from '../../shared/security/rbac';
 import { formatQuotedEtag, generateIdempotencyKey, type Recording } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
@@ -103,10 +104,25 @@ export const RecordingsPage: React.FC = () => {
 
   async function handleStartRecording(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !recName.trim()) return;
+    if (!activeWorkspaceId) return;
+    if (!recName.trim()) {
+      setActionProblem(inputProblem('Enter a recording name.'));
+      return;
+    }
     const chosenSite = siteId || sitesQuery.data?.items[0]?.id;
-    const chosenDevice = devicesQuery.data?.items[0]?.id;
-    if (!chosenSite || !chosenDevice) return;
+    const chosenDevice = devicesQuery.data?.items.find((d) => d.status === 'active')?.id ?? devicesQuery.data?.items[0]?.id;
+    if (!chosenSite) {
+      setActionProblem(
+        inputProblem('Authorize at least one site origin in Settings -> Site scopes & security before starting a recording.'),
+      );
+      return;
+    }
+    if (!chosenDevice) {
+      setActionProblem(
+        inputProblem('Pair a browser extension or desktop companion in Connections before recording active tab events.'),
+      );
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
@@ -407,7 +423,48 @@ export const RecordingsPage: React.FC = () => {
       )}
 
       <Modal open={newOpen} onClose={() => setNewOpen(false)} title="Start opt-in tab recording">
-        <form onSubmit={(e) => void handleStartRecording(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleStartRecording(e)} noValidate className="space-y-4">
+          {isApiError(actionProblem) && <InlineProblem problem={actionProblem.problem} />}
+          {!sitesQuery.isLoading && (sitesQuery.data?.items.length ?? 0) === 0 && (
+            <Banner
+              tone="warning"
+              title="Approved site origin required"
+              body="Tab recordings only capture events on explicitly authorized workspace site origins."
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  type="button"
+                  onClick={() => {
+                    setNewOpen(false);
+                    navigate('/settings/security');
+                  }}
+                >
+                  Authorize site
+                </Button>
+              }
+            />
+          )}
+          {!devicesQuery.isLoading && (devicesQuery.data?.items.length ?? 0) === 0 && (
+            <Banner
+              tone="warning"
+              title="Paired browser device required"
+              body="Pair an MV3 browser extension or desktop companion in Connections to capture active-tab interactions."
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  type="button"
+                  onClick={() => {
+                    setNewOpen(false);
+                    navigate('/connections');
+                  }}
+                >
+                  Pair device
+                </Button>
+              }
+            />
+          )}
           <Input
             label="Recording name"
             required

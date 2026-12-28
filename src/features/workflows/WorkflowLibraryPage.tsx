@@ -5,11 +5,12 @@ import { Archive, Copy, GitBranch, Pencil, Plus, Search } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { hasCapability } from '../../shared/security/rbac';
 import { formatQuotedEtag, formatTimestamp, generateIdempotencyKey, type Workflow } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import { Input, Select, Textarea } from '../../shared/ui/FormControls';
-import { InlineProblem, StatusBadge } from '../../shared/ui/StatusIndicators';
+import { Banner, InlineProblem, StatusBadge } from '../../shared/ui/StatusIndicators';
 import { Card, ConfirmDialog, EmptyState, Modal, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
 
@@ -31,11 +32,17 @@ export const WorkflowLibraryPage: React.FC = () => {
   );
 
   const canWrite = hasCapability(capabilities, 'workflow.write');
+  const canManagePolicy = hasCapability(capabilities, 'policy.manage');
+  const canManageMembers = hasCapability(capabilities, 'members.manage');
 
   const workflowsQuery = useQuery({
     queryKey: ['workspace', activeWorkspaceId, 'workflows', statusFilter],
     queryFn: ({ signal }) =>
-      apiClient.listWorkflows(activeWorkspaceId!, { status: statusFilter }, { signal }),
+      apiClient.listWorkflows(
+        activeWorkspaceId!,
+        { status: statusFilter === 'all' ? undefined : statusFilter },
+        { signal },
+      ),
     enabled: Boolean(activeWorkspaceId),
   });
 
@@ -65,16 +72,27 @@ export const WorkflowLibraryPage: React.FC = () => {
 
   async function handleCreate(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !newName.trim()) return;
+    if (busy) return;
+    if (!activeWorkspaceId) return;
+    if (!newName.trim()) {
+      setActionProblem(inputProblem('Enter a workflow name before continuing.'));
+      return;
+    }
+    const effectiveOrigin =
+      newOrigin || sitesQuery.data?.items[0]?.origin || (isPreviewMode ? 'crm.example.test' : '');
     setBusy(true);
     setActionProblem(null);
     try {
       const created = await apiClient.createWorkflow(
         activeWorkspaceId,
-        { name: newName.trim(), description: newDesc.trim(), site_origin: newOrigin },
+        { name: newName.trim(), description: newDesc.trim(), site_origin: effectiveOrigin },
         { idempotencyKey: generateIdempotencyKey() },
       );
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['published-workflows', activeWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] }),
+      ]);
       setCreateOpen(false);
       setNewName('');
       setNewDesc('');
@@ -88,7 +106,11 @@ export const WorkflowLibraryPage: React.FC = () => {
   }
 
   async function handleClone(wf: Workflow) {
-    if (!activeWorkspaceId || !wf.latest_version_id) return;
+    if (!activeWorkspaceId) return;
+    if (!wf.latest_version_id) {
+      setActionProblem(inputProblem('Open this workflow in the builder to initialize version 1 before cloning.'));
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
@@ -98,7 +120,11 @@ export const WorkflowLibraryPage: React.FC = () => {
         { version_id: wf.latest_version_id, name: `${wf.name} (draft copy)` },
         { idempotencyKey: generateIdempotencyKey() },
       );
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['published-workflows', activeWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] }),
+      ]);
       pushToast({ tone: 'success', title: `Cloned "${cloned.name}" as an editable draft` });
       navigate(`/workflows/${cloned.id}/edit`);
     } catch (err) {
@@ -119,7 +145,11 @@ export const WorkflowLibraryPage: React.FC = () => {
         { status: 'archived' },
         { ifMatch: formatQuotedEtag(archiveTarget.revision) },
       );
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['published-workflows', activeWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] }),
+      ]);
       pushToast({ tone: 'info', title: `Archived "${archiveTarget.name}" (history retained)` });
       setArchiveTarget(null);
     } catch (err) {
@@ -143,7 +173,11 @@ export const WorkflowLibraryPage: React.FC = () => {
             <Button
               variant="primary"
               disabled={!canWrite}
-              onClick={() => setCreateOpen(true)}
+              disabledReason="Workflow Editor role (workflow.write) is required to create or edit workflows."
+              onClick={() => {
+                setActionProblem(null);
+                setCreateOpen(true);
+              }}
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               New workflow
@@ -153,6 +187,21 @@ export const WorkflowLibraryPage: React.FC = () => {
       />
 
       <SyntheticDataNotice />
+
+      {!canWrite && (
+        <Banner
+          tone="info"
+          title="Read-only workflow visibility"
+          body="Your active workspace role does not include workflow.write. Assign the Workflow Editor role to create, edit, validate, or publish workflows."
+          action={
+            canManageMembers ? (
+              <Button size="sm" variant="secondary" onClick={() => navigate('/settings/team')}>
+                Manage team roles
+              </Button>
+            ) : undefined
+          }
+        />
+      )}
 
       {activeProblem && (
         <InlineProblem
@@ -293,7 +342,30 @@ export const WorkflowLibraryPage: React.FC = () => {
       )}
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Create draft workflow">
-        <form onSubmit={(e) => void handleCreate(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleCreate(e)} noValidate className="space-y-4">
+          {isApiError(actionProblem) && <InlineProblem problem={actionProblem.problem} />}
+          {!isPreviewMode && !sitesQuery.isLoading && (sitesQuery.data?.items.length ?? 0) === 0 && (
+            <Banner
+              tone="warning"
+              title="No approved site origins configured yet"
+              body="Publishing and running a workflow requires binding steps to an approved site origin in your workspace."
+              action={
+                canManagePolicy ? (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    type="button"
+                    onClick={() => {
+                      setCreateOpen(false);
+                      navigate('/settings/security');
+                    }}
+                  >
+                    Authorize site
+                  </Button>
+                ) : undefined
+              }
+            />
+          )}
           <Input
             label="Workflow name"
             required

@@ -4,7 +4,8 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Cpu, Globe, Laptop, ShieldCheck } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { isApiError } from '../../shared/api/client';
-import { generateIdempotencyKey, type Pairing, type Problem } from '../../shared/types/contracts';
+import { hasCapability } from '../../shared/security/rbac';
+import { formatQuotedEtag, generateIdempotencyKey, type Pairing, type Problem } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import { RadioCardGroup, TextField } from '../../shared/ui/FormControls';
 import { Banner, InlineProblem, PlaneBadge, StatusChip } from '../../shared/ui/StatusIndicators';
@@ -19,12 +20,22 @@ type StepNumber = 1 | 2 | 3 | 4;
  * and approved site scope review.
  */
 export const OnboardingPage: React.FC = () => {
-  const { apiClient, activeWorkspace, activeWorkspaceId, isPreviewMode, selectWorkspace, refreshWorkspaces } = useApp();
+  const {
+    apiClient,
+    activeWorkspace,
+    activeWorkspaceId,
+    capabilities,
+    isPreviewMode,
+    selectWorkspace,
+    refreshWorkspaces,
+    refreshWorkspaceMembership,
+  } = useApp();
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const { pushToast } = useToast();
 
   const [step, setStep] = useState<StepNumber>(1);
+  const [assigningOpsRoles, setAssigningOpsRoles] = useState(false);
   const [workspaceName, setWorkspaceName] = useState('');
   const [workspaceNameError, setWorkspaceNameError] = useState<string | undefined>();
   const [workspaceKind, setWorkspaceKind] = useState<'individual' | 'organization'>('organization');
@@ -164,6 +175,53 @@ export const OnboardingPage: React.FC = () => {
       setPairingBusy(false);
     }
   };
+
+  const handleEnableOperationalRoles = async () => {
+    if (!activeWorkspaceId || assigningOpsRoles) return;
+    setProblem(null);
+    setAssigningOpsRoles(true);
+    try {
+      const [me, rolesPage, membersPage] = await Promise.all([
+        apiClient.getWorkspaceMembership(activeWorkspaceId),
+        apiClient.listRoles(activeWorkspaceId),
+        apiClient.listMembers(activeWorkspaceId),
+      ]);
+      const selfMember = membersPage.items.find((m) => m.id === me.member_id);
+      const roleIdByKey = new Map(rolesPage.items.map((r) => [r.key, r.id]));
+      const nextRoleIds = Array.from(
+        new Set(
+          [
+            ...(selfMember?.role_ids ?? me.roles.map((r) => r.id)),
+            roleIdByKey.get('operator'),
+            roleIdByKey.get('workflow_editor'),
+          ].filter((rid): rid is string => Boolean(rid)),
+        ),
+      );
+      await apiClient.setMemberRoles(
+        activeWorkspaceId,
+        me.member_id,
+        { role_ids: nextRoleIds },
+        { ifMatch: formatQuotedEtag(selfMember?.revision ?? me.revision) },
+      );
+      await refreshWorkspaceMembership();
+      await queryClient.invalidateQueries({ queryKey: ['members', activeWorkspaceId] });
+      pushToast({
+        tone: 'success',
+        title: 'Operational roles enabled',
+        description: 'Operator and Workflow Editor roles assigned (Approver kept separate for two-person review).',
+      });
+    } catch (err) {
+      if (isApiError(err)) setProblem(err.problem);
+    } finally {
+      setAssigningOpsRoles(false);
+    }
+  };
+
+  const canManageMembers = hasCapability(capabilities, 'members.manage');
+  const hasOperationalCapabilities =
+    hasCapability(capabilities, 'task.write') &&
+    hasCapability(capabilities, 'workflow.write') &&
+    hasCapability(capabilities, 'schedule.manage');
 
   const steps: { id: StepNumber; label: string; icon: React.ReactNode }[] = [
     { id: 1, label: 'Workspace', icon: <ShieldCheck className="h-4 w-4" /> },
@@ -397,6 +455,26 @@ export const OnboardingPage: React.FC = () => {
             </div>
           </div>
 
+          {!isPreviewMode && canManageMembers && !hasOperationalCapabilities && (
+            <div className="mt-4">
+              <Banner
+                tone="info"
+                title="Separation of duties: assign operational roles"
+                description="Creating a workspace grants the Owner governance role only. Enable Operator and Workflow Editor roles on your account to create tasks, workflows, and schedules (keep Approver assigned to a second teammate)."
+                action={
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={assigningOpsRoles}
+                    onClick={() => void handleEnableOperationalRoles()}
+                  >
+                    Enable Operator &amp; Editor roles
+                  </Button>
+                }
+              />
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button variant="secondary" onClick={() => setStep(1)}>
               Back
@@ -526,6 +604,26 @@ export const OnboardingPage: React.FC = () => {
             </div>
           </div>
 
+          {!isPreviewMode && canManageMembers && !hasOperationalCapabilities && (
+            <div className="mt-4">
+              <Banner
+                tone="info"
+                title="Separation of duties: assign operational roles"
+                description="Creating a workspace grants the Owner governance role only. Enable Operator and Workflow Editor roles on your account to create tasks, workflows, and schedules (keep Approver assigned to a second teammate)."
+                action={
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={assigningOpsRoles}
+                    onClick={() => void handleEnableOperationalRoles()}
+                  >
+                    Enable Operator &amp; Editor roles
+                  </Button>
+                }
+              />
+            </div>
+          )}
+
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button variant="secondary" onClick={() => setStep(2)}>
               Back
@@ -588,6 +686,26 @@ export const OnboardingPage: React.FC = () => {
               ))
             )}
           </div>
+
+          {!isPreviewMode && canManageMembers && !hasOperationalCapabilities && (
+            <div className="mt-4">
+              <Banner
+                tone="info"
+                title="Separation of duties: assign operational roles"
+                description="Creating a workspace grants the Owner governance role only. Enable Operator and Workflow Editor roles on your account to create tasks, workflows, and schedules (keep Approver assigned to a second teammate)."
+                action={
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    loading={assigningOpsRoles}
+                    onClick={() => void handleEnableOperationalRoles()}
+                  >
+                    Enable Operator &amp; Editor roles
+                  </Button>
+                }
+              />
+            </div>
+          )}
 
           <div className="mt-6 flex flex-wrap items-center gap-3">
             <Button variant="secondary" onClick={() => setStep(3)}>

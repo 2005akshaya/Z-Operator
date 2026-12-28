@@ -214,7 +214,9 @@ export const SignInPage: React.FC = () => {
       </div>
 
       <p className="mt-5 text-[12px] text-[#526779]">
-        Local pilot · No provider credentials required to preview
+        {isPreviewMode
+          ? 'Local pilot · No provider credentials required to preview'
+          : 'Free-only workspace policy active · Authorized HttpOnly session'}
       </p>
 
       {isPreviewMode && (

@@ -31,11 +31,22 @@ function formatRunCode(run: Run): string {
   return `R-${run.id.slice(-4).toUpperCase()}`;
 }
 
-function formatRunDateLabel(iso: string): string {
-  if (iso.startsWith('2026-12-23')) {
+function formatRunDateLabel(iso: string, isPreviewMode: boolean): string {
+  if (isPreviewMode) {
+    if (iso.startsWith('2026-12-23')) {
+      return `Today ${iso.slice(11, 16)}`;
+    }
+    if (iso.startsWith('2026-12-22')) {
+      return 'Yesterday';
+    }
+    return iso.slice(0, 10);
+  }
+  const todayUtc = new Date().toISOString().slice(0, 10);
+  const yesterdayUtc = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+  if (iso.startsWith(todayUtc)) {
     return `Today ${iso.slice(11, 16)}`;
   }
-  if (iso.startsWith('2026-12-22')) {
+  if (iso.startsWith(yesterdayUtc)) {
     return 'Yesterday';
   }
   return iso.slice(0, 10);
@@ -72,7 +83,7 @@ function CheckResultCell({ result }: { result: VerificationState }) {
 export const HistoryReplayPage: React.FC = () => {
   const { id: routeRunId } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, isPreviewMode } = useApp();
   const { pushToast } = useToast();
 
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
@@ -93,11 +104,13 @@ export const HistoryReplayPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId),
   });
 
+  const [mountNow] = useState(() => Date.now());
   const runs = useMemo(() => runsQuery.data?.items ?? [], [runsQuery.data]);
 
   const filteredRuns = useMemo(() => {
-    const cutoff7d = new Date('2026-12-16T00:00:00Z').getTime();
-    const cutoff30d = new Date('2026-11-23T00:00:00Z').getTime();
+    const refNow = isPreviewMode ? new Date('2026-12-23T23:59:59Z').getTime() : mountNow;
+    const cutoff7d = refNow - 7 * 86400000;
+    const cutoff30d = refNow - 30 * 86400000;
 
     return runs.filter((run) => {
       if (statusFilter !== 'all' && run.status !== statusFilter) {
@@ -108,7 +121,7 @@ export const HistoryReplayPage: React.FC = () => {
       if (periodFilter === '30d' && ts < cutoff30d) return false;
       return true;
     });
-  }, [runs, periodFilter, statusFilter]);
+  }, [runs, periodFilter, statusFilter, isPreviewMode, mountNow]);
 
   const activeRun = useMemo(() => {
     const preferred = routeRunId ?? selectedRunId;
@@ -356,7 +369,7 @@ export const HistoryReplayPage: React.FC = () => {
                 {filteredRuns.map((run) => {
                   const selected = activeRun?.id === run.id;
                   const displayStatus =
-                    run.id.endsWith('2408') && run.status === 'running' ? 'partial' : run.status;
+                    isPreviewMode && run.id.endsWith('2408') && run.status === 'running' ? 'partial' : run.status;
                   return (
                     <button
                       key={run.id}
@@ -373,7 +386,7 @@ export const HistoryReplayPage: React.FC = () => {
                         {run.task_title ?? 'Recorded run'}
                       </p>
                       <p className="text-[12px] text-[#526779] mt-0.5 tabular-nums">
-                        {formatRunDateLabel(run.updated_at)} · {formatRunCode(run)}
+                        {formatRunDateLabel(run.updated_at, isPreviewMode)} · {formatRunCode(run)}
                       </p>
                       <div className="mt-2">
                         <RunStateChip status={displayStatus} />

@@ -289,8 +289,9 @@ export interface CreateSchedulePayload {
   trigger_label: string;
   time_of_day: string;
   timezone: string;
+  run_date?: string;
   end_date_label: string;
-  max_runs: number;
+  max_runs: number | null;
   misfire_policy: 'coalesce' | 'skip';
 }
 

@@ -23,6 +23,7 @@ import {
   generateIdempotencyKey,
 } from '../../shared/types/contracts';
 import { ApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { Button } from '../../shared/ui/Button';
 import { Input, Select, Textarea } from '../../shared/ui/FormControls';
 import { Banner, InlineProblem, StatusBadge } from '../../shared/ui/StatusIndicators';
@@ -77,7 +78,8 @@ export const EmployeesPage: React.FC = () => {
   const [editingEmployee, setEditingEmployee] = useState<DigitalEmployee | null>(null);
   const [editName, setEditName] = useState('');
   const [editGoal, setEditGoal] = useState('');
-  const [editRemainingChecks, setEditRemainingChecks] = useState('7');
+  const [editMaxSteps, setEditMaxSteps] = useState('40');
+  const [editMaxItems, setEditMaxItems] = useState('500');
   const [savingEdit, setSavingEdit] = useState(false);
 
   // Stop confirmation
@@ -110,7 +112,27 @@ export const EmployeesPage: React.FC = () => {
   const employees = useMemo(() => employeesQuery.data?.items ?? [], [employeesQuery.data?.items]);
   const skills = useMemo(() => skillsQuery.data?.items ?? [], [skillsQuery.data?.items]);
   const workflows = useMemo(() => workflowsQuery.data?.items ?? [], [workflowsQuery.data?.items]);
-  const sites = useMemo(() => sitesQuery.data?.items ?? [], [sitesQuery.data?.items]);
+  const sites = useMemo(() => (sitesQuery.data?.items ?? []).filter((s) => s.enabled), [sitesQuery.data?.items]);
+
+  const publishedVersionOptions = useMemo(() => {
+    return workflows
+      .filter((w) => w.status !== 'archived')
+      .flatMap((w) => {
+        if (w.published_versions && w.published_versions.length > 0) {
+          return w.published_versions.map((pv) => ({
+            value: pv.id,
+            label: `${w.name} (v${pv.version})`,
+          }));
+        }
+        if (w.latest_version_id && w.published_version_number && w.latest_version_number === w.published_version_number) {
+          return [{ value: w.latest_version_id, label: `${w.name} (v${w.published_version_number})` }];
+        }
+        if (isPreviewMode && w.latest_version_id) {
+          return [{ value: w.latest_version_id, label: `${w.name} (v${w.latest_version_number})` }];
+        }
+        return [];
+      });
+  }, [workflows, isPreviewMode]);
 
   const effectiveSelectedId = useMemo(() => {
     if (routeEmployeeId && employees.some((e) => e.id === routeEmployeeId)) {
@@ -141,11 +163,19 @@ export const EmployeesPage: React.FC = () => {
     navigate(`/employees/${emp.id}`, { replace: true });
   };
 
+  const openCreateEmployeeModal = () => {
+    setActionProblem(null);
+    setNewWorkflowVersionId(publishedVersionOptions[0]?.value ?? '');
+    setNewSiteOrigin(sites[0]?.origin ?? (isPreviewMode ? 'crm.example.test' : ''));
+    setCreateOpen(true);
+  };
+
   const openEditModal = (emp: DigitalEmployee) => {
     setEditingEmployee(emp);
     setEditName(emp.name);
     setEditGoal(emp.goal);
-    setEditRemainingChecks(String(emp.remaining_checks ?? 10));
+    setEditMaxSteps(String(emp.max_steps ?? 40));
+    setEditMaxItems(String(emp.max_items ?? 500));
     setActionProblem(null);
   };
 
@@ -184,6 +214,10 @@ export const EmployeesPage: React.FC = () => {
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!activeWorkspaceId || !editingEmployee) return;
+    if (!editName.trim() || !editGoal.trim()) {
+      setActionProblem(inputProblem('Enter both a duty name and scoped objective.'));
+      return;
+    }
     setActionProblem(null);
     setSavingEdit(true);
     try {
@@ -193,7 +227,8 @@ export const EmployeesPage: React.FC = () => {
         {
           name: editName.trim(),
           goal: editGoal.trim(),
-          remaining_checks: Math.max(1, Number.parseInt(editRemainingChecks, 10) || 1),
+          max_steps: Math.max(5, Math.min(60, Number.parseInt(editMaxSteps, 10) || 40)),
+          max_items: Math.max(10, Math.min(500, Number.parseInt(editMaxItems, 10) || 500)),
         },
         {
           ifMatch: formatQuotedEtag(editingEmployee.revision),
@@ -216,14 +251,26 @@ export const EmployeesPage: React.FC = () => {
 
   const handleCreateEmployee = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!activeWorkspaceId || !newName.trim() || !newGoal.trim()) return;
-    const chosenWorkflow = workflows.find((w) => w.latest_version_id === newWorkflowVersionId) ?? workflows[0];
-    if (!chosenWorkflow?.latest_version_id) {
-      pushToast({
-        tone: 'warning',
-        title: 'Create a workflow first',
-        description: 'A digital employee must reference an authorized workspace workflow version.',
-      });
+    if (!activeWorkspaceId) return;
+    if (!newName.trim() || !newGoal.trim()) {
+      setActionProblem(inputProblem('Enter both a duty name and scoped objective.'));
+      return;
+    }
+    const chosenVerId =
+      publishedVersionOptions.find((opt) => opt.value === newWorkflowVersionId)?.value ??
+      publishedVersionOptions[0]?.value ??
+      '';
+    const chosenSiteOrigin = newSiteOrigin || sites[0]?.origin || (isPreviewMode ? 'crm.example.test' : '');
+    if (!chosenVerId) {
+      setActionProblem(
+        inputProblem('A digital employee must reference a published workflow version. Create and publish a workflow first.'),
+      );
+      return;
+    }
+    if (!chosenSiteOrigin) {
+      setActionProblem(
+        inputProblem('Authorize at least one workspace site origin before creating a digital employee.'),
+      );
       return;
     }
 
@@ -235,8 +282,8 @@ export const EmployeesPage: React.FC = () => {
         {
           name: newName.trim(),
           goal: newGoal.trim(),
-          workflow_version_id: newWorkflowVersionId || chosenWorkflow.latest_version_id,
-          site_origin: newSiteOrigin,
+          workflow_version_id: chosenVerId,
+          site_origin: chosenSiteOrigin,
           remaining_checks: Math.max(1, Math.min(100, Number.parseInt(newRemainingChecks, 10) || 10)),
           max_steps: Math.max(5, Math.min(60, Number.parseInt(newMaxSteps, 10) || 40)),
           max_items: Math.max(10, Math.min(500, Number.parseInt(newMaxItems, 10) || 500)),
@@ -297,15 +344,7 @@ export const EmployeesPage: React.FC = () => {
               <span>Skill library</span>
             </Button>
             {canManageEmployees && (
-              <Button
-                variant="primary"
-                onClick={() => {
-                  setActionProblem(null);
-                  setNewWorkflowVersionId(workflows[0]?.latest_version_id ?? '');
-                  setNewSiteOrigin(sites[0]?.origin ?? (isPreviewMode ? 'crm.example.test' : ''));
-                  setCreateOpen(true);
-                }}
-              >
+              <Button variant="primary" onClick={openCreateEmployeeModal}>
                 <Plus className="h-4 w-4" aria-hidden="true" />
                 <span>New employee</span>
               </Button>
@@ -354,7 +393,7 @@ export const EmployeesPage: React.FC = () => {
                 description="Create a finite, scoped duty profile linked to an approved workflow version. Every duty inherits workspace permissions and explicit site limits."
                 action={
                   canManageEmployees ? (
-                    <Button variant="primary" onClick={() => setCreateOpen(true)}>
+                    <Button variant="primary" onClick={openCreateEmployeeModal}>
                       New employee
                     </Button>
                   ) : undefined
@@ -688,7 +727,15 @@ export const EmployeesPage: React.FC = () => {
         description="Define a finite recurring duty linked to an authorized workflow version. New duties start as draft."
         onClose={() => setCreateOpen(false)}
       >
-        <form onSubmit={handleCreateEmployee} className="space-y-4">
+        <form onSubmit={handleCreateEmployee} noValidate className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
+          {!workflowsQuery.isLoading && publishedVersionOptions.length === 0 && (
+            <Banner
+              tone="warning"
+              title="Published workflow version required"
+              description="Create and publish a workflow version before binding a digital employee duty."
+            />
+          )}
           <Input
             label="Duty name"
             required
@@ -707,20 +754,21 @@ export const EmployeesPage: React.FC = () => {
           <div className="grid gap-4 sm:grid-cols-2">
             <Select
               label="Workflow version"
-              value={newWorkflowVersionId}
+              value={
+                publishedVersionOptions.find((opt) => opt.value === newWorkflowVersionId)?.value ??
+                publishedVersionOptions[0]?.value ??
+                ''
+              }
               onChange={(e) => setNewWorkflowVersionId(e.target.value)}
               options={
-                workflows.length > 0
-                  ? workflows.map((wf) => ({
-                      value: wf.latest_version_id ?? '',
-                      label: `${wf.name} (v${wf.latest_version_number})`,
-                    }))
-                  : [{ value: '', label: 'No workflows available' }]
+                publishedVersionOptions.length > 0
+                  ? publishedVersionOptions
+                  : [{ value: '', label: 'No published workflows available' }]
               }
             />
             <Select
               label="Approved site origin"
-              value={newSiteOrigin}
+              value={newSiteOrigin || sites[0]?.origin || ''}
               onChange={(e) => setNewSiteOrigin(e.target.value)}
               options={
                 sites.length > 0
@@ -772,10 +820,11 @@ export const EmployeesPage: React.FC = () => {
       <Modal
         open={Boolean(editingEmployee)}
         title="Edit duty profile"
-        description="Update objective or finite remaining check budget. Permissions remain bounded by workspace policy."
+        description="Update objective or finite run limits. Permissions remain bounded by workspace policy."
         onClose={() => setEditingEmployee(null)}
       >
-        <form onSubmit={handleSaveEdit} className="space-y-4">
+        <form onSubmit={handleSaveEdit} noValidate className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <Input
             label="Duty name"
             required
@@ -789,14 +838,24 @@ export const EmployeesPage: React.FC = () => {
             value={editGoal}
             onChange={(e) => setEditGoal(e.target.value)}
           />
-          <Input
-            label="Remaining check budget"
-            type="number"
-            min={1}
-            max={100}
-            value={editRemainingChecks}
-            onChange={(e) => setEditRemainingChecks(e.target.value)}
-          />
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Input
+              label="Max steps"
+              type="number"
+              min={5}
+              max={60}
+              value={editMaxSteps}
+              onChange={(e) => setEditMaxSteps(e.target.value)}
+            />
+            <Input
+              label="Max items"
+              type="number"
+              min={10}
+              max={500}
+              value={editMaxItems}
+              onChange={(e) => setEditMaxItems(e.target.value)}
+            />
+          </div>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="secondary" type="button" onClick={() => setEditingEmployee(null)}>
               Cancel

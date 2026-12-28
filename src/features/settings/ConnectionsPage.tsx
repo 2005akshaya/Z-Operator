@@ -340,6 +340,7 @@ export const ConnectionsPage: React.FC = () => {
         description="Generate a time-limited challenge, verify the fingerprint locally, and approve binding."
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           {!activePairing ? (
             <>
               <TextField

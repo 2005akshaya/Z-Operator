@@ -61,6 +61,7 @@ from z_operator.contracts.b1 import (
     WorkspacePatchRequest,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
+from z_operator.infrastructure.mailer import send_workspace_invitation
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["workspace"])
 
@@ -718,6 +719,7 @@ def create_invitation(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> InviteDTO | JSONResponse:
     require_capability(principal, "members.manage")
@@ -798,6 +800,8 @@ def create_invitation(
             response_body=dto.model_dump(mode="json"),
         )
 
+    # Dispatch only after commit. Idempotent replays return before generating another token.
+    send_workspace_invitation(settings, to_email=str(payload.email), token=raw_token)
     response.headers["Location"] = f"/api/v1/workspaces/{principal.workspace_id}/invitations/{dto.id}"
     return dto
 
@@ -1656,9 +1660,20 @@ def create_site(
     response: Response,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
+    settings: Settings = Depends(get_settings),
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> SiteDTO | JSONResponse:
     require_capability(principal, "policy.manage", "workspace.manage")
+    app_cfg: Settings = getattr(request.app.state, "settings", settings)
+    if (app_cfg.zo_plane == "cloud" or app_cfg.zo_env == "production") and (
+        payload.origin.startswith("http://127.0.0.1") or payload.origin.startswith("http://localhost")
+    ):
+        raise ApiProblem(
+            status=422,
+            code="VALIDATION_FAILED",
+            title="Loopback origin prohibited in production",
+            detail="Hosted and production workspaces only permit canonical HTTPS site origins.",
+        )
     canonical_req = payload.model_dump(mode="json")
 
     with db.tenant_tx(

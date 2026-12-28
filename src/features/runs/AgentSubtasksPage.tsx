@@ -115,7 +115,7 @@ export const AgentSubtasksPage: React.FC = () => {
     [agents, selectedAgentId, specialists, supervisor],
   );
 
-  const runCode = activeRunId ? `R-${activeRunId.slice(-4)}` : 'R-2408';
+  const runCode = activeRunId ? `R-${activeRunId.slice(-4)}` : isPreviewMode ? 'R-2408' : 'No active run';
 
   const handleQuickCorrection = async (mode: 'reusable_rule' | 'one_time_fix') => {
     if (!activeWorkspaceId || !activeRunId) return;

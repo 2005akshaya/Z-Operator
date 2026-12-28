@@ -56,6 +56,7 @@ import {
   type AcceptedOperation,
   type ActionKind,
   type AgentSubtask,
+  type WorkflowNode,
   type ApprovalRequest,
   type Artifact,
   type ArtifactDownload,
@@ -2376,51 +2377,200 @@ export class HttpApiClient implements ApiClient {
 
   // --- Milestone 4: Workflows, Templates, Recordings, Schedules, Goals, Employees, Skills, Discovery & Corrections ---
 
+  private async enrichWorkflowWithVersions(
+    workspaceId: string,
+    workflow: Workflow,
+    opts?: { statusFilter?: string; siteById?: Map<string, string>; signal?: AbortSignal },
+  ): Promise<Workflow> {
+    if (workflow.latest_version_id && workflow.published_versions) return workflow;
+    const versions = await this.listWorkflowVersions(workspaceId, workflow.id, { signal: opts?.signal });
+    const sorted = [...versions].sort((a, b) => b.version - a.version);
+    const publishedVersions = sorted
+      .filter((v) => v.status === 'published')
+      .map((v) => ({ id: v.id, version: v.version }));
+    const latest =
+      opts?.statusFilter === 'published' ? (sorted.find((v) => v.status === 'published') ?? sorted[0]) : sorted[0];
+    if (!latest) {
+      return {
+        ...workflow,
+        published_version_id: null,
+        published_version_number: null,
+        published_versions: [],
+      };
+    }
+    const nodeOrigin =
+      latest.nodes.find((n) => n.site_origin)?.site_origin ||
+      (latest.nodes.find((n) => n.site_id)?.site_id
+        ? (opts?.siteById?.get(String(latest.nodes.find((n) => n.site_id)?.site_id)) ?? '')
+        : '');
+    return {
+      ...workflow,
+      site_origin: workflow.site_origin || nodeOrigin,
+      latest_version_id: latest.id,
+      latest_version_number: latest.version,
+      step_count: latest.nodes.length,
+      published_version_id: publishedVersions[0]?.id ?? null,
+      published_version_number: publishedVersions[0]?.version ?? null,
+      published_versions: publishedVersions,
+    };
+  }
+
   public async listWorkflows(
     workspaceId: string,
     params?: { status?: string },
     opts?: RequestOptions,
   ): Promise<Page<Workflow>> {
-    const page = await this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(wire.workflow), {
-      query: { status: params?.status },
-      opts,
-    });
+    const statusQuery = params?.status && params.status !== 'all' ? params.status : undefined;
+    const collected: Workflow[] = [];
+    let cursor: string | undefined;
+    let lastPage: Page<Workflow> = { items: [], next_cursor: null, has_more: false };
+
+    for (let pageIdx = 0; pageIdx < 10; pageIdx += 1) {
+      const page = await this.request('GET', this.wsPath(workspaceId, '/workflows'), createPageSchema(wire.workflow), {
+        query: { status: statusQuery, cursor },
+        opts,
+      });
+      collected.push(...page.items);
+      lastPage = page;
+      if (!page.has_more || !page.next_cursor) break;
+      cursor = page.next_cursor;
+    }
+
+    let siteById: Map<string, string> | undefined;
+    if (collected.length > 0) {
+      try {
+        const sites = await this.listSites(workspaceId, {}, { signal: opts?.signal });
+        siteById = new Map(sites.items.map((s) => [s.id, s.origin]));
+      } catch {
+        siteById = undefined;
+      }
+    }
+
     const items = await Promise.all(
-      page.items.map(async (workflow) => {
-        if (workflow.latest_version_id) return workflow;
-        const versions = await this.listWorkflowVersions(workspaceId, workflow.id, { signal: opts?.signal });
-        const latest = versions
-          .filter(v => params?.status !== 'published' || v.status === 'published')
-          .sort((a, b) => b.version - a.version)[0];
-        if (!latest) return workflow;
-        return {
-          ...workflow,
-          latest_version_id: latest.id,
-          latest_version_number: latest.version,
-          step_count: latest.nodes.length,
-          published_version_number:
-            Math.max(...versions.filter((v) => v.status === 'published').map((v) => v.version), 0) || null,
-        };
-      }),
+      collected.map((workflow) =>
+        this.enrichWorkflowWithVersions(workspaceId, workflow, {
+          statusFilter: statusQuery,
+          siteById,
+          signal: opts?.signal,
+        }),
+      ),
     );
-    return { ...page, items };
+    return { ...lastPage, items, next_cursor: null, has_more: false };
   }
 
-  public createWorkflow(workspaceId: string, payload: CreateWorkflowPayload, opts?: RequestOptions): Promise<Workflow> {
-    return this.request('POST', this.wsPath(workspaceId, '/workflows'), wire.workflow, {
+  public async createWorkflow(
+    workspaceId: string,
+    payload: CreateWorkflowPayload,
+    opts?: RequestOptions,
+  ): Promise<Workflow> {
+    const created = await this.request('POST', this.wsPath(workspaceId, '/workflows'), wire.workflow, {
       body: { name: payload.name, description: payload.description },
       requireIdempotency: true,
       opts,
     });
+
+    let matchedSiteId: string | null = null;
+    let resolvedOrigin = payload.site_origin?.trim() ?? '';
+    try {
+      const sites = await this.listSites(workspaceId, { enabled: true }, { signal: opts?.signal });
+      const matched = resolvedOrigin
+        ? sites.items.find((s) => s.origin === resolvedOrigin)
+        : sites.items[0];
+      if (matched) {
+        matchedSiteId = matched.id;
+        resolvedOrigin = matched.origin;
+      }
+    } catch {
+      // Leave site unbound if workspace has no readable enabled sites yet.
+    }
+
+    const initialNodes: WorkflowNode[] = resolvedOrigin
+      ? [
+          {
+            key: 'step_navigate_1',
+            kind: 'navigate',
+            title: 'Navigate',
+            subtitle: resolvedOrigin,
+            depends_on: [],
+            site_id: matchedSiteId,
+            site_origin: resolvedOrigin,
+            max_items: null,
+            fields: [],
+            condition_expr: null,
+            wait_seconds: null,
+            output_format: null,
+            risk: 'read',
+          },
+          {
+            key: 'step_extract_2',
+            kind: 'extract',
+            title: 'Extract rows',
+            subtitle: 'enquiry_id, status',
+            depends_on: ['step_navigate_1'],
+            site_id: matchedSiteId,
+            site_origin: resolvedOrigin,
+            max_items: 500,
+            fields: ['enquiry_id', 'status'],
+            condition_expr: null,
+            wait_seconds: null,
+            output_format: null,
+            risk: 'read',
+          },
+          {
+            key: 'step_verify_3',
+            kind: 'verify',
+            title: 'Verify',
+            subtitle: 'count and coverage',
+            depends_on: ['step_extract_2'],
+            site_id: matchedSiteId,
+            site_origin: resolvedOrigin,
+            max_items: null,
+            fields: ['enquiry_id', 'status'],
+            condition_expr: null,
+            wait_seconds: null,
+            output_format: null,
+            risk: 'read',
+          },
+        ]
+      : [];
+
+    const v1 = await this.createWorkflowVersion(
+      workspaceId,
+      created.id,
+      {
+        nodes: initialNodes,
+        input_fields: [],
+        output_fields: initialNodes.length > 0 ? ['enquiry_id', 'status'] : [],
+      },
+      { idempotencyKey: generateIdempotencyKey(), signal: opts?.signal },
+    );
+
+    return {
+      ...created,
+      site_origin: resolvedOrigin,
+      latest_version_id: v1.id,
+      latest_version_number: v1.version,
+      published_version_id: null,
+      published_version_number: null,
+      published_versions: [],
+      step_count: v1.nodes.length,
+    };
   }
 
-  public getWorkflow(workspaceId: string, workflowId: string, opts?: RequestOptions): Promise<Workflow> {
-    return this.request(
+  public async getWorkflow(workspaceId: string, workflowId: string, opts?: RequestOptions): Promise<Workflow> {
+    const wf = await this.request(
       'GET',
       this.wsPath(workspaceId, `/workflows/${encodeURIComponent(workflowId)}`),
       wire.workflow,
       { opts },
     );
+    try {
+      const sites = await this.listSites(workspaceId, {}, { signal: opts?.signal });
+      const siteById = new Map(sites.items.map((s) => [s.id, s.origin]));
+      return await this.enrichWorkflowWithVersions(workspaceId, wf, { siteById, signal: opts?.signal });
+    } catch {
+      return wf;
+    }
   }
 
   public updateWorkflow(
@@ -2815,7 +2965,12 @@ export class HttpApiClient implements ApiClient {
       this.listWorkflows(workspaceId, {}, opts),
       this.listSites(workspaceId, { enabled: true }, opts),
     ]);
-    const workflow = workflows.items.find((w) => w.latest_version_id === payload.workflow_version_id);
+    const workflow = workflows.items.find(
+      (w) =>
+        w.latest_version_id === payload.workflow_version_id ||
+        w.published_version_id === payload.workflow_version_id ||
+        (w.published_versions ?? []).some((pv) => pv.id === payload.workflow_version_id),
+    );
     const site = sites.items.find((s) => s.origin === payload.site_origin && s.enabled);
     if (!workflow || !site) throw inputProblem('Select a workflow and enabled workspace site.');
     return this.request('POST', this.wsPath(workspaceId, '/employees'), wire.employee, {
@@ -2852,11 +3007,31 @@ export class HttpApiClient implements ApiClient {
     payload: UpdateEmployeePayload,
     opts?: RequestOptions,
   ): Promise<DigitalEmployee> {
+    const hasLimits = payload.max_steps !== undefined || payload.max_items !== undefined;
     return this.request(
       'PATCH',
       this.wsPath(workspaceId, `/employees/${encodeURIComponent(employeeId)}`),
       wire.employee,
-      { body: { name: payload.name, goal: payload.goal, status: payload.status }, opts },
+      {
+        body: {
+          name: payload.name,
+          goal: payload.goal,
+          status: payload.status,
+          ...(hasLimits
+            ? {
+                limits: {
+                  max_steps: payload.max_steps ?? 40,
+                  max_pages: 10,
+                  max_items: payload.max_items ?? 500,
+                  timeout_seconds: 600,
+                  max_model_calls: 20,
+                  max_browser_seconds: 480,
+                },
+              }
+            : {}),
+        },
+        opts,
+      },
     );
   }
 

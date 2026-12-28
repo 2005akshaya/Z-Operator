@@ -1,10 +1,11 @@
 import React, { useMemo, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { Pause, Play, Plus, StopCircle, Target } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { hasCapability } from '../../shared/security/rbac';
 import {
   formatQuotedEtag,
@@ -20,6 +21,7 @@ import { useToast } from '../../shared/ui/toastContext';
 
 export const GoalsPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
+  const navigate = useNavigate();
   const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
   const { pushToast } = useToast();
 
@@ -37,16 +39,29 @@ export const GoalsPage: React.FC = () => {
   const [actionProblem, setActionProblem] = useState<unknown>(null);
 
   const [newWorkflowVerId, setNewWorkflowVerId] = useState('');
+  const canReadWorkflows = hasCapability(capabilities, 'workflow.read');
   const published = useQuery({
     queryKey: ['published-workflows', activeWorkspaceId],
-    queryFn: ({ signal }) => apiClient.listWorkflows(activeWorkspaceId!, { status: 'published' }, { signal }),
-    enabled: Boolean(activeWorkspaceId && newOpen),
+    queryFn: ({ signal }) => apiClient.listWorkflows(activeWorkspaceId!, undefined, { signal }),
+    enabled: Boolean(activeWorkspaceId && canReadWorkflows),
+    staleTime: 0,
   });
-  const versions = (published.data?.items ?? []).flatMap((w) =>
-    w.latest_version_id && w.latest_version_number === w.published_version_number
-      ? [{ value: w.latest_version_id, label: w.name + ' · v' + w.latest_version_number }]
-      : [],
-  );
+  const versions = useMemo(() => {
+    return (published.data?.items ?? [])
+      .filter((w) => w.status !== 'archived')
+      .flatMap((w) => {
+        if (w.published_versions && w.published_versions.length > 0) {
+          return w.published_versions.map((pv) => ({
+            value: pv.id,
+            label: `${w.name} · v${pv.version}`,
+          }));
+        }
+        if (w.latest_version_id && w.published_version_number && w.latest_version_number === w.published_version_number) {
+          return [{ value: w.latest_version_id, label: `${w.name} · v${w.published_version_number}` }];
+        }
+        return [];
+      });
+  }, [published.data]);
   const versionId = versions.find((v) => v.value === newWorkflowVerId)?.value ?? versions[0]?.value ?? '';
 
   const canManage = hasCapability(capabilities, 'goal.manage');
@@ -98,7 +113,17 @@ export const GoalsPage: React.FC = () => {
 
   async function handleCreateGoal(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !versionId || !goalName.trim()) return;
+    if (!activeWorkspaceId) return;
+    if (!goalName.trim()) {
+      setActionProblem(inputProblem('Enter a goal monitor name.'));
+      return;
+    }
+    if (!versionId) {
+      setActionProblem(
+        inputProblem('Goal monitors require a published workflow version. Create and publish a workflow first.'),
+      );
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
@@ -376,7 +401,28 @@ export const GoalsPage: React.FC = () => {
       )}
 
       <Modal open={newOpen} onClose={() => setNewOpen(false)} title="Create finite goal monitor">
-        <form onSubmit={(e) => void handleCreateGoal(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleCreateGoal(e)} noValidate className="space-y-4">
+          {isApiError(actionProblem) && <InlineProblem problem={actionProblem.problem} />}
+          {!published.isLoading && versions.length === 0 && (
+            <Banner
+              tone="warning"
+              title="No published workflow versions found"
+              body="Publish a read-only workflow version before configuring a finite goal monitor."
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  type="button"
+                  onClick={() => {
+                    setNewOpen(false);
+                    navigate('/workflows');
+                  }}
+                >
+                  Create workflow
+                </Button>
+              }
+            />
+          )}
           <Select
             label="Published workflow version"
             value={versionId}

@@ -443,6 +443,7 @@ export const VaultPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
             label="Credential alias"
             required
@@ -480,6 +481,7 @@ export const VaultPage: React.FC = () => {
         size="lg"
       >
         <div className="space-y-5">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           {grantsQuery.isLoading ? (
             <SkeletonBlock className="h-16 w-full" />
           ) : (grantsQuery.data?.items ?? []).length === 0 ? (

@@ -31,6 +31,13 @@ export const SecurityPrivacyPage: React.FC = () => {
   const [siteModalOpen, setSiteModalOpen] = useState(false);
   const [siteOrigin, setSiteOrigin] = useState('');
   const [siteLabel, setSiteLabel] = useState('');
+  const [siteCaps, setSiteCaps] = useState<string[]>([
+    'navigate',
+    'observe',
+    'read',
+    'extract',
+    'screenshot',
+  ]);
 
   const [policyModalOpen, setPolicyModalOpen] = useState(false);
   const [sensitiveWriteRule, setSensitiveWriteRule] = useState('Separate reviewer required');
@@ -87,9 +94,9 @@ export const SecurityPrivacyPage: React.FC = () => {
       apiClient.createSite(
         activeWorkspaceId!,
         {
-          origin: siteOrigin,
-          label: siteLabel || siteOrigin,
-          capabilities: ['navigate', 'read', 'extract', 'observe'],
+          origin: siteOrigin.trim(),
+          label: siteLabel.trim() || siteOrigin.trim(),
+          capabilities: siteCaps.length > 0 ? siteCaps : ['navigate', 'observe', 'read', 'extract'],
         },
         { idempotencyKey: generateIdempotencyKey() },
       ),
@@ -506,6 +513,7 @@ export const SecurityPrivacyPage: React.FC = () => {
         }
       >
         <div className="space-y-4">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
             label="Site origin"
             required
@@ -519,6 +527,31 @@ export const SecurityPrivacyPage: React.FC = () => {
             value={siteLabel}
             onChange={(e) => setSiteLabel(e.target.value)}
           />
+          <div>
+            <p className="text-[13px] font-medium text-[#14283C] mb-2">Permitted browser capabilities</p>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+              {(['navigate', 'observe', 'read', 'extract', 'screenshot', 'click', 'type', 'select', 'submit'] as const).map(
+                (cap) => (
+                  <label
+                    key={cap}
+                    className="flex items-center gap-2 rounded border border-[#D9E3E9] px-2.5 py-1.5 text-[12px] font-mono text-[#14283C] cursor-pointer hover:bg-[#F8FAFC]"
+                  >
+                    <input
+                      type="checkbox"
+                      checked={siteCaps.includes(cap)}
+                      onChange={() =>
+                        setSiteCaps((prev) =>
+                          prev.includes(cap) ? prev.filter((c) => c !== cap) : [...prev, cap],
+                        )
+                      }
+                      className="h-4 w-4 accent-[#007C76]"
+                    />
+                    <span>{cap}</span>
+                  </label>
+                ),
+              )}
+            </div>
+          </div>
         </div>
       </Modal>
 
@@ -543,6 +576,7 @@ export const SecurityPrivacyPage: React.FC = () => {
         }
       >
         <div className="space-y-3.5">
+          {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
             label="Sensitive write rule"
             value={sensitiveWriteRule}

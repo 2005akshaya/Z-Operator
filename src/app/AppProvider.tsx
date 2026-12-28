@@ -152,7 +152,17 @@ export const AppProvider: React.FC<AppProviderProps> = ({
   const activeWorkspaceIdRef = useRef<string | null>(activeWorkspaceId);
   useEffect(() => {
     activeWorkspaceIdRef.current = activeWorkspaceId;
-  }, [activeWorkspaceId]);
+    if (bundle?.mode !== 'http') return;
+    try {
+      if (authStatus === 'authenticated' && activeWorkspaceId) {
+        sessionStorage.setItem('zo.workspace', activeWorkspaceId);
+      } else if (authStatus === 'unauthenticated') {
+        sessionStorage.removeItem('zo.workspace');
+      }
+    } catch {
+      // Storage can be disabled. Membership is always checked on the server.
+    }
+  }, [activeWorkspaceId, authStatus, bundle]);
 
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const bootstrapSeqRef = useRef(0);
@@ -285,7 +295,14 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
         if (controller.signal.aborted || seq !== bootstrapSeqRef.current) return;
 
-        const currentActiveId = activeWorkspaceIdRef.current;
+        let currentActiveId = activeWorkspaceIdRef.current;
+        if (!currentActiveId && bundle.mode === 'http') {
+          try {
+            currentActiveId = sessionStorage.getItem('zo.workspace');
+          } catch {
+            // Use the first accessible workspace when tab storage is unavailable.
+          }
+        }
         const retainedActive =
           currentActiveId != null
             ? nextWorkspaces.find((w) => w.id === currentActiveId && w.status === 'active')

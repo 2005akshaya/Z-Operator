@@ -244,7 +244,7 @@ export const ExceptionsPage: React.FC = () => {
               <div>
                 <h2 className="text-[16px] font-semibold text-[#14283C]">Exception inbox</h2>
                 <p className="text-[12px] text-[#526779] mt-0.5 tabular-nums">
-                  {openCount} open · Run {activeException?.run_code ?? 'R-2408'}
+                  {openCount} open{activeException?.run_code ? ` · Run ${activeException.run_code}` : ''}
                 </p>
               </div>
               <div className="flex items-center gap-1 rounded-lg border border-[#D9E3E9] bg-[#F8FAFC] p-0.5 text-[12px]">

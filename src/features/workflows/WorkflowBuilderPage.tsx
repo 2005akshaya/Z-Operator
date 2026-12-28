@@ -17,6 +17,7 @@ import {
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { hasCapability } from '../../shared/security/rbac';
 import {
   formatQuotedEtag,
@@ -91,6 +92,8 @@ export const WorkflowBuilderPage: React.FC = () => {
 
   const [selectedVersionId, setSelectedVersionId] = useState<string | null>(null);
   const [draftNodesByVersion, setDraftNodesByVersion] = useState<Record<string, WorkflowNode[]>>({});
+  const [draftInputsByVersion, setDraftInputsByVersion] = useState<Record<string, string[]>>({});
+  const [draftOutputsByVersion, setDraftOutputsByVersion] = useState<Record<string, string[]>>({});
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas');
   const [validationResult, setValidationResult] = useState<WorkflowValidation | null>(null);
@@ -113,6 +116,22 @@ export const WorkflowBuilderPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId && id),
   });
 
+  const sitesQuery = useQuery({
+    queryKey: ['workspace', activeWorkspaceId, 'sites'],
+    queryFn: ({ signal }) => apiClient.listSites(activeWorkspaceId!, { enabled: true }, { signal }),
+    enabled: Boolean(activeWorkspaceId),
+  });
+
+  const enabledSites = useMemo(() => sitesQuery.data?.items ?? [], [sitesQuery.data]);
+  const defaultSite = useMemo(() => {
+    const wfOrigin = workflowQuery.data?.site_origin;
+    if (wfOrigin) {
+      const match = enabledSites.find((s) => s.origin === wfOrigin);
+      if (match) return match;
+    }
+    return enabledSites[0] ?? null;
+  }, [enabledSites, workflowQuery.data?.site_origin]);
+
   const versions = useMemo(() => versionsQuery.data ?? [], [versionsQuery.data]);
   const activeVersion = useMemo(() => {
     if (versions.length === 0) return null;
@@ -127,6 +146,23 @@ export const WorkflowBuilderPage: React.FC = () => {
     if (!activeVersion) return [];
     return draftNodesByVersion[activeVersion.id] ?? activeVersion.nodes;
   }, [activeVersion, draftNodesByVersion]);
+
+  const inputFields: string[] = useMemo(() => {
+    if (!activeVersion) return [];
+    return draftInputsByVersion[activeVersion.id] ?? activeVersion.input_fields;
+  }, [activeVersion, draftInputsByVersion]);
+
+  const outputFields: string[] = useMemo(() => {
+    if (!activeVersion) return [];
+    return draftOutputsByVersion[activeVersion.id] ?? activeVersion.output_fields;
+  }, [activeVersion, draftOutputsByVersion]);
+
+  const hasUnsavedDraftChanges = Boolean(
+    activeVersion &&
+      (draftNodesByVersion[activeVersion.id] !== undefined ||
+        draftInputsByVersion[activeVersion.id] !== undefined ||
+        draftOutputsByVersion[activeVersion.id] !== undefined),
+  );
 
   const selectedNode = useMemo(() => {
     if (nodes.length === 0) return null;
@@ -157,20 +193,93 @@ export const WorkflowBuilderPage: React.FC = () => {
     });
   }
 
+  function normalizeNodesChain(list: WorkflowNode[]): WorkflowNode[] {
+    return list.map((node, idx) => {
+      const nextNode = list[idx + 1];
+      const nextBranches =
+        node.kind === 'branch' && nextNode
+          ? [
+              {
+                op: node.branches?.[0]?.op ?? ('eq' as const),
+                field: node.branches?.[0]?.field ?? 'status',
+                value: node.branches?.[0]?.value ?? 'pending',
+                target: nextNode.key,
+              },
+            ]
+          : undefined;
+      return {
+        ...node,
+        depends_on: idx === 0 ? [] : [list[idx - 1].key],
+        ...(nextBranches ? { branches: nextBranches } : { branches: undefined }),
+      };
+    });
+  }
+
+  async function handleInitializeFirstDraft() {
+    if (!activeWorkspaceId || !id || !canWrite || busy) return;
+    setBusy(true);
+    setActionProblem(null);
+    try {
+      const siteOrigin = defaultSite?.origin ?? workflowQuery.data?.site_origin ?? (isPreviewMode ? 'crm.example.test' : null);
+      const created = await apiClient.createWorkflowVersion(
+        activeWorkspaceId,
+        id,
+        {
+          nodes: siteOrigin
+            ? [
+                {
+                  key: 'step_navigate_1',
+                  kind: 'navigate',
+                  title: 'Navigate',
+                  subtitle: siteOrigin,
+                  depends_on: [],
+                  site_id: defaultSite?.id ?? null,
+                  site_origin: siteOrigin,
+                  max_items: null,
+                  fields: [],
+                  condition_expr: null,
+                  wait_seconds: null,
+                  output_format: null,
+                  risk: 'read',
+                },
+              ]
+            : [],
+          input_fields: [],
+          output_fields: ['enquiry_id', 'status'],
+        },
+        { idempotencyKey: generateIdempotencyKey() },
+      );
+      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] });
+      setSelectedVersionId(created.id);
+      pushToast({ tone: 'success', title: 'Initialized Draft version 1' });
+    } catch (err) {
+      setActionProblem(err);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   function handleAddStep(paletteItem: (typeof STEP_PALETTE)[number]) {
     if (!activeVersion || isPublished || !canWrite) return;
-    const key = `step_${paletteItem.kind}_${nodes.length + 1}`;
+    const suffix = nodes.reduce((max, n) => {
+      const m = n.key.match(/_(\d+)$/);
+      return m ? Math.max(max, Number(m[1])) : max;
+    }, nodes.length) + 1;
+    const key = `step_${paletteItem.kind}_${suffix}`;
     const lastKey = nodes.length > 0 ? nodes[nodes.length - 1].key : null;
+    const siteOrigin =
+      defaultSite?.origin || workflowQuery.data?.site_origin || (isPreviewMode ? 'crm.example.test' : null);
     const newNode: WorkflowNode = {
       key,
       kind: paletteItem.kind,
       title: paletteItem.defaultTitle,
       subtitle:
         paletteItem.kind === 'navigate'
-          ? workflowQuery.data?.site_origin || (isPreviewMode ? 'crm.example.test' : paletteItem.defaultSubtitle)
+          ? siteOrigin || paletteItem.defaultSubtitle
           : paletteItem.defaultSubtitle,
       depends_on: lastKey ? [lastKey] : [],
-      site_origin: workflowQuery.data?.site_origin || (isPreviewMode ? 'crm.example.test' : null),
+      site_id: defaultSite?.id ?? null,
+      site_origin: siteOrigin,
       max_items: paletteItem.kind === 'extract' ? 500 : null,
       fields: paletteItem.kind === 'extract' || paletteItem.kind === 'verify' ? ['enquiry_id', 'status'] : [],
       condition_expr: paletteItem.kind === 'branch' ? 'status == pending' : null,
@@ -178,14 +287,14 @@ export const WorkflowBuilderPage: React.FC = () => {
       output_format: paletteItem.kind === 'report' ? 'xlsx' : null,
       risk: 'read',
     };
-    setNodesForActive((prev) => [...prev, newNode]);
+    setNodesForActive((prev) => normalizeNodesChain([...prev, newNode]));
     setSelectedNodeKey(key);
   }
 
   function handleUpdateSelected(patch: Partial<WorkflowNode>) {
     if (!selectedNode || isPublished || !canWrite) return;
     setNodesForActive((prev) =>
-      prev.map((n) => (n.key === selectedNode.key ? { ...n, ...patch } : n)),
+      normalizeNodesChain(prev.map((n) => (n.key === selectedNode.key ? { ...n, ...patch } : n))),
     );
   }
 
@@ -197,28 +306,68 @@ export const WorkflowBuilderPage: React.FC = () => {
       const copy = [...prev];
       const [moved] = copy.splice(index, 1);
       copy.splice(target, 0, moved);
-      return copy.map((node, idx) => ({
-        ...node,
-        depends_on: idx === 0 ? [] : [copy[idx - 1].key],
-      }));
+      return normalizeNodesChain(copy);
     });
   }
 
   function handleRemoveSelected() {
     if (!selectedNode || isPublished || !canWrite) return;
     const removeKey = selectedNode.key;
-    setNodesForActive((prev) => {
-      const filtered = prev.filter((n) => n.key !== removeKey);
-      return filtered.map((node, idx) => ({
-        ...node,
-        depends_on: idx === 0 ? [] : [filtered[idx - 1].key],
-      }));
-    });
+    setNodesForActive((prev) => normalizeNodesChain(prev.filter((n) => n.key !== removeKey)));
     setSelectedNodeKey(null);
   }
 
+  function clearVersionDraft(verId: string) {
+    setDraftNodesByVersion((prev) => {
+      const next = { ...prev };
+      delete next[verId];
+      return next;
+    });
+    setDraftInputsByVersion((prev) => {
+      const next = { ...prev };
+      delete next[verId];
+      return next;
+    });
+    setDraftOutputsByVersion((prev) => {
+      const next = { ...prev };
+      delete next[verId];
+      return next;
+    });
+  }
+
+  function buildVersionUpdatePayload(baseVersion: NonNullable<typeof activeVersion>) {
+    const resolvedNodes = nodes.map((n) => {
+      if (!n.site_id && defaultSite) {
+        return { ...n, site_id: defaultSite.id, site_origin: n.site_origin ?? defaultSite.origin };
+      }
+      return n;
+    });
+    const sanitizeFieldKeys = (keys: string[]) =>
+      Array.from(
+        new Set(
+          keys
+            .map((k) => k.trim().replace(/[^a-zA-Z0-9_]/g, '_').replace(/^[^a-zA-Z]+/, ''))
+            .filter((k) => k.length > 0 && k.length <= 64),
+        ),
+      );
+    const cleanInputs = sanitizeFieldKeys(inputFields);
+    const extractedFields = resolvedNodes.filter((n) => n.kind === 'extract').flatMap((n) => n.fields);
+    const cleanOutputs = sanitizeFieldKeys(outputFields.length > 0 ? outputFields : extractedFields);
+    return {
+      source: baseVersion,
+      nodes: normalizeNodesChain(resolvedNodes),
+      input_fields: cleanInputs,
+      output_fields: cleanOutputs,
+    };
+  }
+
   async function handleSaveDraft(): Promise<boolean> {
-    if (!activeWorkspaceId || !id || !activeVersion || isPublished) return false;
+    if (!activeWorkspaceId || !id) return false;
+    if (!activeVersion) {
+      setActionProblem(inputProblem('Initialize Draft version 1 before saving.'));
+      return false;
+    }
+    if (isPublished) return false;
     setBusy(true);
     setActionProblem(null);
     try {
@@ -226,17 +375,17 @@ export const WorkflowBuilderPage: React.FC = () => {
         activeWorkspaceId,
         id,
         activeVersion.id,
-        { nodes, source: activeVersion },
+        buildVersionUpdatePayload(activeVersion),
         { ifMatch: formatQuotedEtag(activeVersion.revision) },
       );
       setValidationResult(updated.validation);
-      setDraftNodesByVersion((prev) => {
-        const next = { ...prev };
-        delete next[activeVersion.id];
-        return next;
-      });
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] });
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] });
+      clearVersionDraft(activeVersion.id);
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] }),
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['published-workflows', activeWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] }),
+      ]);
       pushToast({ tone: 'success', title: `Saved draft version ${updated.version}` });
       return true;
     } catch (err) {
@@ -248,41 +397,36 @@ export const WorkflowBuilderPage: React.FC = () => {
   }
 
   async function handleValidate() {
-    if (!activeWorkspaceId || !id || !activeVersion) return;
+    if (!activeWorkspaceId || !id) return;
+    if (!activeVersion) {
+      setActionProblem(inputProblem('Initialize Draft version 1 before running validation.'));
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
-      if (!isPublished && draftNodesByVersion[activeVersion.id]) {
+      let currentRev = activeVersion.revision;
+      if (!isPublished && (hasUnsavedDraftChanges || nodes.some((n) => !n.site_id && Boolean(defaultSite)))) {
         const updated = await apiClient.updateWorkflowVersion(
           activeWorkspaceId,
           id,
           activeVersion.id,
-          { nodes, source: activeVersion },
-          { ifMatch: formatQuotedEtag(activeVersion.revision) },
+          buildVersionUpdatePayload(activeVersion),
+          { ifMatch: formatQuotedEtag(currentRev) },
         );
-        setValidationResult(updated.validation);
-        setDraftNodesByVersion((prev) => {
-          const next = { ...prev };
-          delete next[activeVersion.id];
-          return next;
-        });
-        await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] });
-        pushToast({
-          tone: updated.validation.valid ? 'success' : 'warning',
-          title: updated.validation.valid
-            ? 'Validated: Bounded DAG; no arbitrary scripts'
-            : `${updated.validation.issues.length} validation issue(s) found`,
-        });
-      } else {
-        const res = await apiClient.validateWorkflowVersion(activeWorkspaceId, id, activeVersion.id, {
-          idempotencyKey: generateIdempotencyKey(),
-        });
-        setValidationResult(res);
-        pushToast({
-          tone: res.valid ? 'success' : 'warning',
-          title: res.valid ? 'Validated: Bounded DAG; no arbitrary scripts' : `${res.issues.length} issue(s) found`,
-        });
+        currentRev = updated.revision;
+        clearVersionDraft(activeVersion.id);
       }
+      const res = await apiClient.validateWorkflowVersion(activeWorkspaceId, id, activeVersion.id, {
+        idempotencyKey: generateIdempotencyKey(),
+        ifMatch: formatQuotedEtag(currentRev),
+      });
+      setValidationResult(res);
+      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] });
+      pushToast({
+        tone: res.valid ? 'success' : 'warning',
+        title: res.valid ? 'Validated: Bounded DAG; no arbitrary scripts' : `${res.issues.length} validation issue(s) found`,
+      });
     } catch (err) {
       setActionProblem(err);
     } finally {
@@ -291,17 +435,31 @@ export const WorkflowBuilderPage: React.FC = () => {
   }
 
   async function handlePublish() {
-    if (!activeWorkspaceId || !id || !activeVersion) return;
+    if (!activeWorkspaceId || !id) return;
+    if (!activeVersion) {
+      setActionProblem(inputProblem('Initialize and validate Draft version 1 before publishing.'));
+      setPublishConfirmOpen(false);
+      return;
+    }
+    if (!isPreviewMode && nodes.every((n) => !n.site_id) && !defaultSite) {
+      setActionProblem(
+        inputProblem(
+          'Bind at least one approved workspace site origin (Settings -> Site scopes & security) before publishing this workflow.',
+        ),
+      );
+      setPublishConfirmOpen(false);
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
       let currentRev = activeVersion.revision;
-      if (draftNodesByVersion[activeVersion.id]) {
+      if (hasUnsavedDraftChanges || nodes.some((n) => !n.site_id && Boolean(defaultSite))) {
         const saved = await apiClient.updateWorkflowVersion(
           activeWorkspaceId,
           id,
           activeVersion.id,
-          { nodes, source: activeVersion },
+          buildVersionUpdatePayload(activeVersion),
           { ifMatch: formatQuotedEtag(currentRev) },
         );
         currentRev = saved.revision;
@@ -311,15 +469,15 @@ export const WorkflowBuilderPage: React.FC = () => {
         ifMatch: formatQuotedEtag(currentRev),
       });
       setValidationResult(published.validation);
-      setDraftNodesByVersion((prev) => {
-        const next = { ...prev };
-        delete next[activeVersion.id];
-        return next;
-      });
+      clearVersionDraft(activeVersion.id);
       setPublishConfirmOpen(false);
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] });
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow', id] });
-      await queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow-versions', id] }),
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflow', id] }),
+        queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'workflows'] }),
+        queryClient.invalidateQueries({ queryKey: ['published-workflows', activeWorkspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ['workflows', activeWorkspaceId] }),
+      ]);
       pushToast({
         tone: 'success',
         title: `Published immutable version ${published.version} (no execution triggered)`,
@@ -459,6 +617,21 @@ export const WorkflowBuilderPage: React.FC = () => {
             setActionProblem(null);
             void versionsQuery.refetch();
           }}
+        />
+      )}
+
+      {!activeVersion && wf && (
+        <Banner
+          tone="warning"
+          title="No draft version initialized yet"
+          body="Create editable Draft version 1 to start configuring bounded DAG steps, input parameters, and output fields."
+          action={
+            canWrite ? (
+              <Button size="sm" variant="primary" loading={busy} onClick={() => void handleInitializeFirstDraft()}>
+                Initialize Draft v1
+              </Button>
+            ) : undefined
+          }
         />
       )}
 
@@ -642,6 +815,33 @@ export const WorkflowBuilderPage: React.FC = () => {
                 onChange={(e) => handleUpdateSelected({ title: e.target.value })}
               />
 
+              <Select
+                label="Approved site"
+                value={selectedNode.site_id ?? defaultSite?.id ?? ''}
+                disabled={isPublished || !canWrite}
+                onChange={(e) => {
+                  const chosen = enabledSites.find((s) => s.id === e.target.value);
+                  handleUpdateSelected({
+                    site_id: chosen?.id ?? null,
+                    site_origin: chosen?.origin ?? selectedNode.site_origin,
+                    subtitle:
+                      selectedNode.kind === 'navigate' && chosen
+                        ? chosen.origin
+                        : selectedNode.subtitle,
+                  });
+                }}
+                options={
+                  enabledSites.length > 0
+                    ? enabledSites.map((s) => ({
+                        value: s.id,
+                        label: `${s.label} (${s.origin})`,
+                      }))
+                    : isPreviewMode
+                      ? [{ value: '', label: 'crm.example.test (Preview)' }]
+                      : [{ value: '', label: 'No approved site origins configured' }]
+                }
+              />
+
               {selectedNode.kind === 'extract' && (
                 <Input
                   label="Max items"
@@ -763,6 +963,40 @@ export const WorkflowBuilderPage: React.FC = () => {
             </div>
           ) : (
             <p className="text-[13px] text-[#526779]">Select a step on the canvas to inspect or edit properties.</p>
+          )}
+
+          {activeVersion && (
+            <div className="space-y-3 pt-3 border-t border-[#E6EEF2]">
+              <h3 className="text-[14px] font-semibold text-[#14283C]">Workflow schema</h3>
+              <Input
+                label="Input parameters (comma-separated)"
+                value={inputFields.join(', ')}
+                disabled={isPublished || !canWrite}
+                placeholder="e.g. status_filter, region"
+                onChange={(e) => {
+                  const list = e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  setValidationResult(null);
+                  setDraftInputsByVersion((prev) => ({ ...prev, [activeVersion.id]: list }));
+                }}
+              />
+              <Input
+                label="Output fields (comma-separated)"
+                value={outputFields.join(', ')}
+                disabled={isPublished || !canWrite}
+                placeholder="e.g. enquiry_id, customer, status"
+                onChange={(e) => {
+                  const list = e.target.value
+                    .split(',')
+                    .map((s) => s.trim())
+                    .filter(Boolean);
+                  setValidationResult(null);
+                  setDraftOutputsByVersion((prev) => ({ ...prev, [activeVersion.id]: list }));
+                }}
+              />
+            </div>
           )}
         </Card>
       </div>

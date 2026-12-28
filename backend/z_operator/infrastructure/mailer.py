@@ -13,7 +13,12 @@ logger = logging.getLogger(__name__)
 
 def _public_base_url(settings: Settings) -> str:
     origins = sorted(settings.allowed_origins_set)
-    return origins[0] if origins else "http://127.0.0.1:4173"
+    if origins:
+        https_origins = [o for o in origins if o.startswith("https://")]
+        return https_origins[0] if https_origins else origins[0]
+    if settings.zo_plane == "cloud" or settings.zo_env == "production":
+        raise RuntimeError("ZO_ALLOWED_ORIGINS must specify the public HTTPS origin in hosted/production mode.")
+    return "http://127.0.0.1:4173"
 
 
 def _smtp_configured(settings: Settings) -> bool:
@@ -73,3 +78,15 @@ def send_password_reset_email(settings: Settings, *, to_email: str, token: str) 
         "This token expires in 1 hour. If you did not request a reset, you can safely ignore this email.\n"
     )
     return _send_email(settings, to_email=to_email, subject="Z-Operator — Password reset token", body=body)
+
+
+def send_workspace_invitation(settings: Settings, *, to_email: str, token: str) -> bool:
+    if not _smtp_configured(settings):
+        return False
+    body = (
+        "You have been invited to a Z-Operator workspace. Sign in with this email at "
+        f"{_public_base_url(settings)}/workspaces and choose Accept invitation.\n"
+        f"Invitation token: {token}\n"
+        "Keep this single-use token private. Ignore this message if you were not expecting it."
+    )
+    return _send_email(settings, to_email=to_email, subject="Z-Operator workspace invitation", body=body)

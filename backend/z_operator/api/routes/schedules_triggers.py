@@ -48,6 +48,16 @@ def _req_id(request: Request) -> str | None:
     return str(val) if val else None
 
 
+def _require_offsets(*timestamps: datetime | None) -> None:
+    if any(value is not None and value.utcoffset() is None for value in timestamps):
+        raise ApiProblem(
+            status=422,
+            code="VALIDATION_FAILED",
+            title="Missing timezone offset",
+            detail="Include a UTC offset or Z in next_due_at and end_at.",
+        )
+
+
 def _row_to_schedule_dto(r: Any) -> ScheduleDTO:
     return ScheduleDTO(
         id=r["id"],
@@ -148,6 +158,50 @@ def list_schedules(
     return PageResponse[ScheduleDTO](items=[_row_to_schedule_dto(r) for r in page], next_cursor=next_cur, has_more=has_more)
 
 
+def _initial_due(payload: ScheduleCreateRequest) -> datetime | None:
+    _require_offsets(payload.next_due_at, payload.end_at)
+    now_utc = datetime.now(UTC)
+    next_due = payload.next_due_at
+    if payload.trigger_type == "cron":
+        if not payload.expression:
+            raise ApiProblem(
+                status=422, code="VALIDATION_FAILED", title="Cron expression required", detail="expression is required for cron schedules."
+            )
+        next_due = compute_next_cron_due(expression=payload.expression, tz_name=payload.timezone, after_utc=now_utc)
+    elif payload.trigger_type == "once":
+        if next_due is None:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="next_due_at required",
+                detail="next_due_at is required for one-time schedules.",
+            )
+        if next_due <= now_utc:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Past execution time",
+                detail="One-time schedule run time cannot be in the past.",
+            )
+
+    if payload.end_at is not None:
+        if payload.end_at <= now_utc:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Expired end date",
+                detail="Schedule end_at must be in the future.",
+            )
+        if next_due is not None and payload.end_at < next_due:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid end date",
+                detail="Schedule end_at cannot be earlier than next_due_at.",
+            )
+    return next_due
+
+
 @router.post("/schedules", status_code=201, response_model=ScheduleDTO)
 def create_schedule(
     payload: ScheduleCreateRequest,
@@ -160,16 +214,6 @@ def create_schedule(
     """Create a schedule (disabled by default) pinned to an immutable published workflow version."""
     require_capability(principal, "schedule.manage")
     validate_timezone(payload.timezone)
-
-    next_due = payload.next_due_at
-    if payload.trigger_type == "cron":
-        if not payload.expression:
-            raise ApiProblem(
-                status=422, code="VALIDATION_FAILED", title="Cron expression required", detail="expression is required for cron schedules."
-            )
-        next_due = compute_next_cron_due(expression=payload.expression, tz_name=payload.timezone, after_utc=datetime.now(UTC))
-    elif payload.trigger_type == "once" and next_due is None:
-        raise ApiProblem(status=422, code="VALIDATION_FAILED", title="next_due_at required", detail="next_due_at is required for one-time schedules.")
 
     canonical_req = payload.model_dump(mode="json")
     with db.tenant_tx(
@@ -188,6 +232,8 @@ def create_schedule(
         if cached is not None:
             return JSONResponse(status_code=cached[0], content=cached[1])
 
+        # A retry must replay the accepted response even after the run time passes.
+        next_due = _initial_due(payload)
         wv = (
             conn.execute(
                 text("SELECT id, status FROM zo.workflow_versions WHERE workspace_id = :ws AND id = :wvid"),
@@ -342,11 +388,46 @@ def patch_schedule(
                 current_revision=str(cur["revision"]),
             )
 
+        _require_offsets(payload.next_due_at, payload.end_at)
+        now_utc = datetime.now(UTC)
         new_expr = payload.expression if payload.expression is not None else cur["expression"]
         new_tz = payload.timezone if payload.timezone is not None else (cur["timezone"] or "UTC")
         new_due = payload.next_due_at if payload.next_due_at is not None else cur["next_due_at"]
-        if cur["trigger_type"] == "cron" and (payload.expression is not None or payload.timezone is not None):
-            new_due = compute_next_cron_due(expression=str(new_expr), tz_name=str(new_tz), after_utc=datetime.now(UTC))
+        if cur["trigger_type"] == "once" and payload.next_due_at is not None and payload.next_due_at <= now_utc:
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Past execution time",
+                detail="One-time schedule run time cannot be in the past.",
+            )
+        if cur["trigger_type"] == "cron" and (
+            payload.expression is not None
+            or payload.timezone is not None
+            or (payload.enabled is True and new_due is None and new_expr is not None)
+        ):
+            new_due = compute_next_cron_due(expression=str(new_expr), tz_name=str(new_tz), after_utc=now_utc)
+
+        if payload.end_at is not None:
+            if payload.end_at <= now_utc:
+                raise ApiProblem(
+                    status=422,
+                    code="VALIDATION_FAILED",
+                    title="Expired end date",
+                    detail="Schedule end_at must be in the future.",
+                )
+        effective_end = payload.end_at if payload.end_at is not None else cur["end_at"]
+        if (
+            (payload.end_at is not None or new_due != cur["next_due_at"])
+            and effective_end is not None
+            and new_due is not None
+            and effective_end < new_due
+        ):
+            raise ApiProblem(
+                status=422,
+                code="VALIDATION_FAILED",
+                title="Invalid end date",
+                detail="Schedule end_at cannot be earlier than next_due_at.",
+            )
 
         new_cfg = payload.config.model_dump(mode="json") if payload.config is not None else dict(cur["config"] or {})
         row = (

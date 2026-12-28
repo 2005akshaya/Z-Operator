@@ -398,18 +398,40 @@ def test_p11_p12_employees_finite_goals_and_agent_subtasks(test_settings: Settin
         assert c1.get(f"/api/v1/workspaces/{ws_id}/employees/{emp_id}/runs").status_code == 200
 
         # Schedule bound to paused employee must block at dispatch
-        esc = c1.post(
+        due = datetime.now(UTC) + timedelta(minutes=2)
+        schedule = {
+            "workflow_version_id": pub_ver_id,
+            "employee_id": emp_id,
+            "name": "Employee Bound Schedule",
+            "trigger_type": "once",
+            "timezone": "UTC",
+            "next_due_at": due.isoformat(),
+            "end_at": (due + timedelta(hours=1)).isoformat(),
+        }
+        for invalid in (
+            {"next_due_at": (datetime.now(UTC) - timedelta(minutes=2)).isoformat()},
+            {"next_due_at": due.replace(tzinfo=None).isoformat()},
+            {"end_at": due.replace(tzinfo=None).isoformat()},
+        ):
+            rejected = c1.post(
+                f"/api/v1/workspaces/{ws_id}/schedules",
+                headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-b6-esc-{uuid4()}"},
+                json={**schedule, **invalid},
+            )
+            assert rejected.status_code == 422
+        created = c1.post(
             f"/api/v1/workspaces/{ws_id}/schedules",
             headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-b6-esc-{uuid4()}"},
-            json={
-                "workflow_version_id": pub_ver_id,
-                "employee_id": emp_id,
-                "name": "Employee Bound Schedule",
-                "trigger_type": "once",
-                "timezone": "UTC",
-                "next_due_at": (datetime.now(UTC) - timedelta(minutes=2)).isoformat(),
-            },
-        ).json()
+            json=schedule,
+        )
+        assert created.status_code == 201
+        esc = created.json()
+        too_late = c1.patch(
+            f"/api/v1/workspaces/{ws_id}/schedules/{esc['id']}",
+            headers={"X-CSRF-Token": csrf1, "If-Match": '"1"'},
+            json={"next_due_at": (due + timedelta(hours=2)).isoformat()},
+        )
+        assert too_late.status_code == 422
         assert (
             c1.patch(
                 f"/api/v1/workspaces/{ws_id}/schedules/{esc['id']}",
@@ -419,7 +441,7 @@ def test_p11_p12_employees_finite_goals_and_agent_subtasks(test_settings: Settin
             == 200
         )
         with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
-            res = claim_due_schedule_occurrences(conn, workspace_id=ws_uuid, now_utc=datetime.now(UTC))
+            res = claim_due_schedule_occurrences(conn, workspace_id=ws_uuid, now_utc=due + timedelta(seconds=1))
             blocked = [r for r in res if str(r["schedule_id"]) == esc["id"]]
             assert len(blocked) == 1
             assert blocked[0]["status"] == "blocked"
@@ -672,7 +694,7 @@ def test_b6_runtime_standalone_worker_schedules_webhooks_goals_and_subtasks(
                     "name": "Runtime Once Schedule",
                     "trigger_type": "once",
                     "timezone": "UTC",
-                    "next_due_at": (datetime.now(UTC) - timedelta(seconds=5)).isoformat(),
+                    "next_due_at": (datetime.now(UTC) + timedelta(seconds=3)).isoformat(),
                 },
             )
             assert sc.status_code == 201

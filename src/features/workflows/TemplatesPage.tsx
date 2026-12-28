@@ -5,6 +5,7 @@ import { Archive, BookOpen, Copy, Plus, Search, ShieldCheck, Video } from 'lucid
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import { hasCapability } from '../../shared/security/rbac';
 import { formatQuotedEtag, generateIdempotencyKey, type WorkflowTemplate } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
@@ -100,19 +101,48 @@ export const TemplatesPage: React.FC = () => {
     }
   }
 
+  const publishedVersionOptions = React.useMemo(() => {
+    const items = workflowsQuery.data?.items ?? [];
+    return items
+      .filter((w) => w.status !== 'archived')
+      .flatMap((w) => {
+        if (w.published_versions && w.published_versions.length > 0) {
+          return w.published_versions.map((pv) => ({
+            value: pv.id,
+            label: `${w.name} · v${pv.version}`,
+          }));
+        }
+        if (w.latest_version_id && w.published_version_number && w.latest_version_number === w.published_version_number) {
+          return [{ value: w.latest_version_id, label: `${w.name} · v${w.published_version_number}` }];
+        }
+        return [];
+      });
+  }, [workflowsQuery.data]);
+
   async function handleCreateTemplate(e: React.FormEvent) {
     e.preventDefault();
-    if (!activeWorkspaceId || !tplName.trim()) return;
-    const wfList = workflowsQuery.data?.items ?? [];
-    const chosenWf = wfList.find((w) => w.id === tplWorkflowId) ?? wfList[0];
-    if (!chosenWf?.latest_version_id) return;
+    if (!activeWorkspaceId) return;
+    if (!tplName.trim()) {
+      setActionProblem(inputProblem('Enter a template name.'));
+      return;
+    }
+    const chosenVerId =
+      publishedVersionOptions.find((opt) => opt.value === tplWorkflowId)?.value ??
+      publishedVersionOptions[0]?.value ??
+      '';
+    if (!chosenVerId) {
+      setActionProblem(
+        inputProblem('Templates must reference a published workflow version. Publish a workflow version first.'),
+      );
+      return;
+    }
     setBusy(true);
     setActionProblem(null);
     try {
       await apiClient.createTemplate(
         activeWorkspaceId,
         {
-          workflow_version_id: chosenWf.latest_version_id,
+          workflow_version_id: chosenVerId,
           name: tplName.trim(),
           category: tplCategory,
           description: tplDesc.trim() || 'Reviewed workspace workflow pattern.',
@@ -429,7 +459,28 @@ export const TemplatesPage: React.FC = () => {
       </div>
 
       <Modal open={createOpen} onClose={() => setCreateOpen(false)} title="Save workspace template">
-        <form onSubmit={(e) => void handleCreateTemplate(e)} className="space-y-4">
+        <form onSubmit={(e) => void handleCreateTemplate(e)} noValidate className="space-y-4">
+          {isApiError(actionProblem) && <InlineProblem problem={actionProblem.problem} />}
+          {!workflowsQuery.isLoading && publishedVersionOptions.length === 0 && (
+            <Banner
+              tone="warning"
+              title="Published workflow version required"
+              body="Only immutable published workflow versions can be shared as templates."
+              action={
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  type="button"
+                  onClick={() => {
+                    setCreateOpen(false);
+                    navigate('/workflows');
+                  }}
+                >
+                  Open workflows
+                </Button>
+              }
+            />
+          )}
           <Input
             label="Template name"
             required
@@ -449,13 +500,18 @@ export const TemplatesPage: React.FC = () => {
             ]}
           />
           <Select
-            label="Source workflow"
-            value={tplWorkflowId || workflowsQuery.data?.items[0]?.id || ''}
+            label="Published workflow version"
+            value={
+              publishedVersionOptions.find((opt) => opt.value === tplWorkflowId)?.value ??
+              publishedVersionOptions[0]?.value ??
+              ''
+            }
             onChange={(e) => setTplWorkflowId(e.target.value)}
-            options={(workflowsQuery.data?.items ?? []).map((w) => ({
-              value: w.id,
-              label: `${w.name} (v${w.latest_version_number})`,
-            }))}
+            options={
+              publishedVersionOptions.length > 0
+                ? publishedVersionOptions
+                : [{ value: '', label: 'No published workflow versions available' }]
+            }
           />
           <Textarea
             label="Description"

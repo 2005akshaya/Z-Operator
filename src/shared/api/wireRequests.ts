@@ -47,8 +47,19 @@ export function goalBody(p: UpdateGoalPayload) {
   };
 }
 
+function validateZone(zone: string | undefined) {
+  if (!zone) return;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: zone }).format(0);
+  } catch {
+    throw inputProblem(`"${zone}" is not a valid IANA timezone (for example: Asia/Kolkata or UTC).`);
+  }
+}
+
 // Resolve the chosen wall clock in the schedule timezone, including non-hour offsets.
 function dueAt(day: string, time: string, zone: string) {
+  validateZone(zone);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) throw inputProblem('Enter a date in YYYY-MM-DD format.');
   const clock = new Intl.DateTimeFormat('sv-SE', {
     timeZone: zone,
     dateStyle: 'short',
@@ -68,28 +79,58 @@ function dueAt(day: string, time: string, zone: string) {
 // Send only the fields the user edited. The API replaces config as a whole.
 export function scheduleBody(p: UpdateSchedulePayload) {
   const original = p.source;
+  const effectiveZone = p.timezone ?? original?.timezone ?? 'UTC';
+  if (p.timezone !== undefined) validateZone(p.timezone);
+
   const changedTime = !original || (p.time_of_day !== undefined && p.time_of_day !== original.time_of_day);
-  const changedZone = p.timezone !== original?.timezone;
-  const changedEnd = p.end_date_label !== original?.end_date_label;
-  const rescheduleOnce = p.trigger_type === 'once' && (changedTime || changedZone || changedEnd);
-  const end = (changedEnd || rescheduleOnce) && p.end_date_label ? deadline(p.end_date_label) : undefined;
-  const time = changedTime || rescheduleOnce ? p.time_of_day : undefined;
+  const changedZone = p.timezone !== undefined && p.timezone !== original?.timezone;
+  const changedEnd = p.end_date_label !== undefined && p.end_date_label !== original?.end_date_label;
+  const changedRunDate = p.run_date !== undefined && p.run_date !== (original?.run_date_iso ?? undefined);
+  const rescheduleOnce = p.trigger_type === 'once' && (changedTime || changedZone || changedEnd || changedRunDate);
+  const end = (changedEnd || (!original && p.end_date_label)) && p.end_date_label ? deadline(p.end_date_label) : undefined;
+  const onceDay =
+    p.run_date?.trim() ||
+    (p.end_date_label ? p.end_date_label.split(' / ')[0].trim().slice(0, 10) : original?.run_date_iso ?? '');
+  const time = changedTime || rescheduleOnce ? (p.time_of_day ?? original?.time_of_day) : undefined;
   const parts = time?.match(/^([01]\d|2[0-3]):([0-5]\d)$/);
   if (p.trigger_type !== 'webhook' && time && !parts) throw inputProblem('Enter a time in HH:mm format.');
+
+  const nextDue =
+    p.trigger_type === 'once' && rescheduleOnce && onceDay && time
+      ? dueAt(onceDay, time, effectiveZone)
+      : undefined;
+
+  if (nextDue && Date.parse(nextDue) <= Date.now()) {
+    throw inputProblem('Choose a future run date and time for a one-time schedule.');
+  }
+  if (end && Date.parse(end) <= Date.now()) {
+    throw inputProblem('End date must be in the future.');
+  }
+  if (nextDue && end && Date.parse(end) < Date.parse(nextDue)) {
+    throw inputProblem('End date cannot be earlier than the scheduled run time.');
+  }
+  if (p.max_runs !== undefined && p.max_runs !== null && (!Number.isInteger(p.max_runs) || p.max_runs < 1 || p.max_runs > 10000)) {
+    throw inputProblem('Maximum runs must be an integer between 1 and 10,000.');
+  }
+
   return {
-    name: p.name,
+    name: p.name !== undefined && (!original || p.name !== original.name) ? p.name : undefined,
     timezone: changedZone ? p.timezone : undefined,
     end_at: changedEnd ? end : undefined,
-    max_runs: p.max_runs,
+    max_runs:
+      p.max_runs !== undefined && (!original || p.max_runs !== original.max_runs) ? p.max_runs : undefined,
     ...(p.workflow_version_id
       ? { workflow_version_id: p.workflow_version_id, employee_id: p.employee_id, trigger_type: p.trigger_type }
       : { enabled: p.enabled }),
-    expression: p.trigger_type === 'cron' && parts ? Number(parts[2]) + ' ' + Number(parts[1]) + ' * * *' : undefined,
-    next_due_at:
-      p.trigger_type === 'once' && end && time ? dueAt(end.slice(0, 10), time, p.timezone ?? 'UTC') : undefined,
-    config: p.misfire_policy && p.misfire_policy !== original?.misfire_policy
-      ? { ...original?.config, misfire_policy: p.misfire_policy === 'coalesce' ? 'coalesce_one' : 'skip' }
-      : undefined,
+    expression:
+      p.trigger_type === 'cron' && (changedTime || !original) && parts
+        ? Number(parts[2]) + ' ' + Number(parts[1]) + ' * * *'
+        : undefined,
+    next_due_at: nextDue,
+    config:
+      p.misfire_policy && p.misfire_policy !== original?.misfire_policy
+        ? { ...original?.config, misfire_policy: p.misfire_policy === 'coalesce' ? 'coalesce_one' : 'skip' }
+        : undefined,
   };
 }
 

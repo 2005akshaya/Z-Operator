@@ -288,7 +288,12 @@ export const CorrectionsPage: React.FC = () => {
         subtitle="Make a scoped improvement, not automatic learning."
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => navigate(`/runs/${effectiveRunId}/agents`)}>
+            <Button
+              variant="secondary"
+              disabled={!effectiveRunId}
+              disabledReason="Complete at least one run before inspecting specialist agent subtasks."
+              onClick={() => effectiveRunId && navigate(`/runs/${effectiveRunId}/agents`)}
+            >
               <GitBranch className="h-4 w-4" aria-hidden="true" />
               <span>Agent subtasks</span>
             </Button>
@@ -415,7 +420,7 @@ export const CorrectionsPage: React.FC = () => {
             <Select
               label="Source run"
               value={effectiveRunId}
-              disabled={!canCreateCorrection}
+              disabled={!canCreateCorrection || (!isPreviewMode && runs.length === 0)}
               onChange={(e) => setSelectedRunId(e.target.value)}
               options={
                 runs.length > 0
@@ -423,7 +428,9 @@ export const CorrectionsPage: React.FC = () => {
                       value: r.id,
                       label: `R-${r.id.slice(-4)} · ${r.task_title}`,
                     }))
-                  : [{ value: effectiveRunId, label: 'R-2408 · Pending CRM enquiries' }]
+                  : isPreviewMode
+                    ? [{ value: effectiveRunId, label: 'R-2408 · Pending CRM enquiries' }]
+                    : [{ value: '', label: 'No runs recorded in this workspace yet' }]
               }
             />
 

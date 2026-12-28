@@ -381,10 +381,12 @@ export const version = adapt(
         title: n.title ?? n.key,
         subtitle: n.subtitle ?? '',
         depends_on: n.depends_on ?? [],
+        site_id: typeof n.site_id === 'string' ? n.site_id : null,
         site_origin: n.site_origin ?? null,
         max_items: n.max_items ?? null,
         fields: n.fields ?? [],
         condition_expr: n.condition_expr ?? null,
+        branches: Array.isArray(n.branches) ? n.branches : undefined,
         wait_seconds: n.wait_seconds ?? null,
         output_format: n.output_format ?? null,
         risk: n.risk ?? 'unknown',
@@ -417,37 +419,95 @@ export const event = adapt(C.RecordingEventSchema, { target: dict, seq: num }, (
   target_summary: text(r.target),
   redacted: true,
 }));
+function formatWallInZone(iso: string | null | undefined, zone: string): { date: string; time: string } | null {
+  if (!iso) return null;
+  const ts = Date.parse(iso);
+  if (!Number.isFinite(ts)) return null;
+  try {
+    const shown = new Intl.DateTimeFormat('sv-SE', {
+      timeZone: zone,
+      dateStyle: 'short',
+      timeStyle: 'short',
+      hourCycle: 'h23',
+    }).format(ts);
+    const [date, time] = shown.split(' ');
+    if (date && time) return { date, time };
+  } catch {
+    // Fallback to UTC slice if timezone string is unrecognized
+  }
+  const utcIso = new Date(ts).toISOString();
+  return { date: utcIso.slice(0, 10), time: utcIso.slice(11, 16) };
+}
+
 export const schedule = adapt(
   C.ScheduleSchema,
-  { config: dict, enabled: z.boolean(), expression: str.nullish(), next_due_at: str.nullish() },
+  {
+    config: dict,
+    enabled: z.boolean(),
+    trigger_type: str,
+    timezone: str.nullish(),
+    expression: str.nullish(),
+    next_due_at: str.nullish(),
+    end_at: str.nullish(),
+    revision: str.optional(),
+  },
   (r) => {
+    const tz = r.timezone ?? 'UTC';
     const [minute, hour] = r.expression?.split(' ') ?? [];
+    const dueWall = formatWallInZone(r.next_due_at, tz);
+    const endWall = formatWallInZone(r.end_at, tz);
+    const isInitialOrStopped =
+      !r.enabled &&
+      (String(r.revision ?? '1') === '1' || (r.next_due_at == null && r.trigger_type !== 'webhook'));
     return {
       workflow_version_label: r.workflow_version_id,
-      trigger_label: r.expression ?? r.trigger_type,
+      trigger_label:
+        r.trigger_type === 'webhook'
+          ? 'Signed webhook trigger'
+          : r.trigger_type === 'once'
+            ? 'One-time bounded run'
+            : (r.expression ?? 'Recurring · daily'),
+      expression: r.expression ?? null,
       time_of_day:
         hour && minute
           ? hour.padStart(2, '0') + ':' + minute.padStart(2, '0')
-          : (r.next_due_at?.slice(11, 16) ?? 'On event'),
-      timezone: r.timezone ?? 'UTC',
-      next_due_label: r.next_due_at ?? '—',
-      end_date_label: r.end_at ?? '',
+          : r.trigger_type === 'webhook'
+            ? 'On event'
+            : (dueWall?.time ?? '09:00'),
+      timezone: tz,
+      run_date_iso: dueWall?.date ?? null,
+      next_due_at: r.next_due_at ?? null,
+      end_at: r.end_at ?? null,
+      next_due_label: dueWall
+        ? `${dueWall.date} ${dueWall.time} (${tz})`
+        : r.trigger_type === 'webhook'
+          ? (r.enabled ? 'On signed event' : 'Webhook disabled')
+          : '—',
+      end_date_label: endWall?.date ?? (typeof r.end_at === 'string' ? r.end_at : ''),
       max_runs: r.max_runs ?? null,
       runs_completed: typeof r.config.runs_completed === 'number' ? r.config.runs_completed : null,
       misfire_policy: r.config.misfire_policy === 'skip' ? 'skip' : 'coalesce',
       dst_policy: 'skip_nonexistent_first',
-      status: r.enabled ? 'enabled' : 'paused',
+      status: r.enabled ? 'enabled' : isInitialOrStopped ? 'disabled' : 'paused',
       webhook_key_version: 0,
     };
   },
 );
-export const occurrence = adapt(C.ScheduleOccurrenceSchema, { occurrence_key: str, due_at: str }, (r) => ({
-  scheduled_at_label: r.due_at,
-  run_id: null,
-  run_code: r.occurrence_key,
-  outcome: r.status,
-  reason: null,
-}));
+export const occurrence = adapt(
+  C.ScheduleOccurrenceSchema,
+  { occurrence_key: str, due_at: str, payload: dict.nullish() },
+  (r) => {
+    const runId = typeof r.payload?.run_id === 'string' ? r.payload.run_id : null;
+    const reason = typeof r.payload?.reason === 'string' ? r.payload.reason : null;
+    return {
+      scheduled_at_label: r.due_at,
+      run_id: runId,
+      run_code: runId ? `R-${runId.slice(-4).toUpperCase()}` : r.occurrence_key,
+      outcome: r.status,
+      reason,
+    };
+  },
+);
 export const webhook = adapt(C.ScheduleWebhookKeySchema, { signing_secret: str }, (r) => ({
   secret: r.signing_secret,
   signature_header: 'X-ZOperator-Signature',

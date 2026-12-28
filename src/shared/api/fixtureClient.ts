@@ -3087,7 +3087,18 @@ export class FixtureApiClient implements ApiClient {
     const route = `/api/v1/workspaces/${workspaceId}/workflows`;
     this.assertWorkspaceAccess(workspaceId, route);
     this.assertCapability('workflow.read', route);
-    let items = clone(this.workflowsByWs[workspaceId] ?? []);
+    let items = clone(this.workflowsByWs[workspaceId] ?? []).map((wf) => {
+      const vers = [...(this.workflowVersionsByWf[wf.id] ?? [])].sort((a, b) => b.version - a.version);
+      const pubVers = vers
+        .filter((v) => v.status === 'published')
+        .map((v) => ({ id: v.id, version: v.version }));
+      return {
+        ...wf,
+        published_version_id: pubVers[0]?.id ?? null,
+        published_version_number: pubVers[0]?.version ?? wf.published_version_number,
+        published_versions: pubVers,
+      };
+    });
     if (params?.status && params.status !== 'all') {
       items = items.filter((w) => w.status === params.status);
     }
@@ -3828,7 +3839,7 @@ export class FixtureApiClient implements ApiClient {
     this.assertWorkspaceAccess(workspaceId, route);
     this.assertCapability('schedule.manage', route);
 
-    if (payload.max_runs <= 0 || payload.max_runs > 100) {
+    if (payload.max_runs !== null && (payload.max_runs <= 0 || payload.max_runs > 100)) {
       throw makeProblem(
         422,
         'FINITE_LIMIT_REQUIRED',

@@ -304,6 +304,7 @@ export const WorkspacesPage: React.FC = () => {
         }
       >
         <form onSubmit={(e) => void handleCreate(e)} className="space-y-4">
+          {displayedProblem && <InlineProblem problem={displayedProblem} />}
           <TextField
             label="Workspace name"
             required
@@ -363,6 +364,7 @@ export const WorkspacesPage: React.FC = () => {
         }
       >
         <form onSubmit={(e) => void handleAcceptInvitation(e)} className="space-y-4">
+          {displayedProblem && <InlineProblem problem={displayedProblem} />}
           <TextField
             label="Invitation token"
             required
