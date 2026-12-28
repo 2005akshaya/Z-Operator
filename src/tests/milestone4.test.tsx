@@ -177,6 +177,8 @@ describe('Z-Operator Milestone 4 — Workflow Reuse & Intelligence (W01–W04, S
       expect(screen.getAllByText('CRM daily report').length).toBeGreaterThan(0);
       expect(screen.getByText('R-2402')).toBeInTheDocument();
       expect(screen.getByText('R-2387')).toBeInTheDocument();
+      expect(screen.getByText('Run status — running')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled();
     });
 
     // Dry-run test trigger

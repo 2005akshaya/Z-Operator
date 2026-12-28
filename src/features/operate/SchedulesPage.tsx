@@ -119,6 +119,15 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
     enabled: Boolean(activeWorkspaceId && activeSchedule?.id),
   });
 
+  const canReadRuns = hasCapability(capabilities, 'run.read');
+  const latestRunId = occurrencesQuery.data?.find((item) => item.outcome === 'dispatched' && item.run_id)?.run_id;
+  const latestRun = useQuery({
+    queryKey: ['run', activeWorkspaceId, latestRunId],
+    queryFn: ({ signal }) => apiClient.getRun(activeWorkspaceId!, latestRunId!, { signal }),
+    enabled: Boolean(activeWorkspaceId && canReadRuns && latestRunId),
+    retry: false,
+  });
+
   const currentForm = useMemo(() => {
     if (!activeSchedule) return null;
     if (editDraft && editDraft.id === activeSchedule.id) return editDraft;
@@ -531,10 +540,20 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
               </div>
 
               <div className="pt-2 space-y-3">
-                <h3 className="text-[15px] font-semibold text-[#14283C]">Recent occurrences</h3>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-[15px] font-semibold text-[#14283C]">Recent occurrences</h3>
+                  <Button size="sm" variant="secondary"
+                    disabled={occurrencesQuery.isFetching || latestRun.isFetching}
+                    onClick={() => {
+                      void schedulesQuery.refetch();
+                      void occurrencesQuery.refetch();
+                      if (canReadRuns && latestRunId) void latestRun.refetch();
+                    }}>Refresh status</Button>
+                </div>
+                {occurrencesQuery.isError && <p role="alert">Could not refresh occurrences. Try Refresh status again.</p>}
                 {occurrencesQuery.isLoading ? (
                   <SkeletonBlock className="h-32" />
-                ) : (occurrencesQuery.data ?? []).length === 0 ? (
+                ) : occurrencesQuery.isError && !occurrencesQuery.data ? null : (occurrencesQuery.data ?? []).length === 0 ? (
                   <p className="text-[13px] text-[#526779] py-3">
                     No occurrences recorded for this schedule yet. Use Dry-run test trigger to verify scope safely.
                   </p>
@@ -545,7 +564,7 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                         <tr className="border-b border-[#E6EEF2] bg-[#F8FAFC] text-[12px] font-semibold text-[#526779]">
                           <th className="px-3 py-2">Scheduled at</th>
                           <th className="px-3 py-2">Run</th>
-                          <th className="px-3 py-2">Outcome</th>
+                          <th className="px-3 py-2">Trigger status</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-[#E6EEF2] text-[13px]">
@@ -555,7 +574,7 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                               {occ.scheduled_at_label}
                             </td>
                             <td className="px-3 py-2.5 font-mono text-[#526779]">
-                              {occ.run_id ? (
+                              {occ.run_id && canReadRuns ? (
                                 <button
                                   type="button"
                                   onClick={() => navigate(`/history/${occ.run_id}`)}
@@ -583,6 +602,13 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                                   <span className="text-[11px] font-mono text-[#895213]">{occ.reason}</span>
                                 )}
                               </div>
+                              {canReadRuns && latestRunId && occ.run_id === latestRunId && (
+                                <p className="mt-1 text-[12px] font-medium">
+                                  {latestRun.isError ? 'Run status unavailable' : latestRun.data
+                                    ? 'Run status — ' + latestRun.data.status.replaceAll('_', ' ')
+                                    : 'Checking run status…'}
+                                </p>
+                              )}
                             </td>
                           </tr>
                         ))}
