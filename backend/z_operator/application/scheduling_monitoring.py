@@ -27,6 +27,7 @@ from sqlalchemy import Connection, text
 
 from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256
+from z_operator.application import public_page
 from z_operator.application.events import emit_run_event
 from z_operator.application.local_browser import PILOT_ORIGIN
 from z_operator.config import Settings, get_settings
@@ -244,7 +245,13 @@ def _enqueue_pinned_workflow_run(
         or not pilot_crm_graph(wf_nodes, pinned_site_ids[0])
     ):
         return None, None, "PILOT_CRM_SCOPE_UNSUPPORTED"
-    browser_mode = "cloud" if pilot_crm else "local"
+    public_read = public_page.ORIGIN in site_origins.values() and public_page.matches(wf_nodes, pinned_site_ids[0])
+    if public_read and (
+        not public_page.enabled(get_settings()) or len(site_origins) != 1
+        or occurrence_id is None or goal_id or employee_id or trigger_payload
+    ):
+        return None, None, "SCOPE_INVALIDATED"
+    browser_mode = "cloud" if pilot_crm or public_read else "local"
     if len(site_origins) != len(set(pinned_site_ids)):
         return None, None, "SCOPE_INVALIDATED"
 
@@ -419,6 +426,8 @@ def _enqueue_pinned_workflow_run(
         job_payload["occurrence_id"] = str(occurrence_id)
     if pilot_crm:
         job_payload["pilot_crm"] = True
+    if public_read:
+        job_payload["public_read"] = True
     if goal_id is not None:
         job_payload["goal_id"] = str(goal_id)
     job_row = (

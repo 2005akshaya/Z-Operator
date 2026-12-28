@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import Connection, text
 
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
+from z_operator.application import public_page
 from z_operator.application.events import emit_run_event
 from z_operator.application.fixture_write import execute_fixture_dispatch, prepare_fixture_approval
 from z_operator.application.fixture_write_browser import PAGE as FIXTURE_STATUS_PAGE
@@ -228,7 +229,8 @@ class WorkerEngine:
                 return execute_fixture_dispatch(self.db, job, self.worker_id, self.local_fixture_port, path)
             local_run: LocalFixtureRun | None = None
             hosted_crm = job.payload.get("pilot_crm") is True and pilot_crm_allowed(get_settings(), job.workspace_id)
-            if job.kind == "run.execute" and (self.local_fixture_port is not None or hosted_crm):
+            public_read = job.payload.get("public_read") is True and public_page.enabled(get_settings())
+            if job.kind == "run.execute" and (self.local_fixture_port is not None or hosted_crm or public_read):
                 local_run = LocalFixtureRun()
                 with self.db.worker_tx(workspace_id=job.workspace_id) as conn:
                     if self._local_browser_lease_seconds(conn, job) <= 0:
@@ -239,7 +241,9 @@ class WorkerEngine:
                     try:
                         # Chromium is never started while a database transaction is open.
                         bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
-                        if local_run.write_requested:
+                        if public_read:
+                            local_run.result = asyncio.run(public_page.read_page(bounded.timeout_seconds))
+                        elif local_run.write_requested:
                             status_path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                             status_path.parent.mkdir(parents=True, exist_ok=True)
                             local_run.observed_status = asyncio.run(browser_fixture_status(
@@ -838,7 +842,8 @@ class WorkerEngine:
 
         adapter_id = ADAPTER_ID
         if local_run is not None:
-            hosted = job.payload.get("pilot_crm") is True
+            public_read = job.payload.get("public_read") is True
+            hosted = job.payload.get("pilot_crm") is True or public_read
             adapter_id = "hosted_chromium_packaged_crm_v1" if hosted else LOCAL_BROWSER_ADAPTER_ID
             port = self.local_fixture_port
             site = active_site_rows[0]
@@ -858,7 +863,20 @@ class WorkerEngine:
             required_actions = {"observe", "select", "submit"} if write_requested else {"navigate", "observe", "read", "extract"}
             if write_requested:
                 allowed_actions = {"submit"}
-            if hosted:
+            if public_read:
+                port = 0
+                adapter_id = "hosted_chromium_public_page_v1"
+                valid_target = (
+                    public_page.enabled(get_settings()) and rrow["browser_mode"] == "cloud"
+                    and rrow["kind"] == "real" and rrow["occurrence_id"] is not None
+                    and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
+                    and origin == public_page.ORIGIN and public_page.matches(nodes_list, pinned_site_ids[0])
+                    and [f.get("key") for f in output_spec.get("fields", [])] == public_page.FIELDS
+                    and not filters and "verify" not in denied_actions and max_items >= 1
+                    and bool({"/", "/auth/login"}.intersection(restrictions.get("allowed_paths") or []))
+                    and min(int(limits.get("max_pages", 1)), int(restrictions.get("max_pages", 1))) >= 1
+                )
+            elif hosted:
                 port = 0
                 valid_target = (
                     pilot_crm_allowed(get_settings(), ws_id) and rrow["browser_mode"] == "cloud"
@@ -903,9 +921,9 @@ class WorkerEngine:
             if (local_run.scope != next_scope or local_run.write_requested != write_requested
                 or (local_run.observed_status is None if write_requested else local_run.result is None)):
                 diag = (
-                    f"The local fixture browser failed or its permitted scope changed ({local_run.error_detail})."
+                    f"The browser failed or its permitted scope changed ({local_run.error_detail})."
                     if local_run.error_detail
-                    else "The local fixture browser failed or its permitted scope changed."
+                    else "The browser failed or its permitted scope changed."
                 )
                 self._block_run(
                     conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),

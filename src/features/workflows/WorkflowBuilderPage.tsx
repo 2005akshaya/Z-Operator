@@ -215,17 +215,32 @@ export const WorkflowBuilderPage: React.FC = () => {
     });
   }
 
-  async function handleInitializeFirstDraft() {
+  async function handleInitializeFirstDraft(monitor = false) {
     if (!activeWorkspaceId || !id || !canWrite || busy) return;
     setBusy(true);
     setActionProblem(null);
     try {
       const siteOrigin = defaultSite?.origin ?? workflowQuery.data?.site_origin ?? (isPreviewMode ? 'crm.example.test' : null);
+      const origin = window.location.origin;
+      const monitorFields = ['title', 'headings', 'links'];
+      const site = monitor ? enabledSites.find(s => s.origin === origin) ?? await apiClient.createSite(
+        activeWorkspaceId, {
+          origin, label: 'Public sign-in page', capabilities: ['navigate', 'observe', 'read', 'extract', 'verify'],
+          restrictions: {allowed_paths: ['/auth/login']},
+        }, {idempotencyKey: generateIdempotencyKey()},
+      ) : null;
+      if (site) await sitesQuery.refetch();
       const created = await apiClient.createWorkflowVersion(
         activeWorkspaceId,
         id,
         {
-          nodes: siteOrigin
+          nodes: site ? (['navigate', 'extract', 'verify'] as const).map((kind, i) => ({
+            key: kind, kind, title: ['Open sign-in page', 'Read title, headings and links', 'Verify results'][i],
+            subtitle: origin + '/auth/login', depends_on: i ? [i === 1 ? 'navigate' : 'extract'] : [],
+            site_id: site.id, site_origin: origin, max_items: i === 1 ? 1 : null,
+            fields: i ? monitorFields : [], condition_expr: null, wait_seconds: null,
+            output_format: null, risk: 'read' as const,
+          })) : siteOrigin
             ? [
                 {
                   key: 'step_navigate_1',
@@ -245,7 +260,7 @@ export const WorkflowBuilderPage: React.FC = () => {
               ]
             : [],
           input_fields: [],
-          output_fields: ['enquiry_id', 'status'],
+          output_fields: site ? monitorFields : ['enquiry_id', 'status'],
         },
         { idempotencyKey: generateIdempotencyKey() },
       );
@@ -627,9 +642,16 @@ export const WorkflowBuilderPage: React.FC = () => {
           body="Create editable Draft version 1 to start configuring bounded DAG steps, input parameters, and output fields."
           action={
             canWrite ? (
-              <Button size="sm" variant="primary" loading={busy} onClick={() => void handleInitializeFirstDraft()}>
-                Initialize Draft v1
-              </Button>
+              <div className="flex flex-wrap gap-2">
+                <Button size="sm" variant="primary" loading={busy} onClick={() => void handleInitializeFirstDraft()}>
+                  Initialize Draft v1
+                </Button>
+                {!isPreviewMode && window.location.origin === 'https://z-operator-pilot-c9bh.onrender.com' && (
+                  <Button size="sm" loading={busy} onClick={() => void handleInitializeFirstDraft(true)}>
+                    Add site and draft cloud sign-in page check
+                  </Button>
+                )}
+              </div>
             ) : undefined
           }
         />
