@@ -16,7 +16,8 @@ from z_operator.infrastructure.storage import SupabaseArtifactStore
 
 @pytest.mark.skipif(os.getenv("ZO_D2_STORAGE_SMOKE") != "true", reason="opt-in private pilot storage round trip")
 def test_private_pilot_storage(test_settings: Settings) -> None:
-    values = dotenv_values(Path(__file__).resolve().parents[1] / ".env.hosted.local", interpolate=False)
+    default_env = Path(__file__).resolve().parents[1] / ".env.hosted.local"
+    values = dotenv_values(Path(os.environ.get("ZO_D2_STORAGE_ENV", str(default_env))), interpolate=False)
     base = "https://xxefcbvepqmnzwqxvlae.supabase.co"
     bucket = "z-operator-artifacts"
     if (values.get("ZO_SUPABASE_PROJECT_URL") or "").rstrip("/") != base or values.get("ZO_SUPABASE_STORAGE_BUCKET") != bucket:
