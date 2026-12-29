@@ -320,8 +320,10 @@ export const ConfirmDialog = ConfirmationDialog;
 
 // --- Toast Notifications ---
 
-export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [toasts, setToasts] = useState<ToastItem[]>([]);
+export const ToastProvider: React.FC<{ children: React.ReactNode; accountId?: string }> = ({ children, accountId }) => {
+  // An old request can finish after a cross-tab sign-in, even for the same account.
+  const scope = React.useMemo(() => Symbol(accountId), [accountId]);
+  const [toasts, setToasts] = useState<(ToastItem & { scope: symbol })[]>([]);
   const timers = React.useRef(new Map<string, ReturnType<typeof setTimeout>>());
 
   useEffect(() => {
@@ -340,9 +342,9 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const pushToast = useCallback((toast: Omit<ToastItem, 'id'>) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev, { ...toast, id }]);
+    setToasts((prev) => [...prev, { ...toast, id, scope }]);
     timers.current.set(id, setTimeout(() => dismiss(id), 4500));
-  }, [dismiss]);
+  }, [dismiss, scope]);
 
   const iconMap = {
     info: <Info className="h-4 w-4 text-[#245B9B] shrink-0 mt-0.5" />,
@@ -359,7 +361,7 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         aria-atomic="true"
         className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 w-full max-w-sm pointer-events-none px-4 sm:px-0"
       >
-        {toasts.map((t) => (
+        {toasts.filter(t => t.scope === scope).map((t) => (
           <div
             key={t.id}
             className="pointer-events-auto flex items-start gap-2.5 rounded-[12px] border border-[#D9E3E9] bg-white p-3.5 shadow-lg"

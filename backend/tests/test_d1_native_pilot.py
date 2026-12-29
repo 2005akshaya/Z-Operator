@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import shutil
 import sys
 from pathlib import Path
 from uuid import uuid4
@@ -23,13 +24,25 @@ def test_native_browser_pair_status_and_revocation(
 ) -> None:
     import winreg
 
-    from companion.installer import HOST_NAME, install_per_user_host, uninstall_per_user_host
+    from companion import installer
+    from companion.installer import install_per_user_host, uninstall_per_user_host
     from companion.keystore import CompanionIdentity, ProtectedKeyStore
 
     from test_b4_guarded_execution import _bootstrap_b4_workspace_with_approver
 
     playwright = pytest.importorskip("playwright.async_api")
-    keys = [rf"Software\{vendor}\NativeMessagingHosts\{HOST_NAME}" for vendor in (r"Google\Chrome", r"Microsoft\Edge")]
+    # Use a unique registration and a disposable extension copy. Never replace a paired host.
+    original = installer.HOST_NAME
+    test_host = f"{original}.qa_{uuid4().hex}"
+    monkeypatch.setattr(installer, "HOST_NAME", test_host)
+    ext_dir = tmp_path / "extension"
+    shutil.copytree(ROOT / "apps" / "extension", ext_dir)
+    for script in ("background.js", "popup.js"):
+        path = ext_dir / script
+        source = path.read_text(encoding="utf-8")
+        assert f"'{original}'" in source
+        path.write_text(source.replace(original, test_host), encoding="utf-8")
+    keys = [rf"Software\{vendor}\NativeMessagingHosts\{test_host}" for vendor in (r"Google\Chrome", r"Microsoft\Edge")]
     for name in keys:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, name):
@@ -43,7 +56,6 @@ def test_native_browser_pair_status_and_revocation(
     monkeypatch.setenv("ZO_NATIVE_KEYSTORE_PATH", str(store_path))
     key_store = ProtectedKeyStore(store_path)
     manifest = tmp_path / "native-host.json"
-    ext_dir = ROOT / "apps" / "extension"
     base = f"/api/v1/workspaces/{ws_id}"
 
     def headers() -> dict[str, str]:
@@ -87,6 +99,8 @@ def test_native_browser_pair_status_and_revocation(
                         await playwright.expect(page.locator("#host-badge")).to_have_text("Companion connected", timeout=10000)
                     except AssertionError as exc:
                         raise AssertionError(await page.locator("#status-msg").inner_text()) from exc
+                    await page.get_by_text("Workspace pairing and recording", exact=True).click()
+                    await playwright.expect(page.locator("#dev-id")).to_be_visible()
                     await playwright.expect(page.locator("#dev-id")).to_have_text(data["fingerprint"])
                     revoked = await asyncio.to_thread(owner.delete, f"{base}/devices/{token['device_id']}", headers=headers())
                     assert revoked.status_code == 204

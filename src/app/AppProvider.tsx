@@ -721,7 +721,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
 
   return (
     <QueryClientProvider client={queryClient}>
-      <ToastProvider>
+      <ToastProvider accountId={user?.id}>
         <AppContext.Provider value={value}>{children}</AppContext.Provider>
       </ToastProvider>
     </QueryClientProvider>
