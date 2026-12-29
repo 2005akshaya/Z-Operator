@@ -75,6 +75,21 @@ export function validateEmailAddress(rawEmail: string, allowPreviewTestDomain = 
   return undefined;
 }
 
+export function workspaceInvitationToken(input: string): string | null {
+  const value = input.trim();
+  if (!value || /^[A-Za-z0-9_-]+$/.test(value)) return value;
+  try {
+    const url = new URL(value);
+    if (url.origin !== window.location.origin || url.username || url.password ||
+        url.pathname !== '/workspaces' || url.search) return null;
+    const params = new URLSearchParams(url.hash.slice(1));
+    const token = params.get('invite');
+    return params.size === 1 && token && /^[A-Za-z0-9_-]+$/.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Validates single-use reset / verification / invitation tokens.
  */

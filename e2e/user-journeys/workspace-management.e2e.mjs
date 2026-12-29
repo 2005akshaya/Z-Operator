@@ -88,7 +88,8 @@ async function main() {
     // 5. Peer accepts invitation via /workspaces "Accept invitation" UI modal
     await peerPage.getByRole('button', { name: 'Accept invitation' }).first().click();
     const accDlg = peerPage.getByRole('dialog');
-    await accDlg.getByLabel('Invitation token').fill(rawInviteToken);
+    const inviteLink = webOrigin + '/workspaces#invite=' + encodeURIComponent(rawInviteToken);
+    await accDlg.getByLabel('Invitation token').fill(inviteLink);
     await accDlg.getByRole('button', { name: 'Join workspace' }).click();
     await peerPage.waitForURL(/\/dashboard/, { timeout: 15_000 });
 

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Building2, CheckCircle2, KeyRound, Plus, ShieldAlert } from 'lucide-react';
-import { validateSecurityToken } from './authValidation';
+import { validateSecurityToken, workspaceInvitationToken } from './authValidation';
 import { useApp } from '../../app/appContext';
 import { isApiError } from '../../shared/api/client';
 import { generateIdempotencyKey, type Problem, type Workspace } from '../../shared/types/contracts';
@@ -107,7 +107,12 @@ export const WorkspacesPage: React.FC = () => {
     e.preventDefault();
     setProblem(null);
     clearLastAuthProblem();
-    const tokenErr = validateSecurityToken(inviteToken, {
+    const token = workspaceInvitationToken(inviteToken);
+    if (token === null) {
+      setInviteTokenError('Paste the full invitation link from this site or just the invitation token.');
+      return;
+    }
+    const tokenErr = validateSecurityToken(token, {
       allowPreviewShortcuts: isPreviewMode,
       label: 'invitation token',
     });
@@ -118,7 +123,7 @@ export const WorkspacesPage: React.FC = () => {
     setInviteTokenError(undefined);
     setAcceptingInvite(true);
     try {
-      const member = await apiClient.acceptInvitation(inviteToken.trim());
+      const member = await apiClient.acceptInvitation(token);
       const updatedList = await refreshWorkspaces();
       const joinedWs =
         updatedList.find((w) => w.id === member.workspace_id) ??
@@ -181,7 +186,7 @@ export const WorkspacesPage: React.FC = () => {
         }
       />
 
-      {displayedProblem && (
+      {displayedProblem && !inviteModalOpen && (
         <div className="mb-5">
           <InlineProblem problem={displayedProblem} />
         </div>
@@ -346,7 +351,7 @@ export const WorkspacesPage: React.FC = () => {
         open={inviteModalOpen}
         onClose={() => setInviteModalOpen(false)}
         title="Accept workspace invitation"
-        description="Paste the single-use invitation token issued for your account."
+        description="Sign in with the invited email address and paste your single-use invitation link or token."
         footer={
           <>
             <Button
@@ -370,14 +375,15 @@ export const WorkspacesPage: React.FC = () => {
         <form onSubmit={(e) => void handleAcceptInvitation(e)} className="space-y-4">
           {displayedProblem && <InlineProblem problem={displayedProblem} />}
           <TextField
-            label="Invitation token"
+            label="Invitation token or link"
             required
             value={inviteToken}
             onChange={(e) => {
               setInviteToken(e.target.value);
+              setProblem(null);
               setInviteTokenError(undefined);
             }}
-            placeholder="Paste workspace invitation token"
+            placeholder="Paste invitation link or token"
             error={inviteTokenError}
           />
         </form>
