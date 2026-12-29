@@ -7,10 +7,10 @@ const key = 'formTaskStatus';
 function update(next) {
   state = next;
   // Losing a receipt during submission must never be presented as a safe retry.
-  const saved = ['review', 'navigating', 'filling', 'starting'].includes(next.state)
+  const saved = ['login', 'handoff', 'review', 'navigating', 'filling', 'starting'].includes(next.state)
     ? 'interrupted' : next.state === 'submitting' ? 'unknown' : next.state;
   void chrome.storage.local.set({[key]: saved});
-  const badge = {review: '?', confirmed: 'OK', blocked: '!', unknown: '!', cancelled: ''};
+  const badge = {login: 'ID', handoff: '?', review: '?', confirmed: 'OK', blocked: '!', unknown: '!', cancelled: ''};
   void chrome.action.setBadgeText({text: badge[next.state] ?? '…'});
 }
 
@@ -35,7 +35,12 @@ function start(msg) {
   });
   port.onMessage.addListener(next => {
     if (host !== port) return;
-    if (next.state === 'review') {
+    if (next.state === 'login') {
+      clearTimeout(timer);
+      timer = setTimeout(() => finish({state:'cancelled'}), 180000);
+      update(next);
+    } else if (next.state === 'handoff') update(next);
+    else if (next.state === 'review') {
       clearTimeout(timer);
       timer = setTimeout(() => finish({state: 'cancelled'}), 120000);
       update(next);
@@ -52,7 +57,12 @@ export async function taskMessage(msg, sender) {
     const last = await chrome.storage.local.get(key);
     if (state.state === 'idle' && last[key]) state = {state: last[key]};
   }
-  if (msg.type === 'task.start.v2') {
+  if (msg.type === 'task.resume.v3' && state.state === 'handoff') {
+    clearTimeout(timer);
+    timer = setTimeout(() => finish({state:'blocked', reason:'Task timed out.'}), 110000);
+    update({state:'navigating'});
+    host.postMessage({type:'task.resume.v3'});
+  } else if (msg.type === 'task.start.v2' || msg.type === 'task.start.v3') {
     const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
     if (!tab?.url || new URL(tab.url).origin !== msg.origin || !msg.origin.startsWith('https://'))
       return {state:'blocked', reason:'Reopen on the authorized HTTPS site.'};

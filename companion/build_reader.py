@@ -9,7 +9,7 @@ def build(root: Path, target: Path) -> None:
         for name in ("manifest.json", "background.js", "content.js", "popup.html", "popup.js",
                      "popup.css", "reader.js", "sanitizer.js", "tasks.js", "task_worker.js"):
             bundle.write(root / "apps" / "extension" / name, "extension/" + name)
-        for name in ("device_planner.py", "setup_planner.py", "form_task.py", "form_transport.py"):
+        for name in ("device_planner.py", "setup_planner.py", "form_task.py", "form_transport.py", "task_plan.py"):
             bundle.write(root / "companion" / name, name)
         bundle.writestr("planner.cmd", r"""@echo off
 if exist "%~dp0.runtime\Scripts\python.exe" (
@@ -22,7 +22,7 @@ if exist "%~dp0.runtime\Scripts\python.exe" (
 cd /d "%~dp0"
 py -3.12 -I -m venv .runtime || goto failed
 .runtime\Scripts\python.exe -I -m pip install playwright==1.58.0 || goto failed
-.runtime\Scripts\python.exe -I -m playwright install chromium --only-shell || goto failed
+.runtime\Scripts\python.exe -I -m playwright install chromium || goto failed
 echo Browser installed.
 pause
 exit /b 0
@@ -33,7 +33,7 @@ exit /b 1
 """.replace("\n", "\r\n"))
         for name, flag in (("setup", ""), ("remove", " --remove")):
             bundle.writestr(name + ".cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py"' + flag + '\r\npause\r\n')
-        bundle.writestr("README.txt", """Z-Operator local companion 0.3
+        bundle.writestr("README.txt", """Z-Operator local companion 0.4
 1. Extract this folder to a permanent location. Use Chrome or Edge on desktop.
 2. Open chrome://extensions or edge://extensions. Enable developer mode and select Load unpacked.
    Select the extension folder. Pin the extension and open an authorized HTTPS page.
@@ -50,7 +50,16 @@ exit /b 1
 6. Personal form tasks on Windows require Python 3.12. Run install-browser.cmd (downloads Playwright
    and Chromium) and setup.cmd once. Ollama is optional. Open the authorized site and the popup.
    Use the Background form task example with exact paths, visible labels and expected success heading.
-   Use public, non-sensitive values only. The task uses fresh Chromium without cookies or scripts.
+   Use non-sensitive values only. A fresh isolated Chromium starts for each run.
+   Draft steps with AI uses local Qwen. Example goal
+   Start at / and follow /feedback. Set Topic to Design. Expect Feedback received.
+   Check paths, labels and values before proceeding. Only trusted sites should run scripts.
+   For dynamic fields enable same-site scripts. Only inline and same-origin simple .js paths load.
+   For sign-in enter the login path separately. Use a simple HTML login that posts to the same
+   path without redirects or scripts. The local companion forwards the form to that site over TLS.
+   It keeps session cookies in memory for that run. Do not put credentials in the AI or task fields.
+   Check the login result in Chromium and resume from the popup within three minutes.
+   OAuth, MFA flows, third-party scripts, fetch/XHR apps and sensitive submissions are unsupported.
    Keep Chrome/Edge running. Reopen the popup within two minutes to approve or cancel the exact POST.
    Only a direct HTML response containing the expected heading confirms success. If unknown, inspect
    the site manually. No retries. This feature does not run workspace jobs or use a signed-in profile.

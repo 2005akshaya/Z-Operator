@@ -55,11 +55,38 @@ class Run:
         self.target = None
         self.failure = None
         self.run_id = secrets.token_hex(16)
+        self.dynamic = False
+        self.login = None
+        self.signed_in = False
 
     def intercept(self, route):
         request = route.request
         try:
-            if not request.is_navigation_request() or request.frame != self.page.main_frame or not self.target:
+            if request.frame != self.page.main_frame:
+                route.abort()
+                return
+            if self.login and request.is_navigation_request() and request.method == "POST" and (
+                request.url == self.site.origin + self.login and not self.target
+            ):
+                # The user submits the isolated login form. Forward the opaque body once,
+                # only to the approved login path. No parsing, logging or planner access.
+                path, self.login = self.login, None
+                require(request.headers.get("content-type") == "application/x-www-form-urlencoded",
+                        "Unsupported sign-in form.")
+                html = self.site.fetch(path, request.post_data_buffer)
+                route.fulfill(body=html, headers={"Content-Type": "text/html; charset=utf-8",
+                              "Content-Security-Policy": "default-src 'none'; form-action 'none'; base-uri 'none'"})
+                self.signed_in = True
+                return
+            if (self.dynamic and not self.login and self.scripts_left and request.resource_type == "script"
+                    and request.method == "GET" and request.url.startswith(self.site.origin + "/")):
+                path = request.url[len(self.site.origin):]
+                require(re.fullmatch(r"/[a-zA-Z0-9/_-]+[.]js", path) and self.scripts_left > 0,
+                        "Unsupported script path.")
+                self.scripts_left -= 1
+                route.fulfill(body=self.site.fetch(path, script=True), content_type="application/javascript")
+                return
+            if not request.is_navigation_request() or not self.target:
                 route.abort()
                 return
             method, path = self.target
@@ -79,9 +106,12 @@ class Run:
                 self.notify({"state": "submitting"})
                 self.sent = True
             html = self.site.fetch(path, data)
+            policy = ("default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
+                      "form-action 'self'; frame-ancestors 'none'; ")
+            if self.dynamic and not self.login and method == "GET":
+                policy += "script-src 'self' 'unsafe-inline'; "
             route.fulfill(body=html, headers={"Content-Type": "text/html; charset=utf-8",
-                          "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; "
-                          "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"})
+                          "Content-Security-Policy": policy})
         except Exception:
             self.failure = "Site response or request was outside the approved scope."
             route.abort()
@@ -129,8 +159,15 @@ class Run:
         return button, action, payload
 
     def execute(self, msg, site_factory=Site):
-        require(set(msg) == {"type", "origin", "instructions", "confirmation"}
-                and msg["type"] == "task.start.v2", "Invalid task.")
+        self.dynamic = msg.get("type") == "task.start.v3"
+        keys = {"type", "origin", "instructions", "confirmation"}
+        if self.dynamic:
+            keys.add("login")
+            self.login = msg["login"]
+            require(isinstance(self.login, str) and (not self.login or (
+                re.fullmatch(PATH, self.login) and "//" not in self.login)), "Use a same-site login path.")
+        require(set(msg) == keys and (self.dynamic or msg["type"] == "task.start.v2"), "Invalid task.")
+        self.scripts_left = 16
         paths, fields = parse(msg["instructions"])
         expected = msg["confirmation"]
         require(isinstance(expected, str) and 1 <= len(expected) <= 100 and expected.isprintable(),
@@ -138,15 +175,35 @@ class Run:
         self.site = site_factory(msg["origin"])
         self.notify({"state": "navigating"})
         with sync_playwright() as pw:
-            browser = pw.chromium.launch(headless=True)
-            context = browser.new_context(java_script_enabled=False, service_workers="block", accept_downloads=False)
+            browser = pw.chromium.launch(headless=not bool(self.login), chromium_sandbox=self.dynamic)
+            context = browser.new_context(java_script_enabled=self.dynamic, service_workers="block", accept_downloads=False)
+            context.route_web_socket("**/*", lambda ws: ws.close())
             self.page = page = context.new_page()
             page.set_default_timeout(12000)
             context.route("**/*", self.intercept)
+            if self.login:
+                self.site.interactive()
+                self.target = ("GET", self.login)
+                page.goto(self.site.origin + self.login)
+                require(not self.failure and not self.target, "Unable to open the requested login page.")
+                self.notify({"state": "login"})
+                end = time.monotonic() + 180
+                while not self.signed_in and time.monotonic() < end and not self.failure:
+                    page.wait_for_timeout(200)
+                require(self.signed_in and not self.failure, "Sign-in stopped or timed out.")
+                self.notify({"state": "handoff"})
+                if self.decide() != {"type": "task.resume.v3"} or time.monotonic() >= end:
+                    return {"state": "cancelled"}
+                page.close()
+                self.page = page = context.new_page()
+                page.set_default_timeout(12000)
+                self.notify({"state": "navigating"})
             for i, path in enumerate(paths):
                 self.target = ("GET", path)
                 if i:
                     link = page.locator(f'a[href="{path}"]:visible')
+                    if self.dynamic:
+                        link.first.wait_for(state="visible")
                     require(link.count() == 1 and not link.get_attribute("target")
                             and link.get_attribute("download") is None, "Expected one same-page link to the requested path.")
                     link.click()
@@ -155,6 +212,10 @@ class Run:
                 require(page.url == self.site.origin + path and not self.target and not self.failure,
                         "Navigation could not be confirmed.")
             self.notify({"state": "filling"})
+            if self.dynamic:
+                for label in fields:
+                    page.get_by_label(label, exact=True).first.wait_for(state="visible")
+            self.scripts_left = 0
             button, action, payload = self.inspect(fields)
             self.proposal = {"run": self.run_id, "origin": self.site.origin, "pages": paths,
                              "fields": fields, "payload": payload, "post": action,
@@ -168,6 +229,9 @@ class Run:
             self.grant = key
             self.deadline = time.monotonic() + 15
             self.target = ("POST", action)
+            require(page.url == self.site.origin + paths[-1] and not self.failure
+                    and button.inner_text()[:120] == self.proposal["button"]
+                    and page.locator("form").get_attribute("action") == action, "Form changed during review.")
             button.click()
             require(self.sent and not self.failure and page.url == self.site.origin + action,
                     "Submission could not be verified.")

@@ -225,7 +225,7 @@ export const WorkflowBuilderPage: React.FC = () => {
       const monitorFields = ['title', 'headings', 'links'];
       const site = monitor ? enabledSites.find(s => s.origin === origin) ?? await apiClient.createSite(
         activeWorkspaceId, {
-          origin, label: 'Public sign-in page', capabilities: ['navigate', 'observe', 'read', 'extract', 'verify'],
+          origin, label: 'Public sign-in page', capabilities: ['navigate', 'observe', 'read', 'extract'],
           restrictions: {allowed_paths: ['/auth/login']},
         }, {idempotencyKey: generateIdempotencyKey()},
       ) : null;

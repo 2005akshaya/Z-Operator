@@ -15,7 +15,16 @@
       <details id="task">
         <summary>Background form task</summary>
         <p id="task-origin"></p>
-        <p>Personal tasks only. Use authorized public pages with one plain HTML form. No login, secrets, payments or scripts. Use exact field labels. Enter one step per line.</p>
+        <p>Use a site you trust and have permission to automate. Never put passwords, private data or payments in instructions.</p>
+        <label for="natural">Describe the task for local Qwen</label>
+        <textarea id="natural" rows="4" maxlength="900" placeholder="Start at / and follow /feedback. Set Topic to Design. Expect Feedback received."></textarea>
+        <button id="draft-task" class="secondary">Draft steps with AI</button>
+        <p id="draft-result" role="status"></p>
+        <label><input type="checkbox" id="dynamic"> Allow same-site scripts for dynamic fields</label>
+        <p>Only enable on a trusted site. Scripts can see what you fill. Background API calls are blocked.</p>
+        <label for="login-path">Optional manual sign-in path (requires dynamic mode)</label>
+        <input id="login-path" placeholder="/login" maxlength="160" disabled>
+        <p>Sign in yourself in the new browser window. Use a direct same-path login form without redirects. Return here to resume.</p>
         <label for="steps">Instructions</label>
         <textarea id="steps" rows="5" maxlength="1800" placeholder="Open /&#10;Follow /feedback&#10;Fill Topic = Design&#10;Fill Comment = Easy to use"></textarea>
         <label for="expected">Expected success heading</label>
@@ -24,6 +33,7 @@
         <button id="start-task">Navigate and fill</button>
         <p role="status" id="progress"></p>
         <pre hidden id="review"></pre>
+        <button hidden id="resume">Sign-in complete, resume task</button>
         <button hidden id="approve">Approve this POST once</button>
         <button hidden id="cancel" class="danger">Cancel task</button>
         <button hidden id="reconciled">I checked the site manually</button>

@@ -107,10 +107,15 @@ def receive():
 def main() -> None:
     try:
         msg = receive()
-        if isinstance(msg, dict) and msg.get("type") == "task.start.v2":
+        if isinstance(msg, dict) and msg.get("type") in {"task.start.v2", "task.start.v3", "task.plan.v3"}:
             from pathlib import Path
 
             sys.path.append(str(Path(__file__).resolve().parent))
+            if msg["type"] == "task.plan.v3":
+                from task_plan import draft
+
+                send(draft(msg))
+                return
             try:
                 from form_task import Run
             except ImportError:

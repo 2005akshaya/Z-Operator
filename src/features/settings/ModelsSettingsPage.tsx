@@ -196,7 +196,7 @@ export const ModelsSettingsPage: React.FC = () => {
               <li><a href="/z-operator-reader.zip" download className="underline">Download the companion</a> and extract the ZIP.</li>
               <li>In browser extensions, turn on developer mode. Choose Load unpacked and select the extension folder.</li>
               <li>Open the extension on a page you can read. Choose fields and click Read selected fields.</li>
-              <li>For personal form tasks on Windows, install Python 3.12, run install-browser.cmd and register the extension ID with setup.cmd. Open Background form task on the authorized site. Only public, plain HTML forms are supported. Keep the browser running and review the exact submission within two minutes.</li>
+              <li>For personal form tasks on Windows, install Python 3.12, run install-browser.cmd and register the extension ID with setup.cmd. Open Background form task on the authorized site. Draft steps with local Qwen or enter them manually. Enable scripts only for trusted sites. Simple same-path login forms support manual sign-in. Keep the browser running and review the exact submission within two minutes.</li>
               <li>For local AI, use Python 3.12 and Ollama with qwen2.5:1.5b installed. Run setup.cmd using the ID under Local AI setup. Click Verify Ollama and then Plan with AI.</li>
             </ol>
           </details>

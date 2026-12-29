@@ -23,15 +23,27 @@ paths = []
 
 
 class Handler(BaseHTTPRequestHandler):
-    def respond(self, html):
+    def respond(self, html, cookie=False, script=False):
         self.send_response(200)
-        self.send_header("Content-Type", "text/html")
+        if cookie:
+            self.send_header("Set-Cookie", "qa=ok; Path=/; Secure; HttpOnly")
+        self.send_header("Content-Type", "application/javascript" if script else "text/html")
         self.end_headers()
         self.wfile.write(html.encode())
 
     def do_GET(self):
         paths.append(self.path)
-        if self.path == "/":
+        if self.path == "/login":
+            self.respond('<form method="post" action="/login"><input type="password" name="demo"><button>Enter</button></form>')
+        elif self.path == "/dynamic":
+            assert self.headers.get("Cookie") == "qa=ok"
+            self.respond('<script src="/fields.js" defer></script><main></main>')
+        elif self.path == "/fields.js":
+            assert self.headers.get("Cookie") == "qa=ok"
+            self.respond("""setTimeout(() => {
+              document.querySelector('main').innerHTML = '<form method="post" action="/save"><label for="n">Name</label><input id="n" name="name"><button>Save</button></form>'
+            }, 220)""", script=True)
+        elif self.path == "/":
             self.respond('<a href="/help">Help</a>')
         elif self.path == "/help":
             self.respond('<a href="/feedback">Feedback</a>')
@@ -46,6 +58,10 @@ class Handler(BaseHTTPRequestHandler):
             self.send_error(404)
 
     def do_POST(self):
+        if self.path == "/login":
+            assert self.rfile.read(int(self.headers["Content-Length"])) == b"demo=synthetic"
+            self.respond("<h1>Signed in</h1>", cookie=True)
+            return
         assert self.path == "/save"
         writes.append(self.rfile.read(int(self.headers["Content-Length"])))
         self.respond("<h1>Feedback received</h1>")
@@ -97,12 +113,23 @@ context = ssl.create_default_context
 def pin(host):
     assert host == {HOST!r}
     return "127.0.0.1"
-def local(addr, timeout):
+def local(addr, timeout, *args):
+    if addr == ("127.0.0.1", 11434):
+        return connect(addr, timeout, *args)
     assert addr == ("127.0.0.1", 443)
     return connect(("127.0.0.1", {server.server_port}), timeout)
 form_transport.pin = pin
 socket.create_connection = local
 ssl.create_default_context = lambda: context(cafile={str(tmp / 'site.pem')!r})
+# Synthetic user operates only the temporary fixture's login form.
+from playwright.sync_api import Page
+wait = Page.wait_for_timeout
+def act(page, milliseconds):
+    if page.url == "https://forms.example.org/login" and page.locator("input[type=password]").count():
+        page.locator("input[type=password]").fill("synthetic")
+        page.get_by_text("Enter", exact=True).click()
+    wait(page, milliseconds)
+Page.wait_for_timeout = act
 device_planner.main()
 """)
     (tmp / "planner.cmd").write_text(
@@ -122,27 +149,57 @@ device_planner.main()
         def popup():
             panel = ctx.new_page()
             page.bring_to_front()
-            panel.goto(f"chrome-extension://{identifier}/popup.html")
+            panel.goto(f"chrome-extension://{identifier}/popup.html", wait_until="domcontentloaded", timeout=60000)
             if not panel.locator("#task").evaluate("el => el.open"):
                 panel.locator("#task summary").click()
             return panel
+        panel = popup()
+        panel.fill("#steps", "Open /dynamic\nFill Name = QA")
+        panel.fill("#expected", "Feedback received")
+        panel.check("#dynamic")
+        panel.fill("#login-path", "/login")
+        panel.click("#start-task")
+        try:
+            panel.wait_for_selector("#resume", timeout=30000)
+            panel.click("#resume")
+            panel.wait_for_selector("#approve", timeout=20000)
+            assert not writes
+            panel.click("#approve")
+            panel.get_by_text("Submitted.", exact=False).first.wait_for(timeout=16000)
+            assert writes == [b"name=QA"]
+            assert paths[-3:] == ["/login", "/dynamic", "/fields.js"]
+            print("PASS isolated login, session cookie, delayed dynamic fields, approved POST")
+            writes.clear()
+        except Exception:
+            print(panel.inner_text("#progress"), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
+            raise
+        panel.close()
         for outcome in ("cancel", "confirmed", "unknown"):
             panel = popup()
-            panel.fill("#steps", "Open /\nFollow /help\nFollow /feedback\nFill Name = QA\n"
-                       "Fill Topic = Design\nFill Comment = A & B")
+            if outcome == "confirmed" and "--ollama" in sys.argv:
+                panel.fill("#natural", "Start at / and follow /help then /feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.")
+                panel.click("#draft-task")
+                panel.locator("#draft-task:enabled").wait_for(timeout=100000)
+                assert panel.input_value("#expected") == "Feedback received", panel.inner_text("#draft-result")
+                assert "Fill Comment = Excellent" in panel.input_value("#steps")
+                print("PASS live Qwen draft through popup and native port")
+            else:
+                panel.fill("#steps", "Open /\nFollow /help\nFollow /feedback\nFill Name = QA\n"
+                           "Fill Topic = Design\nFill Comment = A & B")
             panel.fill("#expected", "Missing" if outcome == "unknown" else "Feedback received")
             before = len(writes)
             panel.click("#start-task")
-            panel.locator("#start-task:disabled").wait_for(timeout=4000)
+            panel.locator("#start-task:disabled").wait_for(state="attached", timeout=18000)
             panel.close()
             panel = popup()
             try:
-                panel.wait_for_selector("#approve", timeout=22000)
+                panel.wait_for_selector("#approve", timeout=40000)
             except Exception:
                 print(panel.locator("#progress").inner_text(), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
                 raise
             assert paths[-3:] == ["/", "/help", "/feedback"] and len(writes) == before
-            assert "A & B" in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
+            ai = outcome == "confirmed" and "--ollama" in sys.argv
+            assert ("Excellent" if ai else "A & B") in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
             altered = panel.evaluate("""async () => chrome.runtime.sendMessage({
                 type: 'task.approve.v2', digest: 'changed'
             })""")
@@ -152,7 +209,7 @@ device_planner.main()
             panel.get_by_text(expected, exact=False).first.wait_for(timeout=16000)
             assert len(writes) == before + int(outcome != "cancel")
             if outcome != "cancel":
-                assert writes[-1] == b"name=QA&topic=design&comment=A+%26+B"
+                assert writes[-1] == b"name=QA&topic=design&comment=" + (b"Excellent" if ai else b"A+%26+B")
             if outcome == "unknown":
                 assert panel.locator("#start-task").is_disabled()
                 saved = panel.evaluate("async () => chrome.storage.local.get('formTaskStatus')")
