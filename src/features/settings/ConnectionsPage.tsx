@@ -18,27 +18,34 @@ export const ConnectionsPage: React.FC = () => {
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
-  const canManageDevices = hasCapability(capabilities, 'device.manage');
+  const canManageDevices = hasCapability(capabilities, 'device.manage') || hasCapability(capabilities, 'workspace.manage');
+  const canReadRuns = capabilities.includes('run.read') || capabilities.includes('audit.read');
 
   const [pairOpen, setPairOpen] = useState(false);
   const [deviceName, setDeviceName] = useState('Local desktop companion');
   const [deviceKind, setDeviceKind] = useState<'companion' | 'extension'>('companion');
   const [companionPublicKey, setCompanionPublicKey] = useState('');
+  const validKey = /^ed25519:[0-9a-f]{64}$/.test(companionPublicKey.trim());
   const [activePairing, setActivePairing] = useState<Pairing | null>(null);
   const [deviceSession, setDeviceSession] = useState<DeviceSession | null>(null);
   const [fingerprintConfirmed, setFingerprintConfirmed] = useState(false);
   const [revokeTarget, setRevokeTarget] = useState<Device | null>(null);
   const [actionProblem, setActionProblem] = useState<ApiError | null>(null);
 
-  const devicesQuery = useQuery({
+  const devicesQuery = useQuery<Awaited<ReturnType<typeof apiClient.listDevices>>>({
     queryKey: ['devices', activeWorkspaceId],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && (canManageDevices || capabilities.includes('run.read')),
+    refetchInterval: (query) =>
+      !isPreviewMode && pairOpen && activePairing?.status === 'approved' &&
+      activePairing.workspace_id === activeWorkspaceId && Date.parse(activePairing.expires_at) > Date.now() &&
+      !query.state.data?.items.some(d => d.id === activePairing.device_id && d.status === 'active')
+        ? 5000 : false,
     queryFn: ({ signal }) => apiClient.listDevices(activeWorkspaceId!, undefined, { signal }),
   });
 
   const runsQuery = useQuery({
     queryKey: ['runs', activeWorkspaceId, 'connections-sessions'],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canReadRuns,
     queryFn: ({ signal }) => apiClient.listRuns(activeWorkspaceId!, { limit: 1 }, { signal }),
   });
 
@@ -46,7 +53,7 @@ export const ConnectionsPage: React.FC = () => {
 
   const sessionsQuery = useQuery({
     queryKey: ['run-sessions', activeWorkspaceId, activeRunId],
-    enabled: Boolean(activeWorkspaceId) && Boolean(activeRunId),
+    enabled: Boolean(activeWorkspaceId) && canReadRuns && Boolean(activeRunId),
     queryFn: ({ signal }) => apiClient.listRunSessions(activeWorkspaceId!, activeRunId!, { signal }),
   });
 
@@ -82,9 +89,9 @@ export const ConnectionsPage: React.FC = () => {
         fingerprint: pairing.fingerprint,
       });
     },
-    onSuccess: (approved) => {
+    onSuccess: (approved, requested) => {
       setActionProblem(null);
-      setActivePairing(approved);
+      setActivePairing({ ...approved, challenge: requested.challenge });
       void queryClient.invalidateQueries({ queryKey: ['devices', activeWorkspaceId] });
       pushToast({
         tone: 'success',
@@ -180,10 +187,11 @@ export const ConnectionsPage: React.FC = () => {
               variant="primary"
               leftIcon={<Plus className="h-4 w-4" />}
               disabled={!canManageDevices}
-              disabledReason="Requires device.manage capability"
+              disabledReason="Requires workspace or device management access"
               onClick={() => {
                 setActionProblem(null);
                 setActivePairing(null);
+                setCompanionPublicKey('');
                 setDeviceSession(null);
                 setFingerprintConfirmed(false);
                 setPairOpen(true);
@@ -261,7 +269,7 @@ export const ConnectionsPage: React.FC = () => {
                           />
                         </div>
                         <p className="text-[12px] font-mono text-[#526779]">
-                          Fingerprint: {device.fingerprint} · Protocol {device.protocol_version}
+                          {device.fingerprint === 'Unavailable' ? `Device ID: ${device.id}` : `Fingerprint: ${device.fingerprint}`} · Protocol {device.protocol_version}
                         </p>
                         <p className="text-[12px] text-[#6E8293]">
                           {device.last_seen_at
@@ -343,7 +351,7 @@ export const ConnectionsPage: React.FC = () => {
         title="Pair local device"
         description="Generate a time-limited challenge, verify the fingerprint locally, and approve binding."
       >
-        <div className="space-y-4">
+        <div className="space-y-4" data-pair-workspace={isPreviewMode ? undefined : activeWorkspaceId}>
           {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           {!activePairing ? (
             <>
@@ -363,19 +371,28 @@ export const ConnectionsPage: React.FC = () => {
                 ]}
               />
               {!isPreviewMode && (
+                <>
+                <p className="text-sm">
+                  On Windows, <a className="underline" href="/z-operator-reader.zip" download>download companion 0.6</a>,
+                  load its extension and run setup.cmd. Open the extension here and choose <strong>Pair workspace</strong>.
+                  Note the fingerprint before closing the popup.
+                </p>
                 <TextField
+                  id="pair-public-key"
                   label="Companion public key"
                   required
                   value={companionPublicKey}
                   onChange={(e) => setCompanionPublicKey(e.target.value)}
                   placeholder="Paste Ed25519 public key from installed companion"
-                  helperText="Mock preview keys are disabled in HTTP API mode."
+                  helperText="The extension fills this in. Never paste a private key."
+                  error={companionPublicKey && !validKey ? 'Use Pair workspace in the extension to generate a valid public key.' : undefined}
                 />
+                </>
               )}
               <Button
                 variant="primary"
                 fullWidth
-                disabled={!isPreviewMode && !companionPublicKey.trim()}
+                disabled={!isPreviewMode && (!validKey || !deviceName.trim())}
                 disabledReason="Provide a real companion-generated public key in HTTP mode."
                 loading={startPairingMutation.isPending}
                 onClick={() => startPairingMutation.mutate()}
@@ -438,11 +455,18 @@ export const ConnectionsPage: React.FC = () => {
                     Complete signed key exchange
                   </Button>
                 ) : (
-                  <Banner
-                    tone="info"
-                    title="Complete key exchange in native companion"
-                    description="The pairing challenge is approved. Your installed local companion or MV3 extension must sign the challenge using its OS keyring private key to complete exchange."
-                  />
+                  devicesQuery.data?.items.some(d => d.id === activePairing.device_id && d.status === 'active') ? (
+                    <Banner tone="success" title="Device paired" description="The server confirmed this device. You can close this dialog." />
+                  ) : (
+                    <div data-pair-approved={JSON.stringify({
+                      workspace_id: activePairing.workspace_id, pairing_id: activePairing.id,
+                      device_id: activePairing.device_id, challenge: activePairing.challenge,
+                      fingerprint: activePairing.fingerprint,
+                    })}>
+                      <Banner tone="info" title="Finish pairing in the extension"
+                        description="Reopen the extension and click Finish pairing before the challenge expires. Keep this dialog open until the server confirms the device." />
+                    </div>
+                  )
                 )
               )}
 

@@ -105,6 +105,9 @@ class NativeCompanionHost:
 
     def handle_request(self, msg: dict[str, Any]) -> dict[str, Any]:
         req_type = str(msg.get("type") or "")
+        if req_type in ("pairing.start", "pairing.exchange", "pairing.check"):
+            from companion.pairing import handle
+            return handle(self.keystore, msg)
         if req_type == "status":
             ident = self.keystore.load()
             if ident is None:
@@ -126,6 +129,8 @@ class NativeCompanionHost:
             return {"ok": True, "detached": True}
 
         if req_type == "device.revoke":
+            from companion.pairing import pending_store
+            pending_store(self.keystore).wipe()
             self.attached_tab_id = None
             self.attached_origin = None
             self.keystore.wipe()

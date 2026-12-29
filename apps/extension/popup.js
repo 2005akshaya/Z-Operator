@@ -23,6 +23,87 @@ function refresh() {
   chrome.runtime.sendMessage({ type: 'popup.status' }, render);
 }
 
+const pilot = 'https://z-operator-pilot-c9bh.onrender.com';
+const result = document.getElementById('pair-result');
+const host = 'com.z3connect.zoperator.companion';
+const errors = {
+  ALREADY_PAIRED: 'Revoke the previous device in Connections and forget it locally before pairing again.',
+  PAIRING_MISMATCH: 'Workspace or fingerprint changed. Close the dialog and start a new pairing.',
+  EXCHANGE_FAILED: 'Check Connections. If the device is pending or expired, revoke it and start again.',
+  SESSION_ENDED: 'Device session expired or revoked. Revoke in Connections and forget locally before pairing again.',
+  CHECK_CONNECTION: 'Cannot confirm the session. Check your connection and the device in Connections.',
+};
+
+async function nativePair(type, fields = {}) {
+  const response = await chrome.runtime.sendNativeMessage(host, { ...fields, type, v: 4 }).catch(() => null);
+  if (!response?.ok) throw new Error(errors[response?.code] || 'Run setup.cmd from companion 0.6 with this extension ID.');
+  return response;
+}
+
+async function pair(finish) {
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.url || new URL(tab.url).origin !== pilot || new URL(tab.url).pathname !== '/connections') {
+    throw new Error('Open the pilot Connections page and choose Pair new device.');
+  }
+  const [{ result: state }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id }, args: [pilot],
+    func: (expected) => {
+      if (location.origin !== expected || location.pathname !== '/connections') return null;
+      const dialog = document.querySelector('[data-pair-workspace]');
+      if (!dialog) return null;
+      return {
+        workspace: dialog.dataset.pairWorkspace,
+        ready: Boolean(dialog.querySelector('#pair-public-key')),
+        approved: dialog.querySelector('[data-pair-approved]')?.dataset.pairApproved,
+      };
+    },
+  });
+  if (!state?.workspace) throw new Error('Select Pair new device first.');
+  if (finish) {
+    if (!state.approved) throw new Error('Compare the fingerprint and approve on the website first.');
+    const data = JSON.parse(state.approved);
+    if (data.workspace_id !== state.workspace) throw new Error('Workspace changed. Start over.');
+    const session = await nativePair('pairing.exchange', {
+      workspace_id: state.workspace, pairing_id: data.pairing_id, device_id: data.device_id,
+      challenge: data.challenge, fingerprint: data.fingerprint,
+    });
+    wsEl.textContent = session.workspace_id;
+    devEl.textContent = session.fingerprint;
+    return 'Paired. Reopen the popup to check the session. Revoke in Connections before forgetting locally.';
+  }
+  if (!state.ready) throw new Error('A challenge already exists. Approve and finish, or close it and start over.');
+  const key = await nativePair('pairing.start', { workspace_id: state.workspace });
+  const [{ result: filled }] = await chrome.scripting.executeScript({
+    target: { tabId: tab.id }, args: [pilot, state.workspace, key.public_key],
+    func: (expected, workspace, publicKey) => {
+      const field = document.getElementById('pair-public-key');
+      if (location.origin !== expected || location.pathname !== '/connections' ||
+          field?.closest('[data-pair-workspace]')?.dataset.pairWorkspace !== workspace) return false;
+      field.value = publicKey;
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    },
+  });
+  if (!filled) throw new Error('The pairing dialog changed. Start again.');
+  devEl.textContent = key.fingerprint;
+  return 'Fingerprint ' + key.fingerprint + '. Note this value. Create the challenge on the site and approve only if it matches. Then reopen and click Finish pairing.';
+}
+
+const pairButtons = ['pair-workspace', 'finish-pairing'].map(id => document.getElementById(id));
+for (const button of pairButtons) {
+  button.onclick = async () => {
+    pairButtons.forEach(b => { b.disabled = true; });
+    result.textContent = 'Checking device…';
+    try {
+      result.textContent = await pair(button.id === 'finish-pairing');
+    } catch (error) {
+      result.textContent = error.message;
+    } finally {
+      pairButtons.forEach(b => { b.disabled = false; });
+    }
+  };
+}
+
 document.getElementById('btn-attach')?.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'popup.attach_active_tab' }, (res) => {
     statusEl.textContent = res?.ok ? `Attached to ${res.state.attachedOrigin}` : `Attach blocked: ${res?.code}`;
@@ -38,10 +119,13 @@ document.getElementById('btn-detach')?.addEventListener('click', () => {
 });
 
 document.getElementById('btn-revoke')?.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'popup.revoke' }, () => {
-    statusEl.textContent = 'Device pairing revoked and local state cleared.';
+  chrome.runtime.sendMessage({ type: 'popup.revoke' }, res => {
+    result.textContent = res?.host?.ok ? 'Local identity removed. Revoke the device in Connections too.' : 'Could not remove the local identity.';
     refresh();
   });
 });
 
 refresh();
+nativePair('pairing.check').then(session => {
+  if (session.paired && !result.textContent) result.textContent = 'Session confirmed by server. Revoke in Connections before forgetting locally.';
+}).catch(error => { if (!result.textContent) result.textContent = error.message; });

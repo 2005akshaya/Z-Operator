@@ -9,6 +9,15 @@ def build(root: Path, target: Path) -> None:
         for name in ("manifest.json", "background.js", "content.js", "popup.html", "popup.js",
                      "popup.css", "reader.js", "sanitizer.js", "tasks.js", "task_worker.js"):
             bundle.write(root / "apps" / "extension" / name, "extension/" + name)
+        for name in ("__init__.py", "host.py", "keystore.py", "protocol.py", "pairing.py"):
+            bundle.write(root / "companion" / name, "companion/" + name)
+        bundle.writestr("device.cmd", '@echo off\r\n"%~dp0.pairing\\Scripts\\python.exe" -I -B "%~dp0device.py"\r\n')
+        bundle.writestr("device.py", """import sys
+from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from companion.host import run_stdio_loop
+sys.exit(run_stdio_loop())
+""")
         for name in ("device_planner.py", "setup_planner.py", "form_task.py", "form_transport.py", "task_plan.py"):
             bundle.write(root / "companion" / name, name)
         bundle.writestr("planner.cmd", r"""@echo off
@@ -31,9 +40,20 @@ echo Browser installation failed. Check Python 3.12 and network access.
 pause
 exit /b 1
 """.replace("\n", "\r\n"))
-        for name, flag in (("setup", ""), ("remove", " --remove")):
-            bundle.writestr(name + ".cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py"' + flag + '\r\npause\r\n')
-        bundle.writestr("README.txt", """Z-Operator local companion 0.5
+        bundle.writestr("setup.cmd", r"""@echo off
+cd /d "%~dp0" || exit /b 1
+py -3.12 -I -m venv .pairing || goto failed
+.pairing\Scripts\python.exe -I -m pip install --only-binary=:all: cryptography==44.0.3 || goto failed
+.pairing\Scripts\python.exe -I -B setup_planner.py || goto failed
+pause
+exit /b 0
+:failed
+echo Setup did not finish. Check Python 3.12, the extension ID and any previous installation.
+pause
+exit /b 1
+""".replace("\n", "\r\n"))
+        bundle.writestr("remove.cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py" --remove\r\npause\r\n')
+        bundle.writestr("README.txt", """Z-Operator local companion 0.6
 1. Extract this folder to a permanent location. Use Chrome or Edge on desktop.
 2. Open chrome://extensions or edge://extensions. Enable developer mode and select Load unpacked.
    Select the extension folder. Pin the extension and open an authorized HTTPS page.
@@ -46,7 +66,11 @@ exit /b 1
    Local AI setup. Use Verify Ollama, type your goal, select Plan with AI and review the proposed fields.
    Keep the popup open. The model receives the typed goal only. No page contents go to the model.
 5. To uninstall run remove.cmd with the same browser and ID before removing the extension.
-   This package does not pair an account or install the separate recording and device-pairing host.
+   For workspace pairing run setup.cmd with your browser and extension ID. This installs the
+   Windows pairing runtime. Open Connections on the Z-Operator pilot, click Pair new device,
+   then Pair workspace in the extension. Compare the fingerprint before approving on the site.
+   Reopen the extension and click Finish pairing. Check status after reopening the browser.
+   To disconnect, revoke in Connections first, then forget locally. Sessions last 24 hours.
 6. Personal form tasks on Windows require Python 3.12. Run install-browser.cmd (downloads Playwright
    and Chromium) and setup.cmd once. Ollama is optional. Open the authorized site and the popup.
    For example, on a page with a Feedback link, use "Open Feedback. Set Topic to Design. Expect

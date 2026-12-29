@@ -22,6 +22,14 @@
 !companion/device_planner.py
 !companion/setup_planner.py
 !companion/build_reader.py
+!companion/form_task.py
+!companion/form_transport.py
+!companion/task_plan.py
+!companion/__init__.py
+!companion/host.py
+!companion/protocol.py
+!companion/keystore.py
+!companion/pairing.py
 !backend/
 !backend/pyproject.toml
 !backend/uv.lock

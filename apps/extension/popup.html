@@ -66,6 +66,10 @@
         </details>
       </section>
       <details><summary>Workspace pairing and recording</summary>
+      <p>Open Connections → Pair new device on the pilot first.</p>
+      <button id="pair-workspace" type="button">Pair workspace</button>
+      <button id="finish-pairing" type="button">Finish pairing</button>
+      <p id="pair-result" role="status"></p>
       <dl class="meta">
         <dt>Workspace</dt>
         <dd id="ws-id">Not paired</dd>
@@ -81,7 +85,7 @@
       <div class="actions">
         <button id="btn-attach" type="button">Attach current tab</button>
         <button id="btn-detach" type="button" class="secondary">Detach tab</button>
-        <button id="btn-revoke" type="button" class="danger">Revoke pairing</button>
+        <button id="btn-revoke" type="button" class="danger">Forget local pairing</button>
       </div>
       <p id="status-msg" class="status" role="status"></p>
       </details>

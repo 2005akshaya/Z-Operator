@@ -1,4 +1,5 @@
 body {
+  overflow-wrap: anywhere;
   margin: 0;
   font-family: system-ui, -apple-system, sans-serif;
   background: #f8fafc;
