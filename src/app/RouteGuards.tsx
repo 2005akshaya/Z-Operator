@@ -102,12 +102,17 @@ export const RoleGuard: React.FC<{
   children: React.ReactNode;
 }> = ({ allowedRoles, children }) => {
   const { authStatus, isPreviewMode, activeWorkspaceId, roles } = useApp();
+  const { pathname } = useLocation();
 
   if (authStatus === 'authenticated' && !isPreviewMode && !activeWorkspaceId) {
     return <Navigate to="/workspaces" replace />;
   }
 
   if (!hasRoleAccess(roles, allowedRoles)) {
+    if (pathname === '/dashboard') {
+      const landing = resolveDefaultLandingPath(roles, activeWorkspaceId, isPreviewMode);
+      if (landing !== '/dashboard') return <Navigate to={landing} replace />;
+    }
     return <Navigate to="/403" replace />;
   }
 

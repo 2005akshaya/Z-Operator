@@ -8,6 +8,7 @@ export type ActorRoleKey =
   | 'public'
   | 'user'
   | 'read'
+  | 'workflow_reader'
   | 'operator'
   | 'editor'
   | 'approver'
@@ -70,7 +71,7 @@ export interface PersonaProfile {
   capabilities: CapabilityCode[];
 }
 
-export const ROLE_CAPABILITIES: Record<Exclude<ActorRoleKey, 'public' | 'user' | 'read'>, CapabilityCode[]> = {
+export const ROLE_CAPABILITIES: Record<Exclude<ActorRoleKey, 'public' | 'user' | 'read' | 'workflow_reader'>, CapabilityCode[]> = {
   admin: [
     'workspace.manage',
     'members.manage',
@@ -217,7 +218,7 @@ export function resolveDefaultLandingPath(
   if (hasRoleAccess(userRoles, ['approver'])) {
     return '/approvals';
   }
-  if (hasRoleAccess(userRoles, ['editor'])) {
+  if (hasRoleAccess(userRoles, ['editor', 'workflow_reader'])) {
     return '/workflows';
   }
   return '/workspaces';

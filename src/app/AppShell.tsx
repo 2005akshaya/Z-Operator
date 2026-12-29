@@ -73,8 +73,8 @@ const NAV_GROUPS: NavGroup[] = [
     key: 'build',
     title: 'BUILD',
     items: [
-      { id: 'W01', label: 'Workflows', to: '/workflows', icon: <GitBranch className="h-4 w-4" />, access: ['read', 'editor'] },
-      { id: 'W03', label: 'Templates', to: '/templates', icon: <Layers className="h-4 w-4" />, access: ['read', 'editor'] },
+      { id: 'W01', label: 'Workflows', to: '/workflows', icon: <GitBranch className="h-4 w-4" />, access: ['read', 'editor', 'workflow_reader'] },
+      { id: 'W03', label: 'Templates', to: '/templates', icon: <Layers className="h-4 w-4" />, access: ['read', 'editor', 'workflow_reader'] },
       { id: 'W04', label: 'Recordings', to: '/recordings', icon: <Video className="h-4 w-4" />, access: ['editor'] },
     ],
   },
@@ -512,6 +512,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <LayoutDashboard className="h-4 w-4" aria-hidden="true" />
           <span>Overview</span>
         </NavLink>
+        {hasRoleAccess(roles, ['read', 'operator']) && <>
         <NavLink
           to="/tasks"
           className={({ isActive }) =>
@@ -534,6 +535,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
           <Play className="h-4 w-4" aria-hidden="true" />
           <span>Runs</span>
         </NavLink>
+        </>}
         <NavLink
           to={hasRoleAccess(roles, ['approver']) ? '/approvals' : '/notifications'}
           className={({ isActive }) =>

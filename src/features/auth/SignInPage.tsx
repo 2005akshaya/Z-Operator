@@ -14,7 +14,7 @@ import { isApiError } from '../../shared/api/client';
 import type { Problem } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
 import { TextField } from '../../shared/ui/FormControls';
-import { InlineProblem } from '../../shared/ui/StatusIndicators';
+import { Banner, InlineProblem } from '../../shared/ui/StatusIndicators';
 
 function resolveSafeExplicitNextPath(raw: string | null): string | null {
   if (!raw) return null;
@@ -150,7 +150,11 @@ export const SignInPage: React.FC = () => {
 
       {displayedProblem && (
         <div className="mt-5">
-          <InlineProblem problem={displayedProblem} />
+          {displayedProblem.type === 'urn:z-operator:session-replaced' ? (
+            <Banner tone="info" title={displayedProblem.title} description={displayedProblem.detail} />
+          ) : (
+            <InlineProblem problem={displayedProblem} />
+          )}
         </div>
       )}
 

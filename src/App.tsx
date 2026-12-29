@@ -487,7 +487,7 @@ export const AppRoutes: React.FC = () => (
         element={
           <ProtectedRoute>
             <AppShell>
-              <RoleGuard allowedRoles={['read', 'editor']}>
+              <RoleGuard allowedRoles={['read', 'editor', 'workflow_reader']}>
                 <WorkflowLibraryPage />
               </RoleGuard>
             </AppShell>
@@ -511,7 +511,7 @@ export const AppRoutes: React.FC = () => (
         element={
           <ProtectedRoute>
             <AppShell>
-              <RoleGuard allowedRoles={['read', 'editor']}>
+              <RoleGuard allowedRoles={['read', 'editor', 'workflow_reader']}>
                 <TemplatesPage />
               </RoleGuard>
             </AppShell>
@@ -523,7 +523,7 @@ export const AppRoutes: React.FC = () => (
         element={
           <ProtectedRoute>
             <AppShell>
-              <RoleGuard allowedRoles={['read', 'editor']}>
+              <RoleGuard allowedRoles={['read', 'editor', 'workflow_reader']}>
                 <TemplatesPage />
               </RoleGuard>
             </AppShell>

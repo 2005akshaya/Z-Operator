@@ -109,7 +109,14 @@ async function main() {
     await editRoleDlg.getByRole('button', { name: 'Save roles' }).click();
     await editRoleDlg.waitFor({ state: 'hidden', timeout: 10_000 });
 
-    await peerPage.goto(`${webOrigin}/workflows`, { waitUntil: 'networkidle' });
+    const deniedDashboardCalls = [];
+    peerPage.on('request', req => {
+      if (/\/api\/v1\/workspaces\/[^/]+\/dashboard$/.test(new URL(req.url()).pathname)) deniedDashboardCalls.push(1);
+    });
+    await peerPage.goto(`${webOrigin}/dashboard`, { waitUntil: 'networkidle' });
+    await peerPage.waitForURL('**/workflows');
+    assert(deniedDashboardCalls.length === 0, 'Workflow-only editor requested restricted metrics');
+    assert(await peerPage.locator('nav a[href="/tasks"]').count() === 0, 'Editor sees inaccessible tasks');
     assert(!(await peerPage.getByRole('button', { name: 'New workflow' }).first().isDisabled()), 'Editor must be able to click New workflow');
 
     // 7. Owner switches Peer to Approver -> Peer can access /approvals, blocked from /tasks/new
@@ -167,6 +174,17 @@ async function main() {
       'Revoked member still retained normal access to Workspace A',
     );
 
+    // A new login in the same browser profile replaces the shared session cookie.
+    const secondTab = await ownerCtx.newPage();
+    await secondTab.goto(webOrigin + '/auth/login');
+    await secondTab.getByLabel(/^Email/i).fill(peerId.email);
+    await secondTab.getByLabel(/^Password/i).fill(peerId.password);
+    await secondTab.getByRole('button', { name: 'Sign in' }).click();
+    await ownerPage.waitForURL('**/auth/login**', { timeout: 15_000 });
+    await ownerPage.getByRole('heading', { name: 'Sign in to Z-Operator' }).waitFor();
+    await ownerPage.getByText('Sign-in changed in another tab', {exact:true}).waitFor({ timeout: 10_000 });
+    assert(!(await ownerPage.locator('body').innerText()).includes(wsA), 'Previous workspace remained visible');
+    await secondTab.close();
     ownerAudit.assertCleanPageErrors('Owner RBAC Journey');
     peerAudit.assertCleanPageErrors('Peer RBAC Journey');
 

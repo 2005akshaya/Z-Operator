@@ -33,7 +33,6 @@ function deriveActorRolesFromMembership(membership: WorkspaceMembership): ActorR
     caps.has('task.read') ||
     caps.has('run.read') ||
     caps.has('data.read') ||
-    caps.has('workflow.read') ||
     caps.has('roi.read')
   ) {
     roles.add('read');
@@ -41,6 +40,7 @@ function deriveActorRolesFromMembership(membership: WorkspaceMembership): ActorR
   if (caps.has('task.write') || caps.has('run.start') || caps.has('run.control')) {
     roles.add('operator');
   }
+  if (caps.has('workflow.read')) roles.add('workflow_reader');
   if (caps.has('workflow.write') || caps.has('workflow.publish') || caps.has('recording.manage')) {
     roles.add('editor');
   }
@@ -191,7 +191,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     [purgeWorkspaceState],
   );
 
-  // Cross-tab logout synchronization (zero localStorage/sessionStorage secrets)
+  // Tabs share an HTTP session cookie. Never leave the previous account's UI
+  // active after a different tab replaces the session.
   useEffect(() => {
     if (typeof BroadcastChannel === 'undefined') return;
     let channel: BroadcastChannel | null = null;
@@ -200,7 +201,14 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       authChannelRef.current = channel;
       channel.onmessage = (ev: MessageEvent) => {
         const data = ev.data as { type?: string } | null;
-        if (data?.type === 'signed_out') {
+        if (data?.type === 'signed_in' && bundleRef.current?.mode === 'http' && authStatus === 'authenticated') {
+          void clearLocalSessionState({
+            type: 'urn:z-operator:session-replaced', status: 401, code: 'SESSION_EXPIRED',
+            title: 'Sign-in changed in another tab',
+            detail: 'Continue in the other tab. Use separate browser profiles for different accounts.',
+            instance: '/auth/login', correlation_id: crypto.randomUUID(),
+          });
+        } else if (data?.type === 'signed_out') {
           void clearLocalSessionState(null);
         }
       };
@@ -211,7 +219,7 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       authChannelRef.current = null;
       channel?.close();
     };
-  }, [clearLocalSessionState]);
+  }, [authStatus, clearLocalSessionState]);
 
   const loadHttpSession = useCallback(
     async (activeBundle: ApiAdapterBundle, signal?: AbortSignal) => {
@@ -385,6 +393,13 @@ export const AppProvider: React.FC<AppProviderProps> = ({
       setLastAuthProblem(null);
       await purgeWorkspaceState();
       const session = await currentBundle.apiClient.login(payload);
+      if (currentBundle.mode === 'http') {
+        try {
+          authChannelRef.current?.postMessage({ type: 'signed_in' });
+        } catch {
+          // Broadcast may be unavailable in restricted browser contexts.
+        }
+      }
       const firstActive = session.workspaces.find((w) => w.status === 'active') ?? session.workspaces[0] ?? null;
       let nextMembership: WorkspaceMembership | null = null;
       if (currentBundle.mode === 'http' && firstActive) {
