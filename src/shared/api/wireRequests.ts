@@ -48,7 +48,8 @@ export function goalBody(p: UpdateGoalPayload) {
 }
 
 function validateZone(zone: string | undefined) {
-  if (!zone) return;
+  if (zone === undefined) return;
+  if (!zone.trim()) throw inputProblem('Enter a schedule timezone.');
   try {
     new Intl.DateTimeFormat('en-US', { timeZone: zone }).format(0);
   } catch {
@@ -68,6 +69,8 @@ function dueAt(day: string, time: string, zone: string) {
   });
   const wall = day + ' ' + time;
   const utc = Date.parse(day + 'T' + time + ':00Z');
+  if (!Number.isFinite(utc) || new Date(utc).toISOString().slice(0, 10) !== day)
+    throw inputProblem('Choose a valid calendar date.');
   let instant = utc;
   for (let i = 0; i < 3; i++) {
     const shown = clock.format(instant);
@@ -87,7 +90,16 @@ export function scheduleBody(p: UpdateSchedulePayload) {
   const changedEnd = p.end_date_label !== undefined && p.end_date_label !== original?.end_date_label;
   const changedRunDate = p.run_date !== undefined && p.run_date !== (original?.run_date_iso ?? undefined);
   const rescheduleOnce = p.trigger_type === 'once' && (changedTime || changedZone || changedEnd || changedRunDate);
-  const end = (changedEnd || (!original && p.end_date_label)) && p.end_date_label ? deadline(p.end_date_label) : undefined;
+  // A date-only boundary ends on the selected local day, including its actual DST offset.
+  const updateEnd = changedEnd || (changedZone && p.trigger_type !== 'once' && !!p.end_date_label);
+  if (changedEnd && original?.end_at && !p.end_date_label?.trim())
+    throw inputProblem('Choose a replacement end date. Clearing an existing end date is unsupported.');
+  const endDay = updateEnd ? p.end_date_label?.split(' / ')[0].trim() : undefined;
+  const end = endDay
+    ? endDay.includes('T')
+      ? deadline(endDay)
+      : new Date(Date.parse(dueAt(endDay, '23:59', effectiveZone)) + 59000).toISOString()
+    : undefined;
   const onceDay =
     p.run_date?.trim() ||
     (p.end_date_label ? p.end_date_label.split(' / ')[0].trim().slice(0, 10) : original?.run_date_iso ?? '');
@@ -116,7 +128,7 @@ export function scheduleBody(p: UpdateSchedulePayload) {
   return {
     name: p.name !== undefined && (!original || p.name !== original.name) ? p.name : undefined,
     timezone: changedZone ? p.timezone : undefined,
-    end_at: changedEnd ? end : undefined,
+    end_at: end,
     max_runs:
       p.max_runs !== undefined && (!original || p.max_runs !== original.max_runs) ? p.max_runs : undefined,
     ...(p.workflow_version_id

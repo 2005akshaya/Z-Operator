@@ -221,6 +221,9 @@ async def ws_events(
     # Step 1: First-frame auth with one-use ticket within 5 seconds
     try:
         auth_frame: dict[str, Any] = await asyncio.wait_for(websocket.receive_json(), timeout=5.0)
+    except WebSocketDisconnect:
+        # Navigation can close the transport before the first auth frame.
+        return
     except Exception:
         await websocket.close(code=1008)
         return

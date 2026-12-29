@@ -170,6 +170,13 @@ def test_bounded_pilot_execution(test_settings: Settings, db_registry: DatabaseR
             claimed = claim_due_schedule_occurrences(conn, workspace_id=workspace)
             assert len(claimed) == 1 and claimed[0]["status"] == "dispatched", claimed
             assert not claim_due_schedule_occurrences(conn, workspace_id=workspace)
+            # The real worker claims globally by due_at. Other test workspaces can
+            # have queued work. Prioritize only this already-due test job.
+            prioritized = conn.execute(text(
+                "UPDATE zo.jobs SET due_at = now() - interval '1 day' "
+                "WHERE workspace_id = :ws AND id = :id AND status = 'queued' AND due_at <= now() RETURNING id"
+            ), {"ws": workspace, "id": claimed[0]["job_id"]}).scalar_one()
+            assert prioritized == claimed[0]["job_id"]
         engine = WorkerEngine(db_registry, allow_synthetic_adapters=False)
         job = engine.claim_next()
         assert job and job.id == claimed[0]["job_id"]

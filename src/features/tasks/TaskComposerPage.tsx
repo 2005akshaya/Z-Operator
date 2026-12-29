@@ -5,6 +5,7 @@ import { Mic, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
 import { isApiError } from '../../shared/api/client';
+import { inputProblem } from '../../shared/api/wireRequests';
 import {
   generateIdempotencyKey,
   type BrowserMode,
@@ -250,6 +251,10 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
   const persistTask = async () => {
     if (!activeWorkspaceId) return null;
     setProblem(null);
+    if (!title.trim() || Array.from(title.trim()).length > 200)
+      throw inputProblem('Enter a task name between 1 and 200 characters.');
+    if (!prompt.trim() || Array.from(prompt.trim()).length > 16384)
+      throw inputProblem('Enter task instructions between 1 and 16,384 characters.');
     const payload = {
       title: title.trim(),
       prompt: prompt.trim(),

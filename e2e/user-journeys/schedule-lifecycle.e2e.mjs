@@ -274,6 +274,7 @@ async function main() {
     // SCHEDULE-07 — Schedule management (edit 1 field, Cancel edits, Enable, Pause, Resume, Test trigger, Disable)
     // =========================================================================
     await page.getByRole('cell', { name: 'QA Daily CRM Check' }).click();
+    assert(await page.getByLabel('End date').inputValue() === futureEnd, 'End date changed after reload in Asia/Kolkata');
     // Edit Time then Cancel edits -> reverts cleanly
     await page.getByLabel('Time', {exact:true}).fill('11:30');
     await page.getByRole('button', { name: 'Cancel edits' }).click();

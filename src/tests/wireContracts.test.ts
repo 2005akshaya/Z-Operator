@@ -143,6 +143,21 @@ describe('HTTP projections for populated responses', () => {
     }
   });
 
+  it.each([
+    ['Asia/Kolkata', '2099-01-10', '2099-01-10T18:29:59.000Z'],
+    ['America/Los_Angeles', '2099-07-10', '2099-07-11T06:59:59.000Z'],
+    ['UTC', '2099-01-10', '2099-01-10T23:59:59.000Z'],
+  ])('keeps a recurring end date in %s across a round trip', (timezone, date, expected) => {
+    const result = scheduleBody({trigger_type: 'cron', timezone, time_of_day: '23:45', end_date_label: date});
+    expect(result.end_at).toBe(expected);
+  });
+
+  it('rejects impossible calendar dates and blank zones as visible validation errors', () => {
+    for (const [timezone, date] of [['UTC', '2099-02-30'], ['', '2099-01-10']]) {
+      expect(() => scheduleBody({trigger_type: 'cron', timezone, end_date_label: date})).toThrow();
+    }
+  });
+
   it('maps schedule and goal inputs with explicit deadlines', () => {
     expect(
       scheduleBody({
@@ -193,6 +208,14 @@ describe('editing populated resources', () => {
     ...base, name: 'Daily', workflow_version_id: id, employee_id: null, enabled: true,
     trigger_type: 'cron', expression: '15 9 * * *', timezone: 'UTC', max_runs: null, config,
   };
+
+  it('preserves the selected local end day on timezone edits and refuses silent clearing', () => {
+    const source = wire.schedule.parse({ ...schedule, end_at: '2099-01-10T23:59:59Z' });
+    const update = { source, trigger_type: 'cron' as const, end_date_label: source.end_date_label };
+    expect(scheduleBody({ ...update, timezone: 'Asia/Kolkata' }).end_at).toBe('2099-01-10T18:29:59.000Z');
+    expect(scheduleBody({ ...update, name: 'Rename only' }).end_at).toBeUndefined();
+    expect(() => scheduleBody({ ...update, end_date_label: '' })).toThrow();
+  });
 
   it('preserves graph edges, site scope, typed branches and absent defaults on edit', async () => {
     const body = respond(version, version);

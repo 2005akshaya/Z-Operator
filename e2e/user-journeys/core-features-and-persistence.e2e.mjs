@@ -62,10 +62,15 @@ async function main() {
     await page.waitForURL(/\/tasks\/new/, { timeout: 10_000 });
 
     // Verify HTTP mode does not pre-fill Northstar demo prompt
-    assert((await page.getByLabel(/Task name|Title/i).first().inputValue()) === '', 'Demo title leaked into /tasks/new');
+    const taskName = page.getByRole('textbox', { name: /^Task name/i });
+    assert((await taskName.inputValue()) === '', 'Demo title leaked into /tasks/new');
 
     const taskTitle = `Pending CRM Audit · நிலுவை ${id.suffix}`;
-    await page.getByLabel(/Task name|Title/i).first().fill(taskTitle);
+    const beforeEmptyDraft = audit.entries.length;
+    await page.getByRole('button', { name: 'Save draft' }).click();
+    await page.getByText(/Enter a task name between/).waitFor({ timeout: 5000 });
+    assert(!audit.mutationsSince(beforeEmptyDraft).some(e => e.path.endsWith('/tasks')), 'Blank draft sent to API');
+    await taskName.fill(taskTitle);
     await page
       .getByLabel(/What should Z-Operator do/i)
       .first()
@@ -79,6 +84,7 @@ async function main() {
     }
 
     await page.getByLabel('Approved site').locator('option:not([value=""])').first().waitFor({ state: 'attached' });
+    assert(await taskName.inputValue() === taskTitle, 'Task title lost before saving');
     // Save draft first, then click Generate plan
     await page.getByRole('button', { name: 'Save draft' }).click();
     await page.getByText(/Draft saved/i).waitFor({ state: 'visible', timeout: 10_000 });
@@ -135,7 +141,8 @@ async function main() {
     await page.getByRole('link', { name: 'Reports' }).click();
     await page.waitForURL(/\/reports/, { timeout: 10_000 });
     await page.getByRole('button', { name: /Generate report/i }).click();
-    await page.getByText(/Ready/i).first().waitFor({ state: 'visible', timeout: 15_000 });
+    // The HTTP client polls asynchronous report operations for up to 60 seconds.
+    await page.getByText('Ready', { exact: true }).first().waitFor({ state: 'visible', timeout: 65_000 });
 
     const [download] = await Promise.all([
       page.waitForEvent('download'),
