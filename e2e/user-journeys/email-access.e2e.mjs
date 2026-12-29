@@ -30,18 +30,29 @@ async function login(p, user, password) {
   await p.getByRole('button', {name:'Sign in', exact:true}).click();
   await p.waitForURL(/\/(workspaces|dashboard|onboarding)/);
 }
-async function create() {
+async function create(previousUser) {
   const p = await page();
-  const user = 'qa_' + randomBytes(7).toString('hex') + '@example.com';
+  const user = 'qa_' + randomBytes(7).toString('hex') + (previousUser ? '+new@example.org' : '@example.com');
   const password = secret();
   stage = 'email registration';
   await p.goto(base + '/auth/register');
   await p.getByLabel(/Full name/i).fill('QA Workspace Tester');
-  await p.getByLabel(/^Email address/i).fill(user);
+  const email = p.getByLabel(/^Email address/i);
+  await email.fill(previousUser ? previousUser.toUpperCase() : user);
   await p.getByLabel(/^Password/i).fill(password);
   await p.getByLabel(/^Confirm password/i).fill(password);
-  await p.getByRole('button', {name:'Create account'}).click();
-  await p.getByText('Registration request received').waitFor();
+  const submit = p.getByRole('button', {name:'Create account'});
+  if (previousUser) {
+    await submit.click();
+    const conflict = p.getByText(/This email is already registered/);
+    await conflict.waitFor();
+    assert.equal(await p.getByRole('link', {name:'Sign in instead'}).getAttribute('href'), '/auth/login');
+    assert.equal(await p.locator('code').count(), 0);
+    await email.fill(user);
+    await conflict.waitFor({state:'hidden'});
+  }
+  await submit.click();
+  await p.getByText('Account created', {exact:true}).waitFor();
   const codes = await p.locator('code').allTextContents();
   assert.equal(new Set(codes).size, 3);
   await p.getByText('Continue to sign in').click();
@@ -61,7 +72,7 @@ async function create() {
   return { p,user,id:ids[0],code:codes[0] };
 }
 try {
-  const a = await create(), b = await create();
+  const a = await create(), b = await create(a.user);
   stage = 'workspace separation';
   assert.notEqual(a.id,b.id);
   for (const [own,other] of [[a,b],[b,a]]) {

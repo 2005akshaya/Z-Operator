@@ -45,6 +45,7 @@ export const RegisterPage: React.FC = () => {
   const [confirmation, setConfirmation] = useState('');
   const [confirmationError, setConfirmationError] = useState<string>();
   const [codes, setCodes] = useState<string[]>([]);
+  const emailInput = useRef<HTMLInputElement>(null);
   const [name, setName] = useState('');
   const offlineRecovery = recoveryCodeMode && !isPreviewMode;
   const [email, setEmail] = useState('');
@@ -81,7 +82,10 @@ export const RegisterPage: React.FC = () => {
     } else if (countUnicodeChars(trimmedName) > 120) {
       nextErrors.name = 'Full name must be 120 characters or fewer.';
     }
-    const emailErr = validateEmailAddress(email, isPreviewMode);
+    // Password managers can fill the visible email without firing React's change event.
+    const submittedEmail = (emailInput.current?.value ?? email).trim();
+    setEmail(submittedEmail);
+    const emailErr = validateEmailAddress(submittedEmail, isPreviewMode);
     if (emailErr) {
       nextErrors.email = emailErr;
     }
@@ -101,7 +105,7 @@ export const RegisterPage: React.FC = () => {
     try {
       const result = await apiClient.register({
         name: trimmedName,
-        email: email.trim(),
+        email: submittedEmail,
         password,
         locale,
         timezone,
@@ -114,6 +118,11 @@ export const RegisterPage: React.FC = () => {
     } catch (err) {
       if (seq !== submitSeqRef.current) return;
       if (isApiError(err)) {
+        if (err.problem.status === 409 && err.problem.code === 'CONFLICT') {
+          setProblem(err.problem);
+          emailInput.current?.focus();
+          return;
+        }
         const mapped = extractProblemFieldErrors(err.problem);
         if (mapped.name || mapped.email || mapped.password) {
           setFieldError((prev) => ({
@@ -143,6 +152,7 @@ export const RegisterPage: React.FC = () => {
     }
   };
 
+  const emailConflict = problem?.status === 409 && problem.code === 'CONFLICT';
   return (
     <AuthLayout>
       <h2 className="text-[22px] leading-[30px] font-semibold text-[#14283C]">
@@ -152,7 +162,7 @@ export const RegisterPage: React.FC = () => {
         {offlineRecovery ? 'Use your email address to sign in. Save your recovery codes after signup. No email will be sent.' : 'Set up a personal or organization workspace with local-first defaults.'}
       </p>
 
-      {problem && (
+      {problem && !emailConflict && (
         <div className="mt-5">
           <InlineProblem problem={problem} />
         </div>
@@ -162,7 +172,7 @@ export const RegisterPage: React.FC = () => {
         <div className="mt-6 space-y-4">
           <Banner
             tone="success"
-            title="Registration request received"
+            title={codes.length ? 'Account created' : 'Registration request received'}
             description={codes.length ? 'Save these recovery codes offline before you continue. Each works once for 365 days. Anyone with a code can change your password.' : "Sign in with your email and password. If this is your first visit, create a workspace and select Continue workspace setup on the dashboard. If you received a verification token, you can enter it below."}
           />
           {codes.map((code) => <code key={code} className="block break-all select-all">{code}</code>)}
@@ -193,6 +203,8 @@ export const RegisterPage: React.FC = () => {
           />
           <TextField
             label={offlineRecovery ? 'Email address' : 'Work email'}
+            ref={emailInput}
+            readOnly={submitting}
             type="email"
             name="email"
             autoComplete="email"
@@ -200,10 +212,14 @@ export const RegisterPage: React.FC = () => {
             value={email}
             onChange={(e) => {
               setEmail(e.target.value);
+              if (emailConflict) setProblem(null);
               clearField('email');
             }}
             placeholder={isPreviewMode ? 'operator@example.test' : 'name@company.com'}
-            error={fieldError.email}
+            error={emailConflict ? 'This email is already registered. Sign in or enter a different email address.' : fieldError.email}
+            rightAction={emailConflict && (
+              <Link to="/auth/login" className="text-sm text-[#007C76] underline">Sign in instead</Link>
+            )}
           />
           <TextField
             label="Password"

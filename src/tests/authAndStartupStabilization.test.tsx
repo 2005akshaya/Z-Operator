@@ -145,6 +145,29 @@ describe('Phase 1 & 2 Stabilization — Auth Validation, Session Lifecycle & Sta
     ).resolves.toEqual({ accepted: true });
   });
 
+  it('submits the visible email when autofill changes it without a React change event', async () => {
+    const sent: string[] = [];
+    renderHttpApp('/auth/register', async (input, init) => {
+      if (String(input).endsWith('/api/v1/auth/register')) {
+        sent.push(JSON.parse(String(init?.body)).email);
+        return jsonResponse({ accepted: true }, 202);
+      }
+      return jsonResponse({
+        type: 'about:blank', title: 'Authentication required', status: 401,
+        detail: 'No session', instance: '/api/v1/auth/session',
+        code: 'SESSION_EXPIRED', correlation_id: 'c-401',
+      }, 401);
+    });
+    fireEvent.change(await screen.findByLabelText(/Full name/i), { target: { value: 'QA User' } });
+    const email = screen.getByLabelText(/Work email/i) as HTMLInputElement;
+    fireEvent.change(email, { target: { value: 'old@example.com' } });
+    fireEvent.change(screen.getByLabelText(/^Password/i), { target: { value: 'Example123456' } });
+    email.value = 'new+account@example.org';
+    fireEvent.click(screen.getByRole('button', { name: 'Create account' }));
+    await screen.findByText('Registration request received');
+    expect(sent).toEqual(['new+account@example.org']);
+  });
+
   it('AUTH-03: clears edited field error while preserving unrelated errors and suppresses duplicate submit requests', async () => {
     let registerCalls = 0;
     const capturedBodies: Array<Record<string, unknown>> = [];
