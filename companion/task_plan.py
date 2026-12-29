@@ -7,18 +7,18 @@ MODEL = "qwen2.5:1.5b"
 SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
-        "paths": {"type": "array", "items": {"type": "string"}, "maxItems": 6},
+
         "fields": {"type": "array", "items": {"type": "object", "properties": {
             "label": {"type": "string"}, "value": {"type": "string"}},
             "required": ["label", "value"], "additionalProperties": False}, "maxItems": 12},
         "confirmation": {"type": "string"},
-    }, "required": ["paths", "fields", "confirmation"],
+    }, "required": ["fields", "confirmation"],
 }
-PROMPT = """Convert the user's form task to JSON. Copy only paths, field labels, values and success heading
-from the request verbatim. Never invent values. Do not include login. The first path is the starting page.
-Example: Start at / then visit /help and /feedback. Set Name to Sam and Topic to Design. Expect Feedback received.
-{"paths":["/","/help","/feedback"],"fields":[{"label":"Name","value":"Sam"},{"label":"Topic","value":"Design"}],"confirmation":"Feedback received"}
-If unsupported, return empty arrays and empty confirmation."""
+PROMPT = """Extract the form fields and success heading from the user's request as JSON.
+Ignore navigation. Copy only field labels, values and success heading verbatim. Never invent values.
+Example: Start at /. Set Name to Sam and Topic to Design. Expect Feedback received.
+{"fields":[{"label":"Name","value":"Sam"},{"label":"Topic","value":"Design"}],"confirmation":"Feedback received"}
+If unsupported, return empty fields and empty confirmation."""
 
 
 def draft(msg):
@@ -37,7 +37,12 @@ def draft(msg):
         raw = json.loads(response.read(65536))
         if raw["model"] != MODEL or not raw["done"] or raw.get("done_reason") == "length":
             raise ValueError()
-        return validate(text, json.loads(raw["response"]))
+        parsed = json.loads(raw["response"])
+        if not isinstance(parsed, dict) or set(parsed) != {"fields", "confirmation"}:
+            raise ValueError()
+        # Only the operator's explicit paths or the popup's local placeholder can authorize navigation.
+        parsed["paths"] = re.findall(r"(?<!\S)/[a-zA-Z0-9/_-]*", text)
+        return validate(text, parsed)
     except (OSError, http.client.HTTPException):
         return {"ok": False, "reason": "Start Ollama with qwen2.5:1.5b and retry."}
     except (KeyError, TypeError, ValueError, AttributeError, RecursionError):

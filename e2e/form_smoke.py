@@ -49,10 +49,10 @@ class Handler(BaseHTTPRequestHandler):
             self.respond('<a href="/feedback">Feedback</a>')
         elif self.path == "/feedback":
             self.respond("""<form method="post" action="/save">
-            <label for="n">Name</label><input id="n" name="name" required>
-            <label for="t">Topic</label><select name="topic" id="t" required>
+            <label for="n">Full name *</label><input id="n" name="name" required>
+            <label for="t">Subject</label><select name="topic" id="t" required>
             <option value="">Choose</option><option value="design">Design</option></select>
-            <label for="c">Comment</label><textarea name="comment" id="c"></textarea>
+            <label for="c">Your comments</label><textarea name="comment" id="c"></textarea>
             <button>Send feedback</button></form>""")
         else:
             self.send_error(404)
@@ -139,12 +139,12 @@ device_planner.main()
         str(tmp / "profile"), headless=False, args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
     installed = False
     try:
-        worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+        worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=70000)
         identifier = worker.url.split("/")[2]
         setup.register(tmp, identifier, vendor)
         installed = True
         page = ctx.pages[0]
-        page.route(ORIGIN + "/**", lambda route: route.fulfill(body="Authorized origin"))
+        page.route(ORIGIN + "/**", lambda route: route.fulfill(content_type="text/html", body='<a href="/feedback">Feedback</a>'))
         page.goto(ORIGIN)
         def popup():
             panel = ctx.new_page()
@@ -175,14 +175,17 @@ device_planner.main()
             raise
         panel.close()
         for outcome in ("cancel", "confirmed", "unknown"):
+            if outcome == "confirmed" and "--ollama" in sys.argv:
+                page.goto(ORIGIN + "/help")
             panel = popup()
             if outcome == "confirmed" and "--ollama" in sys.argv:
-                panel.fill("#natural", "Start at / and follow /help then /feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.")
+                panel.fill("#natural", "Open Feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.")
                 panel.click("#draft-task")
                 panel.locator("#draft-task:enabled").wait_for(timeout=100000)
                 assert panel.input_value("#expected") == "Feedback received", panel.inner_text("#draft-result")
                 assert "Fill Comment = Excellent" in panel.input_value("#steps")
-                print("PASS live Qwen draft through popup and native port")
+                assert panel.input_value("#steps").startswith("Open /help\nFollow /feedback\n")
+                print("PASS path-free Qwen draft through popup and native port")
             else:
                 panel.fill("#steps", "Open /\nFollow /help\nFollow /feedback\nFill Name = QA\n"
                            "Fill Topic = Design\nFill Comment = A & B")
@@ -197,8 +200,10 @@ device_planner.main()
             except Exception:
                 print(panel.locator("#progress").inner_text(), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
                 raise
-            assert paths[-3:] == ["/", "/help", "/feedback"] and len(writes) == before
             ai = outcome == "confirmed" and "--ollama" in sys.argv
+            route = ["/help", "/feedback"] if ai else ["/", "/help", "/feedback"]
+            assert paths[-len(route):] == route and len(writes) == before
+            assert all(label in panel.inner_text("#review") for label in ["Full name *", "Subject", "Your comments"])
             assert ("Excellent" if ai else "A & B") in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
             altered = panel.evaluate("""async () => chrome.runtime.sendMessage({
                 type: 'task.approve.v2', digest: 'changed'

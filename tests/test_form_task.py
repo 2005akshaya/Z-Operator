@@ -7,7 +7,7 @@ from unittest.mock import Mock
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "companion"))
-from form_task import Blocked, Run, digest, parse  # noqa: E402
+from form_task import Blocked, Run, digest, match_fields, parse  # noqa: E402
 from form_transport import Site, public_host  # noqa: E402
 
 
@@ -17,6 +17,18 @@ from form_transport import Site, public_host  # noqa: E402
 def test_bad_origin(origin):
     with pytest.raises(ValueError):
         public_host(origin)
+
+
+def test_label_variations():
+    assert match_fields({"Name": "QA", "Comment": "Hi"}, ["Comments", "Full name *"]) == {
+        "Comments": "Hi", "Full name *": "QA",
+    }
+
+
+@pytest.mark.parametrize("labels", [["Name", "Full name"], ["Name", "Secret"], ["Name"], ["Name", "Unknown"]])
+def test_ambiguous_mapping(labels):
+    with pytest.raises(Blocked):
+        match_fields({"Name": "QA", "Topic": "Design"}, labels)
 
 
 def test_mixed_addresses(monkeypatch):

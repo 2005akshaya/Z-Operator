@@ -44,6 +44,29 @@ def parse(text):
     return paths, fields
 
 
+def field_key(label):
+    key = re.sub(r"\s+", " ", label.casefold()).strip(" *:")
+    key = re.sub(r"\s*\(required\)$", "", key).strip(" *:")
+    groups = {
+        "name": {"full name", "your name", "your full name"},
+        "topic": {"subject", "feedback topic"},
+        "comment": {"comments", "your comment", "your comments", "feedback message"},
+        "email": {"email address", "e-mail", "e-mail address"},
+        "phone": {"phone number", "telephone", "telephone number"},
+    }
+    return next((group for group, names in groups.items() if key in names), key)
+
+
+def match_fields(fields, labels):
+    """Accept only one-to-one mappings. Never substitute a missing value."""
+    available = {field_key(k): v for k, v in fields.items()}
+    requested = [field_key(label) for label in labels]
+    require(len(available) == len(fields) == len(labels) and set(available) == set(requested)
+            and all(label.isprintable() and len(label) <= 100 and not SENSITIVE.search(label)
+                    for label in labels), "Missing or ambiguous fields. Check labels and required inputs.")
+    return {label: available[field_key(label)] for label in labels}
+
+
 def digest(proposal):
     return hashlib.sha256(json.dumps(proposal, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
@@ -135,18 +158,24 @@ class Run:
         require(button.count() == 1 and button.is_visible() and button.is_enabled()
                 and (button.get_attribute("type") or "submit") == "submit"
                 and button.get_attribute("name") is None, "Expected one visible submit button.")
+        elements = controls.all()
+        visible_labels = []
+        for control in elements:
+            labels = control.evaluate("el => Array.from(el.labels || [], l => l.innerText.trim())")
+            require(len(labels) == 1 and labels[0], "Expected one label per field.")
+            visible_labels.append(labels[0])
+        mapped = match_fields(fields, visible_labels)
         payload = []
-        for control in controls.all():
+        for control, label in zip(elements, visible_labels, strict=True):
             name = control.get_attribute("name") or ""
             require(control.is_visible() and control.is_editable() and re.fullmatch(r"[A-Za-z][\w-]{0,63}", name)
                     and not SENSITIVE.search(name) and name not in dict(payload)
                     and control.evaluate("el => ['text','email','search','tel','number','textarea','select-one'].includes(el.type)")
                     and not control.input_value(), "Unsupported, prefilled or sensitive field.")
-            labels = control.evaluate("el => Array.from(el.labels || [], l => l.innerText.trim())")
-            require(len(labels) == 1 and labels[0] in fields, "Use the exact visible field labels.")
-            label = labels[0]
-            require(form.get_by_label(label, exact=True).count() == 1, "Ambiguous field label.")
-            value = fields[label]
+            require(form.get_by_label(label, exact=True).count() == 1
+                    and control.evaluate("el => el.labels.length === 1 && el.labels[0].innerText.trim()") == label,
+                    "Ambiguous or changed field label.")
+            value = mapped[label]
             if control.evaluate("el => el.tagName === 'SELECT'"):
                 require(control.get_by_role("option", name=value, exact=True).count() == 1,
                         "Choose a unique option by its visible text.")
@@ -156,7 +185,7 @@ class Run:
                 require(control.input_value() == value, "The site changed a field value.")
             payload.append((name, control.input_value()))
         require(form.evaluate("el => el.checkValidity()"), "Form validation failed.")
-        return button, action, payload
+        return button, action, payload, mapped
 
     def execute(self, msg, site_factory=Site):
         self.dynamic = msg.get("type") == "task.start.v3"
@@ -213,12 +242,12 @@ class Run:
                         "Navigation could not be confirmed.")
             self.notify({"state": "filling"})
             if self.dynamic:
-                for label in fields:
-                    page.get_by_label(label, exact=True).first.wait_for(state="visible")
+                page.locator("form input:visible, form textarea:visible, form select:visible").nth(
+                    len(fields) - 1).wait_for(state="visible")
             self.scripts_left = 0
-            button, action, payload = self.inspect(fields)
+            button, action, payload, mapped = self.inspect(fields)
             self.proposal = {"run": self.run_id, "origin": self.site.origin, "pages": paths,
-                             "fields": fields, "payload": payload, "post": action,
+                             "fields": mapped, "payload": payload, "post": action,
                              "button": button.inner_text()[:120], "confirmation": expected}
             key = digest(self.proposal)
             expires = time.monotonic() + 120

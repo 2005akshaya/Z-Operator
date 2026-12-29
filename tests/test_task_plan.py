@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -28,6 +29,19 @@ def test_draft_is_editable_text_only():
 def test_reject_invented_steps(changes):
     with pytest.raises(ValueError):
         validate(TEXT, {**PLAN, **changes})
+
+
+def test_model_cannot_add_navigation():
+    with patch("task_plan.http.client.HTTPConnection") as http:
+        response = http.return_value.getresponse.return_value
+        response.status = 200
+        raw = {"model": "qwen2.5:1.5b", "done": True, "response": json.dumps(PLAN)}
+        response.read.return_value = json.dumps(raw).encode()
+        request = {"type": "task.plan.v3", "goal": TEXT}
+        assert not draft(request)["ok"]
+        raw["response"] = json.dumps({k: v for k, v in PLAN.items() if k != "paths"})
+        response.read.return_value = json.dumps(raw).encode()
+        assert draft(request)["instructions"] == "Open /\nFollow /feedback\nFill Name = Alex"
 
 
 def test_no_sensitive_goal_to_model():

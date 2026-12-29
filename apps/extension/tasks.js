@@ -50,15 +50,63 @@ el('start-task').onclick = () => {
 };
 el('dynamic').onchange = () => {el('login-path').disabled = !el('dynamic').checked;};
 el('resume').onclick = () => send('resume');
+// Resolve only an explicitly named, visible link. Never pass DOM content to the planner.
+async function discover(goal) {
+  if (/(?:^|\s)\//.test(goal)) return {goal};
+  const requested = goal.match(/^(?:open|visit|go to|follow)\s+(?:the\s+)?([^.,\n]{1,70})[.,\n]\s*/i);
+  const target = requested?.[1].replace(/\s+(link|page|form)$/i, '').trim();
+  const [active] = await chrome.tabs.query({active:true, currentWindow:true});
+  if (!active?.url || active.id !== tab.id || active.url !== tab.url || !origin) {
+    throw new Error('Reopen the extension on the starting page.');
+  }
+  const [{result}] = await chrome.scripting.executeScript({
+    target:{tabId:active.id}, args:[tab.url, target || ''],
+    func:(url, name) => {
+      const simple = path => /^\/[A-Za-z0-9/_-]*$/.test(path) && !path.includes('//') && path.length <= 200;
+      if (location.href !== url || location.search || location.hash || !simple(location.pathname)
+          || new URL(url).username || new URL(url).password) return null;
+      if (!name) return [location.pathname];
+      const norm = s => s.toLowerCase().replace(/\s+/g,' ').trim();
+      const matches = Array.from(document.querySelectorAll('a[href]')).filter(a =>
+        a.checkVisibility({opacityProperty:true, visibilityProperty:true}) && a.getClientRects().length
+        && norm(a.innerText) === norm(name));
+      if (matches.length !== 1) return null;
+      const link = matches[0];
+      const path = link.getAttribute('href');
+      if (link.target || link.hasAttribute('download') || !simple(path) || link.href !== location.origin + path
+          || path === location.pathname || /(?:^|\/)(?:logout|delete|signout|unsubscribe|confirm)(?:\/|$)/i.test(path)) return null;
+      return [location.pathname, path];
+    },
+  });
+  if (!result) throw new Error('Use a simple page URL and one unique visible same-site link, or specify explicit paths.');
+  const description = requested ? goal.slice(requested[0].length) : goal;
+  // The placeholder is replaced locally only after validating the model response.
+  return {goal:'Start at /. ' + description, paths:result};
+}
+
 el('draft-task').onclick = async () => {
   el('draft-task').disabled = el('start-task').disabled = true;
   el('draft-result').textContent = 'Drafting locally. Keep this popup open…';
   el('steps').value = el('expected').value = '';
   try {
+    let input;
+    try { input = await discover(el('natural').value.trim()); }
+    catch (error) {
+      el('draft-result').textContent = error.message || 'Open the extension on the starting page.';
+      return;
+    }
     const draft = await chrome.runtime.sendNativeMessage('com.z3connect.zoperator.planner',
-      {type:'task.plan.v3', goal:el('natural').value.trim()});
+      {type:'task.plan.v3', goal:input.goal});
     if (draft?.ok && draft.instructions) {
-      el('steps').value = draft.instructions;
+      if (input.paths) {
+        const [start, ...fills] = draft.instructions.split('\n');
+        if (start !== 'Open /' || !fills.length || fills.some(line => !line.startsWith('Fill '))) {
+          el('draft-result').textContent = 'Unexpected navigation. Review the goal and try again.';
+          return;
+        }
+        const steps = input.paths.map((path,i) => (i ? 'Follow ' : 'Open ') + path);
+        el('steps').value = [...steps, ...fills].join('\n');
+      } else el('steps').value = draft.instructions;
       el('expected').value = draft.confirmation;
       el('draft-result').textContent = 'Check every step, label and value before starting.';
     } else el('draft-result').textContent = draft?.reason || 'Update the companion and run setup.cmd.';

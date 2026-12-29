@@ -33,7 +33,7 @@ exit /b 1
 """.replace("\n", "\r\n"))
         for name, flag in (("setup", ""), ("remove", " --remove")):
             bundle.writestr(name + ".cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py"' + flag + '\r\npause\r\n')
-        bundle.writestr("README.txt", """Z-Operator local companion 0.4
+        bundle.writestr("README.txt", """Z-Operator local companion 0.5
 1. Extract this folder to a permanent location. Use Chrome or Edge on desktop.
 2. Open chrome://extensions or edge://extensions. Enable developer mode and select Load unpacked.
    Select the extension folder. Pin the extension and open an authorized HTTPS page.
@@ -49,7 +49,10 @@ exit /b 1
    This package does not pair an account or install the separate recording and device-pairing host.
 6. Personal form tasks on Windows require Python 3.12. Run install-browser.cmd (downloads Playwright
    and Chromium) and setup.cmd once. Ollama is optional. Open the authorized site and the popup.
-   Use the Background form task example with exact paths, visible labels and expected success heading.
+   For example, on a page with a Feedback link, use "Open Feedback. Set Topic to Design. Expect
+   Feedback received." The popup looks for one matching same-site link on a simple HTTPS page.
+   Without a link or paths the form is assumed to be on the current page. Longer routes need paths.
+   Check detected paths before starting. Review matched labels and values before approval.
    Use non-sensitive values only. A fresh isolated Chromium starts for each run.
    Draft steps with AI uses local Qwen. Example goal
    Start at / and follow /feedback. Set Topic to Design. Expect Feedback received.
