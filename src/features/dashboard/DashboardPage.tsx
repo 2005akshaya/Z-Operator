@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, Navigate, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import { AlertCircle, ArrowRight, Plus } from 'lucide-react';
 import { useApp } from '../../app/appContext';
@@ -33,7 +33,7 @@ type PeriodKey = '7d' | '30d' | '1d';
 const PERIOD_LABELS: Record<PeriodKey, string> = {
   '7d': 'Last 7 days',
   '30d': 'Last 30 days',
-  '1d': 'Today',
+  '1d': 'Last 24 hours',
 };
 
 const PREVIEW_NORTHSTAR_WS_ID = '00000000-0000-4000-8000-000000000101';
@@ -92,7 +92,7 @@ function computeRealRunActivity(dashboard: Dashboard, period: PeriodKey, runs: R
   const totalRuns = Object.values(dashboard.counts).reduce((a, b) => a + b, 0);
   if (totalRuns === 0) return [];
 
-  if (runs.length === 0) {
+  if (runs.length !== totalRuns) {
     const completed = dashboard.counts.completed ?? 0;
     const other = Math.max(0, totalRuns - completed);
     return [{ day: PERIOD_LABELS[period], completed, other }];
@@ -119,7 +119,6 @@ function computeRealRunActivity(dashboard: Dashboard, period: PeriodKey, runs: R
   }
   return Array.from(buckets.entries())
     .reverse()
-    .slice(-7)
     .map(([day, counts]) => ({ day, ...counts }));
 }
 
@@ -157,10 +156,17 @@ export const DashboardPage: React.FC = () => {
   const canCreateTask = hasCapability(capabilities, 'task.write');
   const canManageMembers = hasCapability(capabilities, 'members.manage');
 
+  const canReadDashboard = isPreviewMode || capabilities.some(
+    (code) => code === 'task.read' || code === 'run.read' || code === 'audit.read',
+  );
+  const canOpenQueue = (route: string) => isPreviewMode || (route === '/approvals'
+    ? capabilities.includes('approval.read') || capabilities.includes('approval.decide')
+    : capabilities.includes('run.read') || capabilities.includes('exception.resolve'));
+
   const dashboardQuery = useQuery({
     queryKey: ['dashboard', activeWorkspaceId, period],
     queryFn: () => apiClient.getDashboard(activeWorkspaceId!, { from: period }),
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canReadDashboard,
   });
 
   const dashboard = dashboardQuery.data;
@@ -202,7 +208,11 @@ export const DashboardPage: React.FC = () => {
   const partialCount = dashboard?.counts.partial ?? 0;
   const runningCount = dashboard?.counts.running ?? 0;
   const queuedCount = dashboard?.counts.queued ?? 0;
-  const activeRunCount = runningCount + queuedCount;
+  const activeRunCount = Object.entries(dashboard?.counts ?? {}).reduce(
+    (sum, [state, count]) => sum + (['queued', 'running', 'awaiting_approval', 'paused',
+      'manual_takeover', 'retrying', 'reconciling', 'verifying'].includes(state) ? count : 0), 0,
+  );
+  const attentionRoute = attentionItems.find((item) => canOpenQueue(item.route))?.route;
   const attentionTotal = dashboard ? dashboard.pending_approvals + dashboard.open_exceptions : 0;
 
   const estimatedHours = useMemo(() => {
@@ -213,6 +223,8 @@ export const DashboardPage: React.FC = () => {
     const formatted = hrs % 1 === 0 ? hrs.toFixed(1) : Number(hrs.toFixed(2)).toString();
     return `${formatted} h`;
   }, [dashboard?.roi.time_saved_minutes]);
+
+  if (!canReadDashboard) return <Navigate to="/403" replace />;
 
   return (
     <div className="space-y-6">
@@ -239,7 +251,7 @@ export const DashboardPage: React.FC = () => {
             >
               <option value="7d">Last 7 days</option>
               <option value="30d">Last 30 days</option>
-              <option value="1d">Today</option>
+              <option value="1d">Last 24 hours</option>
             </select>
             <Button
               variant="primary"
@@ -336,14 +348,14 @@ export const DashboardPage: React.FC = () => {
                 ? `${dashboard.pending_approvals} approvals · ${dashboard.open_exceptions} exceptions`
                 : 'Unavailable'
             }
-            onClick={() => navigate('/approvals')}
+            onClick={attentionRoute ? () => navigate(attentionRoute) : undefined}
           />
           <MetricCard
             label="Estimated time saved"
             value={estimatedHours}
             unavailableLabel="No baseline"
             detail={
-              dashboard?.roi.completed
+              estimatedHours && dashboard?.roi.completed
                 ? `${dashboard.roi.completed} comparable runs · Estimated`
                 : 'Add manual baseline in Analytics'
             }
@@ -359,7 +371,7 @@ export const DashboardPage: React.FC = () => {
             <div>
               <h2 className="text-[16px] font-semibold text-[#14283C]">Run activity</h2>
               <p className="text-[12px] text-[#526779] mt-0.5">
-                Actual states by day · {PERIOD_LABELS[period]}
+                {!isPreviewMode && totalRuns > recentRuns.length ? 'Period totals' : 'Run states'} · {PERIOD_LABELS[period]}
                 {isPreviewMode ? ' · Synthetic sample' : ''}
               </p>
             </div>
@@ -377,6 +389,8 @@ export const DashboardPage: React.FC = () => {
 
           {dashboardQuery.isLoading ? (
             <SkeletonBlock className="h-44 w-full" />
+          ) : !dashboard ? (
+            <p>Run activity unavailable</p>
           ) : activitySeries.length === 0 ? (
             <EmptyState
               title="No run activity in this period"
@@ -386,8 +400,8 @@ export const DashboardPage: React.FC = () => {
             <div
               role="img"
               aria-label={`Run activity bar chart for ${PERIOD_LABELS[period]}`}
-              className="grid gap-3 pt-4"
-              style={{ gridTemplateColumns: `repeat(${activitySeries.length}, minmax(0, 1fr))` }}
+              className="grid gap-3 pt-4 overflow-x-auto"
+              style={{ gridTemplateColumns: `repeat(${activitySeries.length}, minmax(64px, 1fr))` }}
             >
               {activitySeries.map((bucket) => {
                 const completedPct = Math.round((bucket.completed / maxActivity) * 100);
@@ -436,15 +450,18 @@ export const DashboardPage: React.FC = () => {
               <SkeletonBlock className="h-14" />
               <SkeletonBlock className="h-14" />
             </div>
+          ) : !dashboard ? (
+            <p>Attention counts unavailable</p>
           ) : attentionItems.length === 0 ? (
             <EmptyState
               title="All clear"
-              description="No pending human approvals, unresolved exceptions, or disconnected runners."
+              description="No pending approvals or open exceptions visible to you."
             />
           ) : (
             <ul className="divide-y divide-[#E8EFF3]">
               {attentionItems.map((item) => (
                 <li key={item.id} className="py-3 first:pt-0 last:pb-0">
+                  {!canOpenQueue(item.route) ? <p className="text-sm">{item.title}</p> : (
                   <Link
                     to={item.route}
                     className="group flex items-start justify-between gap-2 rounded-lg p-1.5 -mx-1.5 hover:bg-[#F4F7FA] transition-colors"
@@ -472,6 +489,7 @@ export const DashboardPage: React.FC = () => {
                       aria-hidden="true"
                     />
                   </Link>
+                  )}
                 </li>
               ))}
             </ul>
@@ -504,10 +522,12 @@ export const DashboardPage: React.FC = () => {
             <SkeletonBlock className="h-11" />
             <SkeletonBlock className="h-11" />
           </div>
+        ) : !dashboard ? (
+          <p className="p-5">Recent runs unavailable</p>
         ) : recentRuns.length === 0 ? (
           <div className="p-5">
             <EmptyState
-              title="No runs in this workspace yet"
+              title="No runs in this period"
               description="Draft a task, review its execution plan, and confirm the digest before launching your first browser run."
               action={
                 canCreateTask ? (

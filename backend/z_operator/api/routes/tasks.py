@@ -310,6 +310,27 @@ def get_dashboard(
         member_id=principal.member_id,
         user_id=principal.session.user_id,
     ) as conn:
+        bounds = {"ws": str(principal.workspace_id), "fr": window_start, "to": window_end}
+        totals = conn.execute(text("""
+            SELECT status, verification, count(*) AS n
+            FROM zo.runs
+            WHERE workspace_id = :ws AND created_at >= :fr AND created_at < :to
+            GROUP BY status, verification
+        """), bounds).mappings().all()
+        # Inbox and attention queues reflect current, actionable records across periods.
+        attention = conn.execute(text("""
+            SELECT
+              CASE WHEN :approvals THEN (SELECT count(*) FROM zo.approval_requests
+                WHERE workspace_id = :ws AND status = 'pending' AND expires_at > now()) ELSE 0 END AS pending,
+              CASE WHEN :exceptions THEN (SELECT count(*) FROM zo.exceptions
+                WHERE workspace_id = :ws AND status = 'open') ELSE 0 END AS open_count,
+              (SELECT count(*) FROM zo.notifications WHERE workspace_id = :ws
+                AND member_id = :member AND read_at IS NULL) AS unread
+        """), {
+            "ws": bounds["ws"], "member": principal.member_id,
+            "approvals": bool(principal.capabilities & {"approval.read", "approval.decide", "audit.read"}),
+            "exceptions": bool(principal.capabilities & {"run.read", "exception.resolve", "audit.read"}),
+        }).mappings().one()
         runs_rows = conn.execute(
             text(
                 "SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, "
@@ -318,48 +339,46 @@ def get_dashboard(
                 "FROM zo.runs WHERE workspace_id = :ws AND created_at >= :fr AND created_at < :to "
                 "ORDER BY created_at DESC, id DESC LIMIT 50"
             ),
-            {"ws": str(principal.workspace_id), "fr": window_start, "to": window_end},
+            bounds,
         ).mappings().all()
 
     counts: dict[str, int] = {}
     active_runs: list[RunDTO] = []
     recent_runs: list[RunDTO] = []
-    completed_n = 0
-    partial_n = 0
-    failed_n = 0
+    verification: dict[str, int] = {}
+    for row in totals:
+        state, result = str(row["status"]), str(row["verification"])
+        counts[state] = counts.get(state, 0) + row["n"]
+        verification[result] = verification.get(result, 0) + row["n"]
 
     for r in runs_rows:
         st = str(r["status"])
-        counts[st] = counts.get(st, 0) + 1
         dto = _row_to_run_dto(r)
         if len(recent_runs) < 10:
             recent_runs.append(dto)
         if st in ("queued", "running", "awaiting_approval", "paused", "manual_takeover", "retrying", "reconciling", "verifying"):
             active_runs.append(dto)
-        elif st == "completed":
-            completed_n += 1
-        elif st == "partial":
-            partial_n += 1
-        elif st == "failed":
-            failed_n += 1
 
     return DashboardDTO(
         window_start=window_start,
         window_end=window_end,
         counts=counts,
+        pending_approvals=attention["pending"],
+        open_exceptions=attention["open_count"],
+        unread_notifications=attention["unread"],
         active_runs=active_runs,
         recent_runs=recent_runs,
         roi=DashboardROISummaryDTO(
             window_start=window_start,
             window_end=window_end,
-            completed=completed_n,
-            partial=partial_n,
-            failed=failed_n,
+            completed=counts.get("completed", 0),
+            partial=counts.get("partial", 0),
+            failed=counts.get("failed", 0),
             coverage=CoverageDTO(
-                observed_count=len(runs_rows),
-                verified_count=completed_n,
-                failed_count=failed_n,
-                unknown_count=partial_n,
+                observed_count=sum(counts.values()),
+                verified_count=verification.get("pass", 0),
+                failed_count=verification.get("fail", 0),
+                unknown_count=verification.get("unknown", 0),
                 limitations=["ROI baselines not configured; manual savings reported as null."],
             ),
         ),

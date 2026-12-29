@@ -59,11 +59,23 @@ async function main() {
     const roleDlg = ownerPage.getByRole('dialog');
     await roleDlg.getByLabel('Role label').fill('QA Read & Report Reviewer');
     await roleDlg.getByLabel('Description').fill('Scoped read + report export verification role');
+    await roleDlg.getByRole('checkbox', { name: 'task.read' }).uncheck();
+    await roleDlg.getByRole('checkbox', { name: 'run.read' }).uncheck();
     await roleDlg.getByRole('checkbox', { name: 'report.create' }).check();
+    await roleDlg.getByRole('checkbox', { name: 'data.read' }).check();
     await roleDlg.getByRole('button', { name: 'Create role' }).click();
     await roleDlg.waitFor({ state: 'hidden', timeout: 10_000 });
     await ownerPage.getByRole('heading', { name: 'QA Read & Report Reviewer' }).waitFor({ state: 'visible' });
     await ownerPage.screenshot({ path: path.join(SHOT_DIR, 'verified-custom-role-created.png') });
+
+    await ownerPage.setViewportSize({width:390, height:840});
+    await ownerPage.goto(webOrigin + '/audit', {waitUntil:'networkidle'});
+    await ownerPage.getByRole('cell', {name:'role.create', exact:true}).first().waitFor();
+    assert(!await ownerPage.evaluate(() => document.documentElement.scrollWidth > innerWidth), 'Audit overflow');
+    await ownerPage.getByRole('button', {name:'Open navigation menu'}).click();
+    await ownerPage.getByRole('dialog').getByRole('link', {name:'Overview'}).click();
+    await ownerPage.getByText('Governance-only role active').waitFor();
+    await ownerPage.setViewportSize({width:1366,height:840});
 
     // 3. Register & sign in Peer user in independent browser context
     await uiRegisterAndSignIn(peerPage, webOrigin, {
@@ -98,6 +110,29 @@ async function main() {
     assert(await peerPage.getByRole('button', { name: 'New workflow' }).first().isDisabled(), 'Viewer must not hold workflow.write');
     await peerPage.goto(`${webOrigin}/schedules`, { waitUntil: 'networkidle' });
     assert(await peerPage.getByRole('button', { name: 'New schedule' }).first().isDisabled(), 'Viewer must not hold schedule.manage');
+
+    // Exercise admin-only and data-only membership without implicit execution or metrics.
+    const changeRole = async (previous, next) => {
+      await ownerPage.reload({waitUntil:'networkidle'});
+      await ownerPage.locator('tr', {hasText:peerId.email}).getByRole('button', {name:'Roles'}).click();
+      const dialog = ownerPage.getByRole('dialog');
+      await dialog.getByRole('checkbox', {name:previous}).uncheck();
+      await dialog.getByRole('checkbox', {name:next}).check();
+      await dialog.getByRole('button', {name:'Save roles'}).click();
+      await dialog.waitFor({state:'hidden'});
+    };
+    await changeRole(/Auditor/i, /^Admin/i);
+    await peerPage.goto(webOrigin + '/dashboard', {waitUntil:'networkidle'});
+    assert(await peerPage.getByRole('button', {name:'New task'}).isDisabled(), 'Admin received task access');
+    await changeRole(/^Admin/i, /QA Read & Report Reviewer/);
+    const restricted = [];
+    peerPage.on('request', req => {
+      if (new URL(req.url()).pathname.endsWith('/dashboard') && req.resourceType() === 'fetch') restricted.push(1);
+    });
+    await peerPage.goto(webOrigin + '/dashboard', {waitUntil:'networkidle'});
+    await peerPage.waitForURL('**/403');
+    assert(restricted.length === 0, 'Data-only role requested dashboard metrics');
+    await changeRole(/QA Read & Report Reviewer/, /Auditor/i);
 
     // 6. Owner promotes Peer to Workflow Editor -> Peer refreshes & can create workflow, still cannot create schedule
     await ownerPage.reload({waitUntil:'networkidle'});
@@ -191,7 +226,7 @@ async function main() {
     const summary = {
       suite: 'workspace-management.e2e.mjs',
       status: 'PASS',
-      rolesTested: ['owner', 'auditor', 'workflow_editor', 'approver', 'custom_role'],
+      rolesTested: ['owner', 'admin', 'viewer', 'workflow_editor', 'approver', 'custom_role'],
       revocationEnforced: true,
       crossWorkspaceCacheIsolated: true,
     };

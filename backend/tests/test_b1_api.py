@@ -340,6 +340,10 @@ def test_workspace_rbac_separation_idempotency_concurrency_and_cross_tenant(
         audit = client_a.get(f"/api/v1/workspaces/{ws_id}/audit")
         assert audit.status_code == 200
         assert len(audit.json()["items"]) >= 4
+        operations = {event["operation"] for event in audit.json()["items"]}
+        assert {"site.create", "member.update"} <= operations
+        assert all(secret not in audit.text for secret in (raw_invite_token, csrf_a, csrf_b))
+        assert client_b.get(f"/api/v1/workspaces/{ws_id}/audit").status_code == 403
 
 
 def test_b1_openapi_inventory_alignment(test_settings: Settings) -> None:

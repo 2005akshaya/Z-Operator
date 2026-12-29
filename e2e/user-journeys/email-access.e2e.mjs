@@ -99,6 +99,24 @@ try {
   await login(r,a.user,password);
   assert.equal(await r.evaluate(async id => (await fetch('/api/v1/workspaces/' + id + '/me')).status, a.id),200);
   console.log('PASS reset, old session revoked, second user unaffected, new login');
+  stage = 'independent browser sessions';
+  for (const attempt of [1, 2]) {
+    const fresh = await chromium.launch({ executablePath: findBrowserExecutable(), headless: true });
+    try {
+      const other = await fresh.newPage();
+      await other.goto(base + '/dashboard');
+      await other.waitForURL(/auth\/login/);
+      await login(other, a.user, password);
+      await other.getByText('Governance-only role active', {exact:true}).waitFor();
+      for (const active of [other, r]) {
+        assert.equal(await active.evaluate(async id =>
+          (await fetch('/api/v1/workspaces/' + id + '/me')).status, a.id), 200);
+      }
+      console.log('PASS independent login and retained workspace', attempt);
+    } finally {
+      await fresh.close();
+    }
+  }
 } catch (err) {
   console.error('FAIL',stage,err.name,err.code ?? '',err.stack?.match(/email-access.e2e.mjs:\d+/)?.[0]);
   for (const p of pages) console.error(new URL(p.url()).pathname, await p.locator('h2, [role=alert] strong').allTextContents().catch(()=>[]));

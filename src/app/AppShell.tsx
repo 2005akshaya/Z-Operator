@@ -191,6 +191,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
   });
 
   const unreadCount = unreadQuery.data?.items.length ?? 0;
+  const unreadLabel = unreadQuery.data?.has_more ? `${unreadCount}+` : String(unreadCount);
   const breadcrumb = getBreadcrumb(location.pathname);
   const activePlane = activeWorkspace?.plane ?? 'local';
 
@@ -358,13 +359,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <Link
                 to="/notifications"
                 className="relative inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-[13px] font-medium text-[#14283C] hover:bg-[#F4F7FA] transition-colors"
-                aria-label={`Notifications${unreadCount > 0 ? `, ${unreadCount} unread` : ''}`}
+                aria-label={`Notifications${unreadCount > 0 ? `, ${unreadLabel} unread` : ''}`}
               >
                 <Bell className="h-4 w-4 text-[#526779]" aria-hidden="true" />
                 <span className="hidden sm:inline">Notifications</span>
                 {unreadCount > 0 && (
                   <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#007C76] px-1.5 text-[11px] font-semibold text-white tabular-nums">
-                    {unreadCount}
+                    {unreadLabel}
                   </span>
                 )}
               </Link>

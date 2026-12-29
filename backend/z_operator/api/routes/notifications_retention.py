@@ -98,6 +98,7 @@ def _row_to_deletion_dto(row: Any) -> DeletionJobDTO:
 @router.get("/notifications", response_model=PageResponse[NotificationDTO])
 def list_notifications(
     unread_only: bool = Query(default=False),
+    unread: bool = Query(default=False, include_in_schema=False),
     cursor: str | None = Query(default=None),
     limit: int = Query(default=50, ge=1, le=200),
     principal: WorkspacePrincipal = Depends(require_workspace_member),
@@ -105,6 +106,7 @@ def list_notifications(
     db: DatabaseRegistry = Depends(get_db_registry),
 ) -> PageResponse[NotificationDTO]:
     """Recipient-scoped notification inbox (strictly filtered to caller's member_id)."""
+    unread_only = unread_only or unread
     filters = {"unread_only": unread_only}
     clauses = ["workspace_id = :ws", "member_id = :mid"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "mid": str(principal.member_id), "lim": limit + 1}

@@ -6,7 +6,7 @@ import json
 import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -252,6 +252,33 @@ def test_e2e_synthetic_crm_extraction_and_all_report_formats(
         # Dashboard returns accurate counts
         dash = client.get(f"/api/v1/workspaces/{ws_id}/dashboard").json()
         assert dash["counts"].get("completed", 0) >= 1
+
+        # Keep the detail list bounded without losing older outcomes or conflating state with verification.
+        with db_registry.worker_tx(workspace_id=UUID(ws_id)) as conn:
+            conn.execute(text("""
+                INSERT INTO zo.runs (workspace_id, task_id, plan_id, owner_id, policy_id, kind,
+                    status, verification, browser_mode, inference_mode, deadline, created_at)
+                SELECT workspace_id, task_id, plan_id, owner_id, policy_id, kind,
+                    (CASE n WHEN 1 THEN 'blocked' WHEN 2 THEN 'failed' ELSE 'completed' END)::zo.run_state,
+                    'unknown', browser_mode, inference_mode, deadline,
+                    now() - n * interval '1 minute'
+                FROM zo.runs CROSS JOIN generate_series(1, 52) n
+                WHERE workspace_id = :ws AND id = :rid
+            """), {"ws": ws_id, "rid": dash["recent_runs"][0]["id"]})
+            conn.execute(text("""
+                INSERT INTO zo.exceptions (workspace_id, run_id, code, severity, status, detail)
+                VALUES (:ws, :rid, 'TEST', 'warning', 'open', '{}')
+            """), {"ws": ws_id, "rid": dash["recent_runs"][0]["id"]})
+        dashboard_url = f"/api/v1/workspaces/{ws_id}/dashboard"
+        full = client.get(dashboard_url).json()
+        assert full["counts"] == {"completed": 51, "blocked": 1, "failed": 1}
+        assert len(full["recent_runs"]) == 10
+        assert full["roi"]["coverage"]["unknown_count"] == 52
+        assert full["open_exceptions"] == 1
+        window = client.get(dashboard_url, params={"from": "1h", "to": "24h"}).json()
+        assert window["counts"] == {}
+        assert window["recent_runs"] == []
+        assert client.get(dashboard_url + "?from=2025-01-01&to=2024-01-01").status_code == 422
 
         endpoint = f"/api/v1/workspaces/{ws_id}/reports/{rep_id}"
         headers = {"X-CSRF-Token": csrf, "Idempotency-Key": f"delete-{uuid4()}"}

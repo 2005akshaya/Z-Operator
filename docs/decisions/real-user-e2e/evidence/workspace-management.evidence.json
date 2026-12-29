@@ -3,7 +3,8 @@
   "status": "PASS",
   "rolesTested": [
     "owner",
-    "auditor",
+    "admin",
+    "viewer",
     "workflow_editor",
     "approver",
     "custom_role"

@@ -44,10 +44,15 @@ try {
     for (const path of ['/auth/register', '/auth/recovery', '/schedules']) {
       const nav = await page.goto(origin + path);
       assert.equal(nav.status(), 200);
-      await page.locator('input[type=email]').first().waitFor();
+      if (path === '/auth/recovery') {
+        await page.getByLabel(/^Recovery code/i).waitFor();
+      } else {
+        await page.locator('input[type=email]').first().waitFor();
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false);
       const dest = new URL(page.url()).pathname;
       report.pages.push([path, dest]);
-      assert.equal(dest, path === '/schedules' ? '/auth/login' : path);
+      assert.equal(dest, path === '/schedules' ? '/auth/login' : path === '/auth/recovery' ? '/auth/reset' : path);
     }
     report.pageErrors = errors;
     result.sessions.push(report);

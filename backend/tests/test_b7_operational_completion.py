@@ -134,6 +134,9 @@ def test_b7_notifications_dedupe_recipient_scoping_and_gated_channels(
         # Member A sees both notifications; Member B (same workspace) sees 0 and cannot read A's notification
         inbox_a = c1.get(f"/api/v1/workspaces/{ws_id}/notifications").json()["items"]
         assert len(inbox_a) == 2
+        dashboard = f"/api/v1/workspaces/{ws_id}/dashboard"
+        assert c1.get(dashboard).json()["unread_notifications"] == 2
+        assert c2.get(dashboard).json()["unread_notifications"] == 0
         assert len(c2.get(f"/api/v1/workspaces/{ws_id}/notifications").json()["items"]) == 0
         assert (
             c2.post(
@@ -158,6 +161,8 @@ def test_b7_notifications_dedupe_recipient_scoping_and_gated_channels(
         )
         assert r_all.status_code == 200
         assert r_all.json()["updated"] == 1
+        assert c1.get(dashboard).json()["unread_notifications"] == 0
+        assert c1.get(f"/api/v1/workspaces/{ws_id}/notifications?unread=true").json()["items"] == []
         assert len(c1.get(f"/api/v1/workspaces/{ws_id}/notifications?unread_only=true").json()["items"]) == 0
 
         # Channel preferences: in_app succeeds; email & webhook remain gated (403 CHANNEL_UNAVAILABLE)

@@ -2,12 +2,21 @@
   "suite": "auth-and-onboarding.e2e.mjs",
   "status": "PASS",
   "unicodeVerified": true,
+  "localVerificationAndResetConfirmed": true,
   "storageHygieneVerified": true,
   "mutationsCaptured": [
     {
       "method": "POST",
       "path": "/api/v1/auth/register",
       "status": 202,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/verify-email",
+      "status": 204,
       "hasCsrfHeader": false,
       "hasIdempotencyHeader": false,
       "hasIfMatchHeader": false
@@ -38,7 +47,7 @@
     },
     {
       "method": "PUT",
-      "path": "/api/v1/workspaces/2f3e3b8f-7b86-4c56-a2a9-4a6207ff27cf/members/a64e5345-6b77-4f1d-b4cf-41ad02e09563/roles",
+      "path": "/api/v1/workspaces/9f8a2c00-33d7-4470-86a3-7b6d70ef4f95/members/f0b8baf0-1385-4702-954d-650bd105d826/roles",
       "status": 200,
       "hasCsrfHeader": true,
       "hasIdempotencyHeader": false,
@@ -72,6 +81,14 @@
       "method": "POST",
       "path": "/api/v1/auth/recovery",
       "status": 202,
+      "hasCsrfHeader": false,
+      "hasIdempotencyHeader": false,
+      "hasIfMatchHeader": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/auth/reset",
+      "status": 204,
       "hasCsrfHeader": false,
       "hasIdempotencyHeader": false,
       "hasIfMatchHeader": false
