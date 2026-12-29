@@ -56,13 +56,7 @@ def run() -> None:
             page.bring_to_front()
             popup.goto(f"chrome-extension://{extension_id}/popup.html")
             print("origin", popup.locator("#site").inner_text())
-            popup.locator("#verify-ai").click()
-            popup.locator("#verify-ai:enabled").wait_for(timeout=80000)
-            print("verification", popup.locator("#ai-status").inner_text())
-            assert "Verified locally" in popup.locator("#ai-status").inner_text()
-            popup.locator("#plan").click()
-            popup.locator("#plan:enabled").wait_for(timeout=80000)
-            print("plan", popup.locator("#ai-status").inner_text())
+            assert popup.locator("#verify-ai, #plan").count() == 0
             assert popup.locator("#reader input:checked").count() == 3
             popup.locator("#read").click(timeout=6000)
             popup.locator("#result").wait_for(timeout=8000)

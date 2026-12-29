@@ -16,10 +16,10 @@
         <summary>Background form task</summary>
         <p id="task-origin"></p>
         <p>Use a site you trust and have permission to automate. Never put passwords, private data or payments in instructions.</p>
-        <label for="natural">Describe the task for local Qwen</label>
+        <label for="natural">Describe the task using Set and Expect</label>
         <p>Start on the form or name one visible link. Review the detected paths before running. For longer routes include each path.</p>
         <textarea id="natural" rows="4" maxlength="900" placeholder="Open Feedback. Set Topic to Design. Expect Feedback received."></textarea>
-        <button id="draft-task" class="secondary">Draft steps with AI</button>
+        <button id="draft-task" class="secondary">Draft steps</button>
         <p id="draft-result" role="status"></p>
         <label><input type="checkbox" id="dynamic"> Allow same-site scripts for dynamic fields</label>
         <p>Only enable on a trusted site. Scripts can see what you fill. Background API calls are blocked.</p>
@@ -43,13 +43,6 @@
         <h2>Read this page</h2>
         <p>Only use pages you have permission to read. Results stay here until this popup closes.</p>
         <p id="site" class="notice"></p>
-        <label for="goal">Optional local AI goal</label>
-        <textarea id="goal" rows="2" maxlength="400">Read the page title, headings and links.</textarea>
-        <div class="row">
-          <button id="verify-ai" type="button" class="secondary">Verify Ollama</button>
-          <button id="plan" type="button">Plan with AI</button>
-        </div>
-        <p id="ai-status" role="status">Only your goal goes to local Qwen. Never enter secrets.</p>
         <fieldset>
           <legend>Review fields</legend>
           <label><input type="checkbox" value="title" checked> Title</label>
@@ -60,9 +53,9 @@
         <p id="summary" role="status"></p>
         <pre id="result" hidden></pre>
         <button id="save" type="button" hidden>Download JSON</button>
-        <details><summary>Local AI setup</summary>
+        <details><summary>Companion setup</summary>
           <p>Extension ID</p><code id="extension-id"></code>
-          <p>Run setup.cmd in the extracted folder with this ID. Start Ollama with qwen2.5:1.5b installed. Manual reading works without AI.</p>
+          <p>Run setup.cmd in the extracted folder with this ID. Reading selected fields needs no companion or model.</p>
         </details>
       </section>
       <details><summary>Workspace pairing and recording</summary>

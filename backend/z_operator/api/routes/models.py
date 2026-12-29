@@ -384,6 +384,10 @@ def _row_to_provider_dto(r: Any) -> ProviderDTO:
             verified_at = None
             if is_synth_verified and status == "ready":
                 status = "disabled"
+    if r["provider"] == "ollama" and not settings.zo_allow_synthetic_adapters:
+        if status == "ready":
+            status = "disabled"
+        verified_at = None
     qc = {str(k): str(v) for k, v in raw_qc.items() if str(k) != "verification_mode"}
     return ProviderDTO(
         id=r["id"],
@@ -477,6 +481,9 @@ def put_provider(
     expected_rev = parse_if_match(if_match)
 
     # Document 03 governing privacy boundary: confidential & restricted data are strictly local-only
+    if provider == "ollama" and payload.enabled and not get_settings().zo_allow_synthetic_adapters:
+        raise ApiProblem(status=503, code="PROVIDER_UNAVAILABLE", title="Provider retired",
+                         detail="This provider has been removed from device execution.")
     if provider in ("gemini", "groq") and any(c in ("confidential", "restricted") for c in payload.allowed_classes):
         raise ApiProblem(
             status=403,

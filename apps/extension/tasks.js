@@ -80,7 +80,7 @@ async function discover(goal) {
   });
   if (!result) throw new Error('Use a simple page URL and one unique visible same-site link, or specify explicit paths.');
   const description = requested ? goal.slice(requested[0].length) : goal;
-  // The placeholder is replaced locally only after validating the model response.
+  // The placeholder is replaced locally only after validating the draft.
   return {goal:'Start at /. ' + description, paths:result};
 }
 
@@ -111,7 +111,7 @@ el('draft-task').onclick = async () => {
       el('draft-result').textContent = 'Check every step, label and value before starting.';
     } else el('draft-result').textContent = draft?.reason || 'Update the companion and run setup.cmd.';
   } catch {
-    el('draft-result').textContent = 'Check your companion installation and Ollama.';
+    el('draft-result').textContent = 'Check your companion installation and retry.';
   } finally { await send('status'); }
 };
 el('approve').onclick = () => send('approve', {digest});

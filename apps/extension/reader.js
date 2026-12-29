@@ -1,8 +1,7 @@
 // Executed only in the extension popup. The page has no messaging channel to the model.
 const byId = (id) => document.getElementById(id);
 const fields = [...document.querySelectorAll('#reader input')];
-const controls = ['read', 'plan', 'verify-ai', 'goal'].map(byId);
-const host = 'com.z3connect.zoperator.planner';
+const controls = [byId('read')];
 let current;
 let busy = false;
 byId('extension-id').textContent = chrome.runtime.id;
@@ -30,41 +29,6 @@ try {
 } catch {
   byId('site').textContent = 'Open an authorized HTTPS page and click the extension icon again.';
 } finally { lock(false); }
-const errors = {
-  OLLAMA_OFFLINE: 'Start Ollama on this computer and retry.',
-  MODEL_MISSING: 'The local qwen2.5:1.5b model is missing.',
-  MODEL_UNAVAILABLE: 'Ollama could not load this model.',
-  UNSUPPORTED_GOAL: 'Choose a read-only goal using titles, headings or links.',
-  INVALID_PLAN: 'The model returned an unusable plan. Review fields manually.',
-  REVIEW_FIELDS: 'The model missed a requested field. Select fields manually.',
-};
-async function plan(verify) {
-  if (busy) return;
-  clear();
-  lock(true);
-  const status = byId('ai-status');
-  status.textContent = 'Waiting for local Qwen…';
-  if (!verify) fields.forEach(el => {el.checked = false;});
-  try {
-    const goal = byId('goal').value.trim();
-    if (!verify && !goal) {status.textContent = 'Enter a goal first.'; return;}
-    const result = await chrome.runtime.sendNativeMessage(host, verify ? {type:'local.verify'} : {type:'local.plan',goal});
-    if (!result?.ok) {status.textContent = errors[result?.code] || 'Local planning unavailable.'; return;}
-    if (result.model !== 'qwen2.5:1.5b' || !Array.isArray(result.fields) || !result.fields.length ||
-        !result.fields.every(f => fields.some(el => el.value === f))) throw Error();
-    if (!verify) fields.forEach(el => {el.checked = result.fields.includes(el.value);});
-    status.textContent = verify ? 'Verified locally · Qwen 2.5 1.5B' : 'Qwen selected ' + result.fields.join(', ') + '. Review before reading.';
-  } catch {status.textContent = 'Local planner unavailable. Check Local AI setup below.';}
-  finally {lock(false);}
-}
-byId('verify-ai').onclick = () => plan(true);
-byId('plan').onclick = () => plan(false);
-byId('goal').oninput = () => {
-  clear();
-  byId('ai-status').textContent = 'Plan again or select fields manually.';
-  fields.forEach(el => {el.checked = false;});
-  lock(false);
-};
 for (const el of fields) el.onchange = () => {clear();lock(false);};
 
 // Self-contained isolated-world function. No clicks, navigation, storage, form values or page HTML.

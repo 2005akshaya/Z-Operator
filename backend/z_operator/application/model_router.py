@@ -225,7 +225,6 @@ class ModelRouter:
             }
         else:
             self.adapters = {
-                "ollama": GatedLiveProviderAdapter("ollama"),
                 "gemini": GatedLiveProviderAdapter("gemini"),
                 "groq": GatedLiveProviderAdapter("groq"),
             }

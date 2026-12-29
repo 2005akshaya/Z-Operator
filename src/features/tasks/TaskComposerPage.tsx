@@ -1,3 +1,4 @@
+import { DeviceDictation } from './DeviceDictation';
 import React, { useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -342,7 +343,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
     }
   };
 
-  const readyModels = (modelsQuery.data?.items ?? []).filter((m) => m.availability === 'ready');
+  const readyModels = (modelsQuery.data?.items ?? []).filter((m) => m.availability === 'ready' && (isPreviewMode || m.provider !== 'ollama'));
 
   return (
     <form onSubmit={(e) => void handleGeneratePlan(e)} className="space-y-6">
@@ -409,7 +410,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
                 size="sm"
                 leftIcon={<Mic className="h-4 w-4" />}
                 onClick={() => {
-                  if (!micConsent) {
+                  if (isPreviewMode && !micConsent) {
                     void handleToggleConsent(true);
                   }
                   const el = document.getElementById('voice-panel-section');
@@ -595,7 +596,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
               value={inferenceMode}
               onChange={(e) => setInferenceMode(e.target.value as InferenceMode)}
               options={[
-                { value: 'local', label: 'Local · eligible model' },
+                { value: 'local', label: isPreviewMode ? 'Local · eligible model' : 'Cloud blocked · manual only' },
                 { value: 'auto', label: 'Intelligent auto (free-only)' },
               ]}
             />
@@ -612,7 +613,20 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
               ]}
             />
 
-            {/* Voice transcript preview card matching M03 */}
+            {!isPreviewMode ? (
+              <DeviceDictation
+                key={activeWorkspaceId}
+                language={voiceLang}
+                changeLanguage={setVoiceLang}
+                consent={async granted => {
+                  if (!activeWorkspaceId) throw Error();
+                  const saved = await apiClient.recordConsent(activeWorkspaceId,
+                    { kind: 'voice_capture', granted }, { idempotencyKey: generateIdempotencyKey() });
+                  return saved.granted;
+                }}
+                apply={text => setPrompt(previous => [previous.trimEnd(), text].filter(Boolean).join(' '))}
+              />
+            ) : (
             <div
               id="voice-panel-section"
               className="rounded-[10px] border border-[#B4E6DD] bg-[#DBF4EF]/55 p-4 space-y-3"
@@ -687,6 +701,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
                 </div>
               )}
             </div>
+            )}
 
             <p className="text-[12px] leading-[18px] text-[#526779]">
               Limits: 40 steps, 10 pages, 500 items. Edit before generating plan.

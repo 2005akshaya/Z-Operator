@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import importlib.util
-import json
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
 
@@ -14,6 +13,10 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 planner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(planner)
+draft_spec = importlib.util.spec_from_file_location("task_plan", Path(planner.__file__).with_name("task_plan.py"))
+assert draft_spec and draft_spec.loader
+task_plan = importlib.util.module_from_spec(draft_spec)
+draft_spec.loader.exec_module(task_plan)
 
 
 @pytest.mark.parametrize("msg", [
@@ -25,27 +28,36 @@ spec.loader.exec_module(planner)
     {"type": "local.plan", "goal": 1},
 ])
 def test_reject_before_contact(msg: dict[str, object]) -> None:
-    with patch.object(planner, "generate") as request:
+    with patch("socket.socket") as request:
         assert not planner.handle(msg)["ok"]
         request.assert_not_called()
 
 
-@pytest.mark.parametrize(("plan", "expected"), [
-    ({"plan": "title_headings_links"}, True),
-    ({"plan": "title"}, False),
-    ({"plan": "navigate"}, False),
-    ({"plan": "title_headings_links", "command": "submit"}, False),
+@pytest.mark.parametrize("msg", [{"type": "local.verify"}, {"type": "local.plan", "goal": "Read title"}])
+def test_retired_messages_do_not_connect(msg):
+    with patch("socket.socket") as request:
+        assert not planner.handle(msg)["ok"]
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    "Start at /. Set Name to Sam. Expect Saved.",
+    "Start at / and follow /feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.",
 ])
-def test_model_return_boundaries(plan: dict[str, str], expected: bool) -> None:
-    response = MagicMock(status=200)
-    response.read.return_value = json.dumps({
-        "model": planner.MODEL, "done": True, "response": json.dumps(plan),
-    }).encode()
-    with patch.object(planner.http.client, "HTTPConnection") as ctor:
-        ctor.return_value.getresponse.return_value = response
-        outcome = planner.handle({"type": "local.plan", "goal": "Get title headings links"})
-        assert outcome["ok"] is expected
-        ctor.assert_called_once_with("127.0.0.1", 11434, timeout=60)
-        ctor.return_value.close.assert_called_once()
-        if expected:
-            assert outcome["fields"] == ["title", "headings", "links"]
+def test_local_template_drafts_without_network(text):
+    with patch("socket.socket") as request:
+        result = task_plan.draft({"type": "task.plan.v3", "goal": text})
+        assert result["ok"] and result["instructions"].startswith("Open /")
+        assert result["confirmation"] in text
+        assert result["instructions"].count("Fill ") == text.count(" to ")
+        request.assert_not_called()
+
+
+@pytest.mark.parametrize("text", [
+    "Start at /. Set Password to 1234. Expect Done.",
+    "Start at //. Set Name to Sam. Expect Done.",
+    "Start at /. Set Name to Sam and Name to Ed. Expect Done.",
+    "Start at /. Set Name to Sam.",
+])
+def test_reject_ambiguous_or_sensitive_drafts(text):
+    assert not task_plan.draft({"type": "task.plan.v3", "goal": text})["ok"]

@@ -699,6 +699,13 @@ def test_b3_remediation_strict_synthetic_boundary_in_normal_mode(
             assert provs["ollama"]["status"] == "disabled"
             assert provs["ollama"]["verified_at"] is None
 
+            retired = client.put(
+                f"/api/v1/workspaces/{ws_id}/providers/ollama",
+                headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
+                json={"enabled": True, "allowed_classes": ["public"], "quota_config": {}},
+            )
+            assert retired.status_code == 503 and retired.json()["code"] == "PROVIDER_UNAVAILABLE"
+
             # Verify provider fails truthfully instead of faking verified_at
             for provider in ("gemini", "groq", "ollama"):
                 ver = client.post(

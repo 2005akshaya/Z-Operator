@@ -185,7 +185,7 @@ device_planner.main()
                 assert panel.input_value("#expected") == "Feedback received", panel.inner_text("#draft-result")
                 assert "Fill Comment = Excellent" in panel.input_value("#steps")
                 assert panel.input_value("#steps").startswith("Open /help\nFollow /feedback\n")
-                print("PASS path-free Qwen draft through popup and native port")
+                print("PASS path-free local draft through popup and native port")
             else:
                 panel.fill("#steps", "Open /\nFollow /help\nFollow /feedback\nFill Name = QA\n"
                            "Fill Topic = Design\nFill Comment = A & B")

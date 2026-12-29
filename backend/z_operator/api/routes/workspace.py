@@ -2142,7 +2142,7 @@ def get_operation(
                 is_provider = jrow["kind"] == "provider.verify"
                 provider = payload_dict.get("provider")
                 details = {
-                    "ollama": "The server cannot verify Ollama on your computer. Local inference needs a connected local runtime.",
+                    "ollama": "Ollama support has been retired. Manual browser tools are still available.",
                     "gemini": "Gemini verification is unavailable on this deployment. No model request was sent.",
                     "groq": ("Enable Groq first, then verify it." if payload_dict.get("last_error") == "ENABLE_PROVIDER"
                              else "Groq could not verify the model. Check the free quota and server configuration."),

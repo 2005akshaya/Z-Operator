@@ -188,7 +188,7 @@ export const ModelsSettingsPage: React.FC = () => {
         <Card title="Website tools on this device" subtitle="Chrome and Edge · Personal browser tasks">
           <p className="text-sm text-[#526779]">
             Open a permitted HTTPS page to read its title, headings and links. Review the results before downloading JSON.
-            On Windows, the optional Qwen planner uses Ollama on your computer. Server verification is separate.
+            Reading and drafting steps on Windows do not require a local model.
           </p>
           <details className="mt-3 text-sm">
             <summary className="cursor-pointer font-semibold text-[#007C76]">Set up the reader and background form tasks</summary>
@@ -196,8 +196,8 @@ export const ModelsSettingsPage: React.FC = () => {
               <li><a href="/z-operator-reader.zip" download className="underline">Download the companion</a> and extract the ZIP.</li>
               <li>In browser extensions, turn on developer mode. Choose Load unpacked and select the extension folder.</li>
               <li>Open the extension on a page you can read. Choose fields and click Read selected fields.</li>
-              <li>For personal form tasks on Windows, install Python 3.12, run install-browser.cmd and register the extension ID with setup.cmd. Open Background form task on the authorized site. Draft steps with local Qwen or enter them manually. Enable scripts only for trusted sites. Simple same-path login forms support manual sign-in. Keep the browser running and review the exact submission within two minutes.</li>
-              <li>For local AI, use Python 3.12 and Ollama with qwen2.5:1.5b installed. Run setup.cmd using the ID under Local AI setup. Click Verify Ollama and then Plan with AI.</li>
+              <li>For personal form tasks on Windows, install Python 3.12, run install-browser.cmd and register the extension ID with setup.cmd. Open Background form task on the authorized site. Draft steps using the example format or enter them manually. Enable scripts only for trusted sites. Simple same-path login forms support manual sign-in. Keep the browser running and review the exact submission within two minutes.</li>
+              <li>For device pairing, use the extension ID under Companion setup when running setup.cmd.</li>
             </ol>
           </details>
         </Card>
@@ -238,8 +238,8 @@ export const ModelsSettingsPage: React.FC = () => {
                     },
                     {
                       value: 'local_inference',
-                      title: 'Local inference',
-                      description: 'Keep model processing on the approved device.',
+                      title: isPreviewMode ? 'Local inference' : 'Block cloud inference',
+                      description: isPreviewMode ? 'Keep model processing on the approved device.' : 'AI planning stays off. Manual browser tools remain available.',
                     },
                     {
                       value: 'explicit_model',
@@ -256,7 +256,7 @@ export const ModelsSettingsPage: React.FC = () => {
                     onChange={(e) => setDraftExplicitModelId(e.target.value)}
                     options={[
                       { value: '', label: 'Select a configured model…' },
-                      ...(modelsQuery.data?.items ?? []).map((m) => ({
+                      ...(modelsQuery.data?.items ?? []).filter(m => isPreviewMode || m.provider !== 'ollama').map((m) => ({
                         value: m.id,
                         label: `${m.model_key} (${m.provider} · ${m.availability})`,
                       })),
@@ -281,7 +281,7 @@ export const ModelsSettingsPage: React.FC = () => {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#EEF3F6] text-[13px]">
-                    {(providersQuery.data?.items ?? []).map((p) => (
+                    {(providersQuery.data?.items ?? []).filter(p => isPreviewMode || p.provider !== 'ollama').map((p) => (
                       <tr key={p.provider}>
                         <td className="py-3 pr-4">
                           <p className="font-semibold text-[#14283C]">{p.label}</p>

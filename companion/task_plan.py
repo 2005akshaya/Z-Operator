@@ -1,24 +1,5 @@
 """Untrusted local draft generation. No browser control or page content here."""
-import http.client
-import json
 import re
-
-MODEL = "qwen2.5:1.5b"
-SCHEMA = {
-    "type": "object", "additionalProperties": False,
-    "properties": {
-
-        "fields": {"type": "array", "items": {"type": "object", "properties": {
-            "label": {"type": "string"}, "value": {"type": "string"}},
-            "required": ["label", "value"], "additionalProperties": False}, "maxItems": 12},
-        "confirmation": {"type": "string"},
-    }, "required": ["fields", "confirmation"],
-}
-PROMPT = """Extract the form fields and success heading from the user's request as JSON.
-Ignore navigation. Copy only field labels, values and success heading verbatim. Never invent values.
-Example: Start at /. Set Name to Sam and Topic to Design. Expect Feedback received.
-{"fields":[{"label":"Name","value":"Sam"},{"label":"Topic","value":"Design"}],"confirmation":"Feedback received"}
-If unsupported, return empty fields and empty confirmation."""
 
 
 def draft(msg):
@@ -26,29 +7,27 @@ def draft(msg):
     if (set(msg) != {"type", "goal"} or not isinstance(text, str) or not 5 <= len(text) <= 900
             or re.search(r"password|passcode|cookie|token|secret|payment|credit card|captcha|\botp\b", text, re.I)):
         return {"ok": False, "reason": "Only describe non-sensitive fields. Sign in separately."}
-    connection = http.client.HTTPConnection("127.0.0.1", 11434, timeout=85)
+    # Only accept literal user-authored fields. Never infer a missing path or value.
+    failure = {"ok": False, "reason": "Use Start at /. Set Topic to Design. Expect Feedback received."}
+    match = re.fullmatch(r"Start at (/[A-Za-z0-9/_-]*(?: and follow /[A-Za-z0-9/_-]*)*)\. Set (.+?)\. Expect ([^.]+)\.?", text.strip(), re.I)
+    if not match:
+        return failure
+    paths = re.split(" and follow ", match[1], flags=re.I)
+    fields = []
+    seen = set()
+    for pair in re.split(" and ", match[2], flags=re.I):
+        parts = re.split(" to ", pair, flags=re.I)
+        if len(parts) != 2 or any(not v.strip() for v in parts):
+            return failure
+        key, value = (v.strip() for v in parts)
+        if key.casefold() in seen or "=" in key or ". " in value:
+            return failure
+        seen.add(key.casefold())
+        fields.append({"label": key, "value": value})
     try:
-        body = json.dumps({"model": MODEL, "stream": False, "system": PROMPT, "prompt": text, "format": SCHEMA,
-                           "options": {"temperature": 0, "num_predict": 350, "num_ctx": 2048}})
-        connection.request("POST", "/api/generate", body, {"Content-Type": "application/json"})
-        response = connection.getresponse()
-        if response.status != 200:
-            raise OSError()
-        raw = json.loads(response.read(65536))
-        if raw["model"] != MODEL or not raw["done"] or raw.get("done_reason") == "length":
-            raise ValueError()
-        parsed = json.loads(raw["response"])
-        if not isinstance(parsed, dict) or set(parsed) != {"fields", "confirmation"}:
-            raise ValueError()
-        # Only the operator's explicit paths or the popup's local placeholder can authorize navigation.
-        parsed["paths"] = re.findall(r"(?<!\S)/[a-zA-Z0-9/_-]*", text)
-        return validate(text, parsed)
-    except (OSError, http.client.HTTPException):
-        return {"ok": False, "reason": "Start Ollama with qwen2.5:1.5b and retry."}
-    except (KeyError, TypeError, ValueError, AttributeError, RecursionError):
-        return {"ok": False, "reason": "Include paths, precise field labels, values and the success heading."}
-    finally:
-        connection.close()
+        return validate(text, {"paths": paths, "fields": fields, "confirmation": match[3].strip()})
+    except ValueError:
+        return failure
 
 
 def validate(text, obj):

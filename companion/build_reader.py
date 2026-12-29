@@ -61,10 +61,8 @@ exit /b 1
    Review the local preview before saving JSON. Up to 50 headings and 100 HTTPS links are included.
    Page text can contain sensitive information. URL queries and fragments are omitted.
    Never enter secrets. The reader cannot follow links, submit forms or schedule background runs.
-4. Optional Windows AI requires Python 3.12 with the py launcher, Ollama running and qwen2.5:1.5b
-   installed locally. Run setup.cmd once. Choose the browser and enter the extension ID shown in
-   Local AI setup. Use Verify Ollama, type your goal, select Plan with AI and review the proposed fields.
-   Keep the popup open. The model receives the typed goal only. No page contents go to the model.
+4. Use the extension ID under Companion setup for setup.cmd. Reading selected fields
+   works without installing the companion.
 5. To uninstall run remove.cmd with the same browser and ID before removing the extension.
    For workspace pairing run setup.cmd with your browser and extension ID. This installs the
    Windows pairing runtime. Open Connections on the Z-Operator pilot, click Pair new device,
@@ -72,19 +70,19 @@ exit /b 1
    Reopen the extension and click Finish pairing. Check status after reopening the browser.
    To disconnect, revoke in Connections first, then forget locally. Sessions last 24 hours.
 6. Personal form tasks on Windows require Python 3.12. Run install-browser.cmd (downloads Playwright
-   and Chromium) and setup.cmd once. Ollama is optional. Open the authorized site and the popup.
+   and Chromium) and setup.cmd once. Open the authorized site and the popup.
    For example, on a page with a Feedback link, use "Open Feedback. Set Topic to Design. Expect
    Feedback received." The popup looks for one matching same-site link on a simple HTTPS page.
    Without a link or paths the form is assumed to be on the current page. Longer routes need paths.
    Check detected paths before starting. Review matched labels and values before approval.
    Use non-sensitive values only. A fresh isolated Chromium starts for each run.
-   Draft steps with AI uses local Qwen. Example goal
+   Draft steps accepts this format locally
    Start at / and follow /feedback. Set Topic to Design. Expect Feedback received.
    Check paths, labels and values before proceeding. Only trusted sites should run scripts.
    For dynamic fields enable same-site scripts. Only inline and same-origin simple .js paths load.
    For sign-in enter the login path separately. Use a simple HTML login that posts to the same
    path without redirects or scripts. The local companion forwards the form to that site over TLS.
-   It keeps session cookies in memory for that run. Do not put credentials in the AI or task fields.
+   It keeps session cookies in memory for that run. Do not put credentials in the task fields.
    Check the login result in Chromium and resume from the popup within three minutes.
    OAuth, MFA flows, third-party scripts, fetch/XHR apps and sensitive submissions are unsupported.
    Keep Chrome/Edge running. Reopen the popup within two minutes to approve or cancel the exact POST.

@@ -105,8 +105,8 @@ npm run dev
 
 **Security & Zero-Cost Rules:**
 - `ZO_FREE_ONLY=true` is immutable; no paid APIs, paid fallback models, or unapproved cloud deployments are enabled.
-- `ZO_ALLOW_SYNTHETIC_ADAPTERS=false` is the default in normal HTTP operation: unverified local Ollama models are never claimed `ready`, live provider verification is never faked, and synthetic AI/ASR fixtures are strictly isolated to explicit test/teaching mode.
-- `ZO_ALLOW_LIVE_PROVIDERS=false` keeps gated Gemini/Groq/Ollama/ASR adapters disabled until separately approved.
+- In normal HTTP mode, open **Tasks → New task → Voice input**. On supported browsers, select a device language, grant consent and start dictation. Review the text and select **Add to instructions**. Audio stays on the device. The text becomes part of the task when saved. If the browser lacks a local speech pack, use the task text field.
+- The extension reads selected fields and drafts structured form steps without Ollama. For example, enter `Open Feedback. Set Topic to Design. Expect Feedback received.` Review each step before running. Legacy model records remain for compatibility and isolated tests.
 - Never store API keys, provider secrets, or credentials in `VITE_*` variables, `localStorage`, or Git.
 - Web authentication uses `HttpOnly` SameSite cookies (`credentials: 'include'`) and a session-bound in-memory `X-CSRF-Token` restored read-only via `GET /api/v1/auth/session` and rotated via CSRF-protected `POST /api/v1/auth/renew`.
 - Runtime database roles (`zo_api`, `zo_worker`, `zo_auth`) never hold `SUPERUSER` or `BYPASSRLS`; tenant tables enforce `ENABLE` + `FORCE ROW LEVEL SECURITY`.
