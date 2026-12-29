@@ -36,7 +36,7 @@ const errors = {
 
 async function nativePair(type, fields = {}) {
   const response = await chrome.runtime.sendNativeMessage(host, { ...fields, type, v: 4 }).catch(() => null);
-  if (!response?.ok) throw new Error(errors[response?.code] || 'Run setup.cmd from companion 0.6 with this extension ID.');
+  if (!response?.ok) throw new Error(errors[response?.code] || `Run setup.cmd from companion ${chrome.runtime.getManifest().version} with this extension ID.`);
   return response;
 }
 

@@ -42,7 +42,7 @@ def register(folder: Path, extension_id: str, vendor: str, *, remove: bool = Fal
 if __name__ == "__main__":
     try:
         browser = {"1": "Google\\Chrome", "2": "Microsoft\\Edge"}[input("1 Chrome or 2 Edge? ").strip()]
-        identifier = input("Extension ID from Local AI setup? ").strip()
+        identifier = input("Extension ID from Companion setup? ").strip()
         for device in (False, True):
             register(Path(__file__).resolve().parent, identifier, browser, remove="--remove" in sys.argv, device=device)
         print("Done. Reopen the extension.")

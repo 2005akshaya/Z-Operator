@@ -62,6 +62,8 @@ Use [`backend/.env.example`](./backend/.env.example) as the single template. Cop
 
 Files under `test-results/` and `backend/data/` belong to isolated runs. Editing those copies will not configure the main application. Never commit local or hosted credentials.
 
+For local companion downloads, run `python companion/build_reader.py` from the repository root after a web build or changes to the extension or companion. The development server serves only the generated `dist/z-operator-reader.zip` at the existing download link. Use the extension and native scripts from the same package. Version 0.6.1 uses structured local instructions for form drafts.
+
 After configuring the local database, apply migrations:
 
 ```powershell

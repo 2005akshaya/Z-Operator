@@ -114,8 +114,6 @@ def pin(host):
     assert host == {HOST!r}
     return "127.0.0.1"
 def local(addr, timeout, *args):
-    if addr == ("127.0.0.1", 11434):
-        return connect(addr, timeout, *args)
     assert addr == ("127.0.0.1", 443)
     return connect(("127.0.0.1", {server.server_port}), timeout)
 form_transport.pin = pin
@@ -133,7 +131,7 @@ Page.wait_for_timeout = act
 device_planner.main()
 """)
     (tmp / "planner.cmd").write_text(
-        f'@echo off\nset "PLAYWRIGHT_BROWSERS_PATH={ROOT.parents[1] / "backend/data/playwright"}"\n'
+        f'@echo off\nset "PLAYWRIGHT_BROWSERS_PATH={ROOT / "backend/data/playwright"}"\n'
         f'"{sys.executable}" -I -B "%~dp0test.py" 2>"%~dp0err.log"\n')
     ctx = pw.chromium.launch_persistent_context(
         str(tmp / "profile"), headless=False, args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
@@ -175,10 +173,11 @@ device_planner.main()
             raise
         panel.close()
         for outcome in ("cancel", "confirmed", "unknown"):
-            if outcome == "confirmed" and "--ollama" in sys.argv:
+            structured = outcome == "confirmed"
+            if structured:
                 page.goto(ORIGIN + "/help")
             panel = popup()
-            if outcome == "confirmed" and "--ollama" in sys.argv:
+            if structured:
                 panel.fill("#natural", "Open Feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.")
                 panel.click("#draft-task")
                 panel.locator("#draft-task:enabled").wait_for(timeout=100000)
@@ -200,11 +199,10 @@ device_planner.main()
             except Exception:
                 print(panel.locator("#progress").inner_text(), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
                 raise
-            ai = outcome == "confirmed" and "--ollama" in sys.argv
-            route = ["/help", "/feedback"] if ai else ["/", "/help", "/feedback"]
+            route = ["/help", "/feedback"] if structured else ["/", "/help", "/feedback"]
             assert paths[-len(route):] == route and len(writes) == before
             assert all(label in panel.inner_text("#review") for label in ["Full name *", "Subject", "Your comments"])
-            assert ("Excellent" if ai else "A & B") in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
+            assert ("Excellent" if structured else "A & B") in panel.inner_text("#review") and "/save" in panel.inner_text("#review")
             altered = panel.evaluate("""async () => chrome.runtime.sendMessage({
                 type: 'task.approve.v2', digest: 'changed'
             })""")
@@ -214,7 +212,7 @@ device_planner.main()
             panel.get_by_text(expected, exact=False).first.wait_for(timeout=16000)
             assert len(writes) == before + int(outcome != "cancel")
             if outcome != "cancel":
-                assert writes[-1] == b"name=QA&topic=design&comment=" + (b"Excellent" if ai else b"A+%26+B")
+                assert writes[-1] == b"name=QA&topic=design&comment=" + (b"Excellent" if structured else b"A+%26+B")
             if outcome == "unknown":
                 assert panel.locator("#start-task").is_disabled()
                 saved = panel.evaluate("async () => chrome.storage.local.get('formTaskStatus')")

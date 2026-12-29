@@ -14,13 +14,87 @@ class LocalSpeech {
   stop = vi.fn();
   abort = vi.fn();
   onresult!: (e: {results: {transcript:string}[][]}) => void;
+  onerror!: (e: {error:string}) => void;
   onend!: () => void;
 }
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.clearAllMocks();
+});
+
+it('offers text fallback without requesting consent on unsupported browsers', () => {
+  const consent = vi.fn();
+  render(<DeviceDictation language="en" changeLanguage={vi.fn()} consent={consent} apply={vi.fn()} />);
+  expect(screen.getByRole('status')).toHaveTextContent(/unavailable.*keyboard/);
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(consent).not.toHaveBeenCalled();
+});
+
+it('allows withdrawal during a pending availability check and ignores late availability', async () => {
+  const { start, checkbox, consent } = setup();
+  let resolve!: (status: string) => void;
+  LocalSpeech.available.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  expect(checkbox).toBeEnabled();
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(consent).toHaveBeenLastCalledWith(false));
+  await act(async () => resolve('available'));
+  expect(start).toBeDisabled();
+  expect(screen.queryByText('Stop listening')).toBeNull();
+});
+
+it('drops partial results on microphone denial and allows retry', async () => {
+  const { start, checkbox, apply } = setup();
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  await screen.findByText('Stop listening');
+  const speech = LocalSpeech.latest;
+  act(() => {
+    speech.onresult({results:[[{transcript:'Incomplete'}]]});
+    speech.onerror({error:'not-allowed'});
+  });
+  expect(screen.getByRole('status')).toHaveTextContent(/Allow microphone/);
+  expect(screen.queryByDisplayValue('Incomplete')).toBeNull();
+  expect(screen.getByText('Start dictation').closest('button')).toBeEnabled();
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it('stops after 30 seconds and recovers if the browser never ends the session', async () => {
+  const { start, checkbox, apply } = setup();
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  vi.useFakeTimers();
+  await act(async () => { fireEvent.click(start); });
+  const speech = LocalSpeech.latest;
+  act(() => vi.advanceTimersByTime(30000));
+  expect(speech.stop).toHaveBeenCalledOnce();
+  act(() => vi.advanceTimersByTime(5000));
+  expect(speech.abort).toHaveBeenCalledOnce();
+  expect(screen.getByText('Start dictation').closest('button')).toBeEnabled();
+  expect(apply).not.toHaveBeenCalled();
+});
+
+it('stops manually and discards the transcript without applying it', async () => {
+  const { start, checkbox, apply } = setup();
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  fireEvent.click(await screen.findByText('Stop listening'));
+  const speech = LocalSpeech.latest;
+  expect(speech.stop).toHaveBeenCalledOnce();
+  act(() => {
+    speech.onresult({results:[[{transcript:'Draft'}]]});
+    speech.onend();
+  });
+  fireEvent.click(screen.getByText('Discard'));
+  expect(screen.queryByDisplayValue('Draft')).toBeNull();
+  expect(apply).not.toHaveBeenCalled();
 });
 
 function setup(language: 'en' | 'ta' | 'hi' = 'en') {
@@ -91,4 +165,37 @@ it('requires explicit installation and a separate recording action', async () =>
   await screen.findByText(/Language installed/);
   expect(LocalSpeech.install).toHaveBeenCalledWith({langs:['en-US'], processLocally:true});
   expect(screen.queryByText('Stop listening')).toBeNull();
+});
+
+it('recovers from a slow pack download without starting the microphone', async () => {
+  const { start, checkbox } = setup('hi');
+  LocalSpeech.available.mockResolvedValueOnce('downloadable').mockResolvedValueOnce('downloading');
+  let finish!: (success: boolean) => void;
+  LocalSpeech.install.mockReturnValueOnce(new Promise(done => { finish = done; }));
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  const install = await screen.findByText('Install language pack');
+  vi.useFakeTimers();
+  fireEvent.click(install);
+  await act(async () => { vi.advanceTimersByTime(60000); });
+  expect(screen.getByRole('status')).toHaveTextContent(/may still be downloading/);
+  await act(async () => { fireEvent.click(screen.getByText('Start dictation')); });
+  await act(async () => finish(true));
+  expect(screen.getByRole('status')).toHaveTextContent(/Speech pack downloading/);
+  expect(screen.queryByText('Stop listening')).toBeNull();
+  expect(LocalSpeech.install).toHaveBeenCalledOnce();
+});
+
+it('clears a pending installation prompt when consent is withdrawn', async () => {
+  const { start, checkbox } = setup();
+  LocalSpeech.available.mockResolvedValueOnce('downloadable');
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(start).toBeEnabled());
+  fireEvent.click(start);
+  await screen.findByText('Install language pack');
+  fireEvent.click(checkbox);
+  await waitFor(() => expect(checkbox).toBeEnabled());
+  expect(screen.getByText('Start dictation').closest('button')).toBeDisabled();
+  expect(LocalSpeech.install).not.toHaveBeenCalled();
 });

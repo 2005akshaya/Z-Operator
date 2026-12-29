@@ -1,4 +1,5 @@
 """Build the downloadable, source-only companion package from an explicit allowlist."""
+import json
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -53,7 +54,10 @@ pause
 exit /b 1
 """.replace("\n", "\r\n"))
         bundle.writestr("remove.cmd", '@echo off\r\npy -3 -I -B "%~dp0setup_planner.py" --remove\r\npause\r\n')
-        bundle.writestr("README.txt", """Z-Operator local companion 0.6
+        version = json.loads((root / "apps/extension/manifest.json").read_text(encoding="utf-8"))["version"]
+        bundle.writestr("README.txt", f"""Z-Operator local companion {version}
+Use the extension and native scripts from the same ZIP. Draft steps uses a structured local parser.
+If updating an existing installation, close any active tasks first and reload the extension after updating.
 1. Extract this folder to a permanent location. Use Chrome or Edge on desktop.
 2. Open chrome://extensions or edge://extensions. Enable developer mode and select Load unpacked.
    Select the extension folder. Pin the extension and open an authorized HTTPS page.

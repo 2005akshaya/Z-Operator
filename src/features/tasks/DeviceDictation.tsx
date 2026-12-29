@@ -33,18 +33,40 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
   const [granted, setGranted] = useState(false);
   const [busy, setBusy] = useState(false);
   const [listening, setListening] = useState(false);
+  const [stopping, setStopping] = useState(false);
   const [download, setDownload] = useState(false);
   const [message, setMessage] = useState('');
   const [draft, setDraft] = useState('');
   const current = useRef<Recognition | null>(null);
   const generation = useRef(0);
   const timer = useRef<number | undefined>(undefined);
+  const stopRequested = useRef(false);
   function cancel() {
     generation.current++;
     const active = current.current;
     current.current = null;
     window.clearTimeout(timer.current);
-    active?.abort();
+    // Ignore any final browser events even if the engine already shut down.
+    try { active?.abort(); } catch { /* Already inactive. */ }
+  }
+  function failCapture(message: string) {
+    cancel();
+    setListening(false);
+    setDraft('');
+    setMessage(message);
+  }
+  function stopListening() {
+    const speech = current.current;
+    if (!speech || stopRequested.current) return;
+    stopRequested.current = true;
+    setStopping(true);
+    window.clearTimeout(timer.current);
+    // Allow final results to arrive, but don't wait forever for a missing end event.
+    const failed = () => {
+      if (current.current === speech) failCapture('Dictation did not finish. Try again or type your instructions.');
+    };
+    timer.current = window.setTimeout(failed, 5000);
+    try { speech.stop(); } catch { failed(); }
   }
   useEffect(() => {
     const hide = () => {
@@ -53,6 +75,7 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
       setListening(false);
       setBusy(false);
       setGranted(false);
+      setDownload(false);
       setDraft('');
       setMessage('');
     };
@@ -67,6 +90,7 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
     cancel();
     const id = generation.current;
     setGranted(false);
+    setDownload(false);
     setListening(false);
     setDraft('');
     setMessage('');
@@ -87,26 +111,32 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
     const id = ++generation.current;
     setBusy(true);
     setMessage('');
+    function timeout(ms: number) {
+      return new Promise<'timeout'>(resolve => {
+        timer.current = window.setTimeout(() => resolve('timeout'), ms);
+      });
+    }
     try {
       if (download) {
-        const installed = await Engine.install?.(options);
+        const installed = await Promise.race([Engine.install?.(options), timeout(60000)]);
         if (id !== generation.current) return;
+        if (installed === 'timeout') {
+          setDownload(false);
+          setMessage('The browser may still be downloading the speech pack. Try again later or type your instructions.');
+          return;
+        }
         setDownload(!installed);
         setMessage(installed ? 'Language installed. Start dictation when ready.' : 'Language installation failed.');
         return;
       }
-      const status = await Promise.race([
-        Engine.available(options),
-        new Promise<string>(resolve => {
-          timer.current = window.setTimeout(() => resolve('timeout'), 8000);
-        }),
-      ]);
+      const status = await Promise.race([Engine.available(options), timeout(8000)]);
       if (id !== generation.current) return;
       window.clearTimeout(timer.current);
       if (status !== 'available') {
         const canInstall = status === 'downloadable' && !!Engine.install;
         setDownload(canInstall);
         setMessage(canInstall ? 'Download a speech pack to use this language on your device.'
+          : status === 'downloading' ? 'Speech pack downloading. Try again later or type your instructions.'
           : 'This language is not ready on this device. Try another language or type your instructions.');
         return;
       }
@@ -123,10 +153,8 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
       };
       speech.onerror = ({ error }) => {
         if (current.current !== speech) return;
-        setMessage(error === 'not-allowed' ? 'Allow microphone access in your browser and retry.'
+        failCapture(error === 'not-allowed' ? 'Allow microphone access in your browser and retry.'
           : 'Dictation failed. Check your microphone or type the instructions.');
-        cancel();
-        setListening(false);
       };
       speech.onend = () => {
         if (current.current !== speech) return;
@@ -134,10 +162,10 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
         window.clearTimeout(timer.current);
         setListening(false);
       };
+      stopRequested.current = false;
+      setStopping(false);
       setListening(true);
-      timer.current = window.setTimeout(() => {
-        if (current.current === speech) speech.stop();
-      }, 30000);
+      timer.current = window.setTimeout(stopListening, 30000);
       speech.start();
     } catch {
       if (id !== generation.current) return;
@@ -146,7 +174,10 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
       setBusy(false);
       setMessage('Could not start on-device speech recognition. Check browser permissions.');
     } finally {
-      if (id === generation.current) setBusy(false);
+      if (id === generation.current) {
+        if (!current.current) window.clearTimeout(timer.current);
+        setBusy(false);
+      }
     }
   }
 
@@ -158,10 +189,10 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
         onChange={e => {changeLanguage(e.target.value as Language); setDownload(false); setMessage('');}}
         options={[{value:'en',label:'English'}, {value:'ta',label:'Tamil'}, {value:'hi',label:'Hindi'}]} />
       <label className="flex gap-2 text-xs">
-        <input type="checkbox" checked={granted} disabled={busy} onChange={e => void toggle(e.target.checked)} />
+        <input type="checkbox" checked={granted} disabled={busy && !granted} onChange={e => void toggle(e.target.checked)} />
         Allow microphone access for this task draft
       </label>
-      {listening ? <Button type="button" onClick={() => current.current?.stop()}>Stop listening</Button>
+      {listening ? <Button type="button" disabled={stopping} onClick={stopListening}>Stop listening</Button>
         : draft ? <>
           <TextArea label="Editable transcript" rows={3} value={draft} onChange={e => setDraft(e.target.value)} />
           <Button type="button" disabled={!draft.trim()} onClick={() => {apply(draft.trim()); setDraft('');}}>Add to instructions</Button>
@@ -169,7 +200,8 @@ export function DeviceDictation({ language, changeLanguage, consent, apply }: {
         </> : <Button type="button" disabled={!granted || busy} onClick={() => void capture()}>
           {download ? 'Install language pack' : 'Start dictation'}
         </Button>}
-      <p role="status">{listening ? 'Listening for up to 30 seconds…' : busy ? 'Please wait…' : message}</p>
+      <p role="status">{listening ? (stopping ? 'Finishing dictation…' : 'Listening for up to 30 seconds…')
+        : busy ? (download && granted ? 'Installing speech pack…' : 'Please wait…') : message}</p>
     </>}
   </section>;
 }

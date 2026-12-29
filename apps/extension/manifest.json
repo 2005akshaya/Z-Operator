@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Z-Operator Local Companion",
-  "version": "0.6.0",
+  "version": "0.6.1",
   "description": "Least-privilege MV3 bridge for Z-Operator: explicit active-tab attachment, consent-gated recording, and native companion pairing.",
   "permissions": [
     "activeTab",

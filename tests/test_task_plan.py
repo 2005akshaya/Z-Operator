@@ -1,4 +1,3 @@
-import json
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -31,20 +30,17 @@ def test_reject_invented_steps(changes):
         validate(TEXT, {**PLAN, **changes})
 
 
-def test_model_cannot_add_navigation():
-    with patch("task_plan.http.client.HTTPConnection") as http:
-        response = http.return_value.getresponse.return_value
-        response.status = 200
-        raw = {"model": "qwen2.5:1.5b", "done": True, "response": json.dumps(PLAN)}
-        response.read.return_value = json.dumps(raw).encode()
-        request = {"type": "task.plan.v3", "goal": TEXT}
-        assert not draft(request)["ok"]
-        raw["response"] = json.dumps({k: v for k, v in PLAN.items() if k != "paths"})
-        response.read.return_value = json.dumps(raw).encode()
-        assert draft(request)["instructions"] == "Open /\nFollow /feedback\nFill Name = Alex"
+def test_draft_uses_only_explicit_paths_without_network():
+    request = {"type": "task.plan.v3", "goal": "Start at / and follow /feedback. Set Name to Alex. Expect Received."}
+    with patch("socket.socket") as network:
+        assert not draft({**request, "paths": ["/other"]})["ok"]
+        assert not draft({**request, "goal": TEXT})["ok"]
+        assert draft(request) == {"ok": True, "instructions": "Open /\nFollow /feedback\nFill Name = Alex",
+                                  "confirmation": "Received"}
+        network.assert_not_called()
 
 
-def test_no_sensitive_goal_to_model():
-    with patch("task_plan.http.client.HTTPConnection") as http:
-        assert not draft({"type": "task.plan.v3", "goal": "Enter the password"})["ok"]
-        http.assert_not_called()
+def test_sensitive_goal_rejected_without_network():
+    with patch("socket.socket") as network:
+        assert not draft({"type": "task.plan.v3", "goal": "Start at /. Set Password to example. Expect Saved."})["ok"]
+        network.assert_not_called()

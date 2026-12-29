@@ -13,6 +13,27 @@ export default defineConfig(({command, mode}) => {
     plugins: [
       react(),
       tailwindcss(),
+      {
+        name: 'local-companion-download',
+        configureServer(server) {
+          // Serve only the allowlisted package. SPA fallback otherwise downloads index.html.
+          server.middlewares.use((req, res, next) => {
+            if (req.url?.split('?')[0] !== '/z-operator-reader.zip' ||
+                (req.method !== 'GET' && req.method !== 'HEAD')) return next();
+            fs.readFile(path.resolve(import.meta.dirname, 'dist/z-operator-reader.zip'), (error, zip) => {
+              res.setHeader('Cache-Control', 'no-store');
+              if (error) {
+                res.statusCode = 404;
+                res.end('Build the companion first with python companion/build_reader.py');
+                return;
+              }
+              res.setHeader('Content-Type', 'application/zip');
+              res.setHeader('Content-Disposition', 'attachment; filename="z-operator-reader.zip"');
+              res.end(zip);
+            });
+          });
+        },
+      },
       // Copies src/assets into dist/ so root-relative URLs like
       // "/src/assets/images/..." (e.g. generate_image output) still resolve
       // in production builds. Do not remove.
