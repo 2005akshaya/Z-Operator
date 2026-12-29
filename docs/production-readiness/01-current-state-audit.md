@@ -16,4 +16,4 @@
 |Vitest|179 PASS across 14 files in 114.32 s. Two jsdom navigation warnings.|
 |Static checks|TypeScript, scoped Ruff and git diff --check passed. ESLint reported zero errors and ignored three E2E scripts by configuration. All three passed node --check.|
 
-See [commands and settings](06-environment-guide.md). No migrations on production, hosting edits, provider changes or purchases.
+The owner explicitly authorized Phase 2 in a later session message. Phase 1 hosted authentication remains unverified. The Phase 2 local synthetic results follow. See [commands](06-environment-guide.md).
