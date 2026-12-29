@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { chromium } from 'playwright-core';
+import { checkWorkspace } from './_accountChecks.mjs';
 import { findBrowserExecutable, startIsolatedStack } from './_harness.mjs';
 
 const hosted = process.argv.includes('--approved-pilot');
@@ -69,7 +70,7 @@ async function create(previousUser) {
   const ids = await p.evaluate(async () => (await (await fetch('/api/v1/workspaces')).json()).items.map(w => w.id));
   assert.equal(ids.length,1);
   console.log('PASS signup, login, workspace, reload');
-  return { p,user,id:ids[0],code:codes[0] };
+  return { p,user,id:ids[0],code:codes[0],password };
 }
 try {
   const a = await create(), b = await create(a.user);
@@ -117,9 +118,10 @@ try {
       await fresh.close();
     }
   }
+  await checkWorkspace({base, owner:{...a,p:r}, peer:b, login, password, mark: step => { stage = step; }});
 } catch (err) {
-  console.error('FAIL',stage,err.name,err.code ?? '',err.stack?.match(/email-access.e2e.mjs:\d+/)?.[0]);
-  for (const p of pages) console.error(new URL(p.url()).pathname, await p.locator('h2, [role=alert] strong').allTextContents().catch(()=>[]));
+  console.error('FAIL',stage,err.name,err.code ?? '',err.stack?.match(/(?:_accountChecks|email-access.e2e).mjs:\d+/)?.[0]);
+  for (const p of pages) console.error(new URL(p.url()).pathname);
   process.exitCode = 1;
 } finally {
   if (stack) await stack.stop(); else await browser.close();
