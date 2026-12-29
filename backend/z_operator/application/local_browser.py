@@ -42,6 +42,7 @@ class FixtureScope:
     timeout_seconds: int = 20
     field_types: tuple[tuple[str, str], ...] = (("amount", "decimal"),)
     hosted: bool = False
+    public_origin: str = ""
 
     @property
     def origin(self) -> str:

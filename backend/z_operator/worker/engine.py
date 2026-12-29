@@ -10,6 +10,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy import Connection, text
 
+from z_operator.api.errors import ApiProblem
 from z_operator.api.security import canonical_json_sha256, sha256_bytes
 from z_operator.application import public_page
 from z_operator.application.events import emit_run_event
@@ -18,7 +19,7 @@ from z_operator.application.fixture_write_browser import PAGE as FIXTURE_STATUS_
 from z_operator.application.fixture_write_browser import browser_fixture_status
 from z_operator.application.local_browser import ADAPTER_ID as LOCAL_BROWSER_ADAPTER_ID
 from z_operator.application.local_browser import PILOT_ORIGIN, READABLE_FIELDS, FixtureBrowserError, FixtureResult, FixtureScope, extract_fixture
-from z_operator.application.model_router import ModelRouter
+from z_operator.application.model_router import GroqPlanner, ModelRouter, ProviderRateLimitedError, ProviderUnavailableError
 from z_operator.application.operational_completion import deliver_in_app_notification, execute_deletion_job
 from z_operator.application.planner_graph import PlannerState, run_langgraph_planner
 from z_operator.application.quotas import ensure_default_quota_window
@@ -94,8 +95,10 @@ class WorkerEngine:
             if allow_synthetic_adapters is None
             else allow_synthetic_adapters
         )
-        self.model_router = model_router or ModelRouter(
-            allow_synthetic_adapters=self.allow_synthetic_adapters
+        cfg = get_settings()
+        self.model_router = model_router or ModelRouter.configured(
+            synthetic=self.allow_synthetic_adapters, live=cfg.zo_allow_live_providers and cfg.zo_free_only,
+            key=cfg.zo_groq_api_key.get_secret_value() if cfg.zo_groq_api_key else None,
         )
 
     def reclaim_expired(self) -> int:
@@ -196,11 +199,11 @@ class WorkerEngine:
 
     def _mark_job_failed(self, conn: Connection, job: ClaimedJob, reason: str, *, permanent: bool = False) -> None:
         next_status = "dead" if (permanent or job.attempts >= job.max_attempts) else "queued"
-        conn.execute(
+        failed = conn.execute(
             text(
                 "UPDATE zo.jobs SET status = :st, lease_until = NULL, worker_id = NULL, "
                 "payload = payload || CAST(:err AS jsonb) "
-                "WHERE workspace_id = :ws AND id = :jid AND fence = :f"
+                "WHERE workspace_id = :ws AND id = :jid AND fence = :f AND status = 'leased' RETURNING id"
             ),
             {
                 "ws": str(job.workspace_id),
@@ -209,7 +212,18 @@ class WorkerEngine:
                 "st": next_status,
                 "err": json.dumps({"last_error": reason[:300]}),
             },
-        )
+        ).first()
+        if failed is None:
+            return
+        if job.kind == "plan.compile" and next_status == "dead":
+            conn.execute(
+                text(
+                    "UPDATE zo.tasks SET status = 'draft' WHERE workspace_id = :ws AND id = :tid "
+                    "AND status = 'planning' AND NOT EXISTS (SELECT 1 FROM zo.jobs WHERE workspace_id = :ws "
+                    "AND kind = 'plan.compile' AND payload->>'task_id' = :task AND status IN ('queued', 'leased'))"
+                ),
+                {"ws": job.workspace_id, "tid": UUID(str(job.payload["task_id"])), "task": str(job.payload["task_id"])},
+            )
         if job.kind == "voice.transcribe" and "voice_id" in job.payload:
             self._mark_voice_failed(conn, job.workspace_id, UUID(str(job.payload["voice_id"])))
         elif job.kind == "provider.verify" and "provider" in job.payload and not self.allow_synthetic_adapters:
@@ -242,7 +256,7 @@ class WorkerEngine:
                         # Chromium is never started while a database transaction is open.
                         bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
                         if public_read:
-                            local_run.result = asyncio.run(public_page.read_page(bounded.timeout_seconds))
+                            local_run.result = asyncio.run(public_page.read_page(bounded.timeout_seconds, bounded.public_origin))
                         elif local_run.write_requested:
                             status_path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                             status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -487,7 +501,12 @@ class WorkerEngine:
                 "unanswered_required_clarifications": unanswered_req,
                 "already_answered_clarifications": already_answered,
             }
-            plan_state = run_langgraph_planner(conn, router=self.model_router, initial_state=init_state)
+            try:
+                plan_state = run_langgraph_planner(conn, router=self.model_router, initial_state=init_state)
+            except ApiProblem as exc:
+                if exc.code in {"PROVIDER_UNAVAILABLE", "BLOCKED_PRIVACY", "BLOCKED_QUOTA", "RATE_LIMITED"}:
+                    raise PermanentJobError(exc.code) from exc
+                raise
 
             if plan_state.get("needs_clarification"):
                 if unanswered_req == 0 and plan_state.get("clarification_question"):
@@ -868,12 +887,17 @@ class WorkerEngine:
                 adapter_id = "hosted_chromium_public_page_v1"
                 valid_target = (
                     public_page.enabled(get_settings()) and rrow["browser_mode"] == "cloud"
-                    and rrow["kind"] == "real" and rrow["occurrence_id"] is not None
-                    and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
-                    and origin == public_page.ORIGIN and public_page.matches(nodes_list, pinned_site_ids[0])
+                    and rrow["kind"] == "real" and origin in public_page.PAGES
+                    and (
+                        (rrow["occurrence_id"] is not None
+                         and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
+                         and public_page.matches(nodes_list, pinned_site_ids[0]))
+                        or (rrow["occurrence_id"] is None and job.payload.get("confirmed_read") is True
+                            and public_page.confirmed_read(nodes_list, pinned_site_ids[0], origin))
+                    )
                     and [f.get("key") for f in output_spec.get("fields", [])] == public_page.FIELDS
                     and not filters and "verify" not in denied_actions and max_items >= 1
-                    and bool({"/", "/auth/login"}.intersection(restrictions.get("allowed_paths") or []))
+                    and bool(({"/", "/auth/login"} if origin == public_page.ORIGIN else {"/"}).intersection(restrictions.get("allowed_paths") or []))
                     and min(int(limits.get("max_pages", 1)), int(restrictions.get("max_pages", 1))) >= 1
                 )
             elif hosted:
@@ -908,7 +932,7 @@ class WorkerEngine:
                 port=port, max_pages=min(int(limits.get("max_pages", 3)), int(restrictions.get("max_pages", 3))),
                 max_items=max_items, allowed_paths=tuple(restrictions.get("allowed_paths") or ()),
                 fields=tuple(str(f["key"]) for f in (output_spec.get("fields") or [])) or READABLE_FIELDS,
-                status_filter=status_filter, hosted=hosted,
+                status_filter=status_filter, hosted=hosted, public_origin=origin if public_read else "",
                 capture=not hosted and "screenshot" in site["capabilities"] and "screenshot" not in denied_actions,
                 timeout_seconds=min(int(limits.get("timeout_seconds", 20)), int(limits.get("max_browser_seconds", 20))),
                 field_types=tuple((str(f["key"]), str(f["type"])) for f in (output_spec.get("fields") or []))
@@ -1754,6 +1778,33 @@ class WorkerEngine:
         provider = str(job.payload["provider"])
         ws_id = job.workspace_id
         if not self.allow_synthetic_adapters:
+            adapter = self.model_router.adapters.get(provider)
+            if provider == "groq" and self.model_router.allow_live_providers and isinstance(adapter, GroqPlanner):
+                from decimal import Decimal
+
+                from z_operator.application.quotas import reserve_quota, settle_quota
+
+                row = conn.execute(text(
+                    "SELECT status, quota_config FROM zo.provider_connections "
+                    "WHERE workspace_id = :ws AND provider = 'groq' FOR UPDATE"
+                ), {"ws": ws_id}).mappings().one()
+                if row["status"] != "ready":
+                    raise PermanentJobError("ENABLE_PROVIDER")
+                try:
+                    reservation = reserve_quota(
+                        conn, workspace_id=ws_id, provider="groq", resource="requests", amount=Decimal(1),
+                        dedupe_key=f"verify:{job.id}", configured_hard_limit=Decimal(str(row["quota_config"].get("daily_requests", 50))),
+                    )
+                    adapter.invoke(model_key=adapter.model, prompt="Read the public homepage title, headings and links.", modality="plan")
+                    settle_quota(conn, workspace_id=ws_id, reservation=reservation, actual_consumed=Decimal(1))
+                except (ProviderUnavailableError, ProviderRateLimitedError, ApiProblem) as exc:
+                    raise PermanentJobError("GROQ_CHECK_FAILED") from exc
+                conn.execute(text(
+                    "UPDATE zo.provider_connections SET verified_at = now(), revision = revision + 1, "
+                    "quota_config = quota_config || jsonb_build_object('verification_mode', 'live') "
+                    "WHERE workspace_id = :ws AND provider = 'groq'"
+                ), {"ws": ws_id})
+                return
             # Normal HTTP mode NEVER claims live verification without actual external verification
             raise PermanentJobError(
                 f"Live provider verification for '{provider}' is disabled until separately approved."

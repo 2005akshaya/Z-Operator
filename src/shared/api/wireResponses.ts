@@ -503,7 +503,7 @@ export const occurrence = adapt(
       scheduled_at_label: r.due_at,
       run_id: runId,
       run_code: runId ? `R-${runId.slice(-4).toUpperCase()}` : r.occurrence_key,
-      outcome: r.status,
+      outcome: r.payload?.test_trigger === true || r.payload?.dry_run === true ? 'dry_run' : r.status,
       reason,
     };
   },

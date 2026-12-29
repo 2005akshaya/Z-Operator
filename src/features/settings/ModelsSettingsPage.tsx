@@ -181,7 +181,7 @@ export const ModelsSettingsPage: React.FC = () => {
       <Banner
         tone="success"
         title="Free-only mode is active"
-        description="Unavailable or exhausted models block execution. No automatic paid fallback or cloud egress."
+        description="Unavailable or exhausted models block execution. No paid fallback. Public tasks can use a verified cloud provider when your preferences allow it."
       />
 
       {!isPreviewMode && (
@@ -288,7 +288,7 @@ export const ModelsSettingsPage: React.FC = () => {
                           <p className="text-[12px] text-[#526779]">{p.quota_summary}</p>
                           {!isPreviewMode && p.verification_status !== 'ready' && (
                             <p className="text-[12px] text-[#526779]">
-                              {p.provider === 'ollama' ? 'Verify on your device in the reader.' : 'Live checks unavailable on this server.'}
+                              {p.provider === 'ollama' ? 'Verify on your device in the reader.' : p.provider === 'groq' ? 'Enable, then verify for public planning. Verification uses one free request.' : 'Live checks unavailable on this server.'}
                             </p>
                           )}
                         </td>

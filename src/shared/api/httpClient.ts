@@ -444,7 +444,7 @@ function normalizeTaskIntentWire(wire: TaskIntentWire): Task {
       max_pages: wire.limits.max_pages,
       max_items: wire.limits.max_items,
     },
-    status: wire.status === 'planning' ? 'draft' : wire.status,
+    status: wire.status,
     latest_plan_id: null,
   };
 }

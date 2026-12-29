@@ -596,7 +596,7 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                                         ? 'warning'
                                         : 'neutral'
                                   }
-                                  label={occ.outcome.charAt(0).toUpperCase() + occ.outcome.slice(1)}
+                                  label={occ.outcome === 'dry_run' ? 'Dry run' : occ.outcome.charAt(0).toUpperCase() + occ.outcome.slice(1)}
                                 />
                                 {occ.reason && (
                                   <span className="text-[11px] font-mono text-[#895213]">{occ.reason}</span>
@@ -729,7 +729,7 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                     (occurrencesQuery.data
                       ? occurrencesQuery.data.filter((o) => o.outcome === 'dispatched').length
                       : '—')
-                  } of ${activeSchedule.max_runs ?? 'unlimited'} runs completed`}
+                  } of ${activeSchedule.max_runs ?? 'unlimited'} runs dispatched`}
                 </p>
                 <Select
                   label="Missed run policy"

@@ -218,6 +218,11 @@ export const EmployeesPage: React.FC = () => {
       setActionProblem(inputProblem('Enter both a duty name and scoped objective.'));
       return;
     }
+    if (!Number.isInteger(Number(editMaxItems)) || Number(editMaxItems) < 1 || Number(editMaxItems) > 500 ||
+        !Number.isInteger(Number(editMaxSteps)) || Number(editMaxSteps) < 1 || Number(editMaxSteps) > 60) {
+      setActionProblem(inputProblem('Enter whole numbers from 1 to 500 for items and 1 to 60 for steps.'));
+      return;
+    }
     setActionProblem(null);
     setSavingEdit(true);
     try {
@@ -227,8 +232,8 @@ export const EmployeesPage: React.FC = () => {
         {
           name: editName.trim(),
           goal: editGoal.trim(),
-          max_steps: Math.max(5, Math.min(60, Number.parseInt(editMaxSteps, 10) || 40)),
-          max_items: Math.max(10, Math.min(500, Number.parseInt(editMaxItems, 10) || 500)),
+          max_steps: Number(editMaxSteps),
+          max_items: Number(editMaxItems),
         },
         {
           ifMatch: formatQuotedEtag(editingEmployee.revision),
@@ -274,6 +279,11 @@ export const EmployeesPage: React.FC = () => {
       return;
     }
 
+    if (!Number.isInteger(Number(newMaxItems)) || Number(newMaxItems) < 1 || Number(newMaxItems) > 500 ||
+        !Number.isInteger(Number(newMaxSteps)) || Number(newMaxSteps) < 1 || Number(newMaxSteps) > 60) {
+      setActionProblem(inputProblem('Enter whole numbers from 1 to 500 for items and 1 to 60 for steps.'));
+      return;
+    }
     setActionProblem(null);
     setCreating(true);
     try {
@@ -285,8 +295,8 @@ export const EmployeesPage: React.FC = () => {
           workflow_version_id: chosenVerId,
           site_origin: chosenSiteOrigin,
           remaining_checks: Math.max(1, Math.min(100, Number.parseInt(newRemainingChecks, 10) || 10)),
-          max_steps: Math.max(5, Math.min(60, Number.parseInt(newMaxSteps, 10) || 40)),
-          max_items: Math.max(10, Math.min(500, Number.parseInt(newMaxItems, 10) || 500)),
+          max_steps: Number(newMaxSteps),
+          max_items: Number(newMaxItems),
         },
         { idempotencyKey: generateIdempotencyKey() },
       );
@@ -791,7 +801,7 @@ export const EmployeesPage: React.FC = () => {
             <Input
               label="Max steps"
               type="number"
-              min={5}
+              min={1}
               max={60}
               value={newMaxSteps}
               onChange={(e) => setNewMaxSteps(e.target.value)}
@@ -799,7 +809,7 @@ export const EmployeesPage: React.FC = () => {
             <Input
               label="Max items"
               type="number"
-              min={10}
+              min={1}
               max={500}
               value={newMaxItems}
               onChange={(e) => setNewMaxItems(e.target.value)}
@@ -842,7 +852,7 @@ export const EmployeesPage: React.FC = () => {
             <Input
               label="Max steps"
               type="number"
-              min={5}
+              min={1}
               max={60}
               value={editMaxSteps}
               onChange={(e) => setEditMaxSteps(e.target.value)}
@@ -850,7 +860,7 @@ export const EmployeesPage: React.FC = () => {
             <Input
               label="Max items"
               type="number"
-              min={10}
+              min={1}
               max={500}
               value={editMaxItems}
               onChange={(e) => setEditMaxItems(e.target.value)}

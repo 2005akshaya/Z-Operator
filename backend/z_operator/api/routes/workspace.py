@@ -2144,7 +2144,8 @@ def get_operation(
                 details = {
                     "ollama": "The server cannot verify Ollama on your computer. Local inference needs a connected local runtime.",
                     "gemini": "Gemini verification is unavailable on this deployment. No model request was sent.",
-                    "groq": "Groq verification is unavailable on this deployment. No model request was sent.",
+                    "groq": ("Enable Groq first, then verify it." if payload_dict.get("last_error") == "ENABLE_PROVIDER"
+                             else "Groq could not verify the model. Check the free quota and server configuration."),
                 }
                 err_dict = {
                     "type": "about:blank",
@@ -2156,6 +2157,18 @@ def get_operation(
                     "code": "PROVIDER_UNAVAILABLE" if is_provider else "INTERNAL_ERROR",
                     "correlation_id": str(operation_id),
                 }
+                if jrow["kind"] == "plan.compile":
+                    failures = {
+                        "PROVIDER_UNAVAILABLE": (503, "No AI model available",
+                                                 "Check Models for an enabled, verified provider compatible with this task. Your task is saved."),
+                        "BLOCKED_PRIVACY": (403, "Cloud planning blocked", "This task requires an eligible local model. Your task is saved."),
+                        "BLOCKED_QUOTA": (429, "Free quota exhausted", "Wait for the free quota to reset before planning again."),
+                        "RATE_LIMITED": (429, "Model busy", "Wait before requesting another plan."),
+                    }
+                    code = str(payload_dict.get("last_error"))
+                    if code in failures:
+                        status, title, detail = failures[code]
+                        err_dict.update(code=code, status=status, title=title, detail=detail)
             return OperationDTO(
                 id=jrow["id"],
                 kind=str(jrow["kind"]),

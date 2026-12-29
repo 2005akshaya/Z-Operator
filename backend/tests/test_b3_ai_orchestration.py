@@ -688,7 +688,7 @@ def test_b3_remediation_strict_synthetic_boundary_in_normal_mode(
         normal_worker = WorkerEngine(db_registry, allow_synthetic_adapters=False)
 
         with TestClient(app, base_url="http://127.0.0.1:8000") as client:
-            ws_id, csrf, _, _ = _setup_b3_workspace(client)
+            ws_id, csrf, site_id, _ = _setup_b3_workspace(client)
 
             # Catalog must NOT mark unverified Ollama ready
             cat_items = client.get("/api/v1/models/catalog").json()["items"]
@@ -719,6 +719,22 @@ def test_b3_remediation_strict_synthetic_boundary_in_normal_mode(
                 provs_after = {p["provider"]: p for p in client.get(f"/api/v1/workspaces/{ws_id}/providers").json()["items"]}
                 assert provs_after[provider]["verified_at"] is None
                 assert provs_after[provider]["status"] == "blocked"
+
+            tasks = f"/api/v1/workspaces/{ws_id}/tasks"
+            task = client.post(tasks, headers={"X-CSRF-Token": csrf, "Idempotency-Key": f"draft-{uuid4()}"},
+                               json={"title": "Site review", "goal": "Read the authorized site title",
+                                     "privacy": "public", "browser_mode": "local", "inference_mode": "auto",
+                                     "site_ids": [site_id], "inputs": [], "output_spec": {"fields": [], "format": "csv"}})
+            assert task.status_code == 201, task.text
+            tid = task.json()["id"]
+            planned = client.post(f"{tasks}/{tid}/plan", headers={"X-CSRF-Token": csrf, "If-Match": '"1"',
+                                  "Idempotency-Key": f"plan-{uuid4()}"}, json={"expected_intent_revision": "1"})
+            assert planned.status_code == 202
+            normal_worker.drain()
+            op = client.get(f"/api/v1/workspaces/{ws_id}/operations/{planned.json()['operation_id']}").json()
+            assert op["error"]["code"] == "PROVIDER_UNAVAILABLE", op
+            assert op["error"]["status"] == 503
+            assert tid in {t["id"] for t in client.get(f"{tasks}?status=draft").json()["items"]}
 
             # Normal-mode router rejects invocation with 503 PROVIDER_UNAVAILABLE
             normal_router = ModelRouter(allow_synthetic_adapters=False)

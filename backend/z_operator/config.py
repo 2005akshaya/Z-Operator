@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     # enable explicitly only in isolated test or teaching mode.
     zo_allow_synthetic_adapters: bool = False
     zo_allow_live_providers: bool = False
+    zo_groq_api_key: SecretStr | None = None
     # Opt in only on an isolated local fixture stack. No external origins are accepted.
     zo_r1_fixture_port: int | None = Field(default=None, ge=1024, le=65535)
     # R4 Hybrid/Cloud Runner gate: disabled by default; never claims unsupported capabilities.

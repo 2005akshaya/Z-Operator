@@ -245,7 +245,10 @@ def _enqueue_pinned_workflow_run(
         or not pilot_crm_graph(wf_nodes, pinned_site_ids[0])
     ):
         return None, None, "PILOT_CRM_SCOPE_UNSUPPORTED"
-    public_read = public_page.ORIGIN in site_origins.values() and public_page.matches(wf_nodes, pinned_site_ids[0])
+    public_read = (
+        len(pinned_site_ids) == 1 and site_origins.get(pinned_site_ids[0]) in public_page.PAGES
+        and public_page.matches(wf_nodes, pinned_site_ids[0])
+    )
     if public_read and (
         not public_page.enabled(get_settings()) or len(site_origins) != 1
         or occurrence_id is None or goal_id or employee_id or trigger_payload
@@ -496,7 +499,12 @@ def claim_due_schedule_occurrences(
 
         prior_dispatched = int(
             conn.execute(
-                text("SELECT COUNT(*) FROM zo.trigger_occurrences WHERE workspace_id = :ws AND schedule_id = :sid AND status = 'dispatched'"),
+                text(
+                    "SELECT COUNT(*) FROM zo.trigger_occurrences "
+                    "WHERE workspace_id = :ws AND schedule_id = :sid AND status = 'dispatched' "
+                    "AND (payload->>'test_trigger') IS DISTINCT FROM 'true' "
+                    "AND (payload->>'dry_run') IS DISTINCT FROM 'true'"
+                ),
                 {"ws": str(workspace_id), "sid": str(sid)},
             ).scalar_one()
         )
@@ -1114,12 +1122,18 @@ def finalize_goal_check_from_run(
         {"ws": str(workspace_id), "cid": str(chk["id"]), "st": chk_status, "res": result_label, "cr": json.dumps(cond_res)},
     )
 
-    # Preserve user-initiated paused/stopped states; otherwise transition active -> met / expired / active
+    # A missing measurement is not a negative observation. Stop until the user resolves it.
+    if chk_status != "complete":
+        new_checks_done = int(gm["checks_done"])
+    # Preserve user-initiated paused/stopped states.
     cur_status = str(gm["status"])
     if cur_status == "active":
-        if met:
-            next_status = "met"
+        if chk_status != "complete":
+            next_status = "blocked"
             next_at: datetime | None = None
+        elif met:
+            next_status = "met"
+            next_at = None
         elif new_checks_done >= int(gm["max_checks"]) or now >= gm["deadline"]:
             next_status = "expired"
             next_at = None

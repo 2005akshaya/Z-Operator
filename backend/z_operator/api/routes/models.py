@@ -110,7 +110,10 @@ def list_model_availability(
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid privacy", detail="Unsupported privacy class.")
 
     settings = get_settings()
-    router = ModelRouter(allow_synthetic_adapters=settings.zo_allow_synthetic_adapters)
+    router = ModelRouter.configured(
+        synthetic=settings.zo_allow_synthetic_adapters, live=settings.zo_allow_live_providers and settings.zo_free_only,
+        key=settings.zo_groq_api_key.get_secret_value() if settings.zo_groq_api_key else None,
+    )
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -376,7 +379,8 @@ def _row_to_provider_dto(r: Any) -> ProviderDTO:
     status = r["status"]
     verified_at = r["verified_at"]
     if not settings.zo_allow_synthetic_adapters:
-        if is_synth_verified or not settings.zo_allow_live_providers:
+        if (is_synth_verified or not settings.zo_allow_live_providers or not settings.zo_groq_api_key
+                or r["provider"] != "groq"):
             verified_at = None
             if is_synth_verified and status == "ready":
                 status = "disabled"

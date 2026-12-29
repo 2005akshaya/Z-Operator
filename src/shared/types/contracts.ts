@@ -414,7 +414,7 @@ export const TaskSchema = z.object({
     max_pages: z.number().int().positive(),
     max_items: z.number().int().positive(),
   }),
-  status: z.enum(['draft', 'clarifying', 'planned', 'archived']),
+  status: z.enum(['draft', 'clarifying', 'planning', 'planned', 'archived']),
   latest_plan_id: UuidSchema.nullable(),
 });
 export type Task = z.infer<typeof TaskSchema>;
@@ -1043,7 +1043,7 @@ export const ScheduleOccurrenceSchema = z.object({
   scheduled_at_label: z.string(),
   run_id: UuidSchema.nullable(),
   run_code: z.string(),
-  outcome: z.enum(['pending', 'dispatched', 'blocked', 'skipped']),
+  outcome: z.enum(['pending', 'dispatched', 'blocked', 'skipped', 'dry_run']),
   reason: z.string().nullable(),
 });
 export type ScheduleOccurrence = z.infer<typeof ScheduleOccurrenceSchema>;

@@ -23,6 +23,7 @@ from z_operator.api.errors import ApiProblem
 from z_operator.api.routes.sessions_forms import _row_to_session_dto
 from z_operator.api.routes.tasks import _row_to_run_dto
 from z_operator.api.security import decode_cursor, decode_int_cursor, encode_cursor, encode_int_cursor, parse_if_match
+from z_operator.application import public_page
 from z_operator.application.events import emit_run_event
 from z_operator.config import Settings, get_settings
 from z_operator.contracts.b1 import PageResponse
@@ -65,7 +66,7 @@ def _create_run_internal(
 ) -> RunDTO:
     trow = conn.execute(
         text(
-            "SELECT id, browser_mode, inference_mode, status, revision "
+            "SELECT id, browser_mode, inference_mode, status, revision, privacy, output_spec "
             "FROM zo.tasks WHERE workspace_id = :ws AND id = :tid"
         ),
         {"ws": str(principal.workspace_id), "tid": str(task_id)},
@@ -160,6 +161,19 @@ def _create_run_internal(
             detail="One or more site scopes pinned by this plan are no longer enabled.",
         )
 
+    job_data: dict[str, Any] = {"kind": kind}
+    if kind == "real" and trow["browser_mode"] == "cloud" and public_page.enabled(get_settings()):
+        origin = (frozen_scope.get("site_origins") or {}).get(pinned_site_ids[0])
+        spec = trow["output_spec"] or {}
+        if (trow["privacy"] == "public" and isinstance(origin, str)
+                and public_page.confirmed_read(nodes_list, pinned_site_ids[0], origin)
+                and [field.get("key") for field in spec.get("fields", [])] == public_page.FIELDS
+                and not spec.get("filters")):
+            job_data.update(public_read=True, confirmed_read=True)
+        else:
+            raise ApiProblem(status=409, code="INVALID_STATE", title="Unsupported cloud plan",
+                             detail="Use the public page preset with one approved site and no filters or attachments.")
+
     rrow = conn.execute(
         text(
             "INSERT INTO zo.runs "
@@ -215,7 +229,7 @@ def _create_run_internal(
         {
             "ws": str(principal.workspace_id),
             "rid": str(run_id),
-            "pl": json.dumps({"run_id": str(run_id), "kind": kind}),
+            "pl": json.dumps({"run_id": str(run_id), **job_data}),
             "dl": deadline,
             "dk": f"run.execute:{run_id}:{idem_key}",
         },

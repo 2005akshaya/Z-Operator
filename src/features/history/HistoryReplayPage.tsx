@@ -145,16 +145,24 @@ export const HistoryReplayPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId && activeRun?.id),
   });
 
+  const canReadData = hasCapability(capabilities, 'data.read');
   const reportsQuery = useQuery({
     queryKey: ['run-reports', activeWorkspaceId, activeRun?.id],
     queryFn: () => apiClient.listReports(activeWorkspaceId!, { run_id: activeRun!.id }),
-    enabled: Boolean(activeWorkspaceId && activeRun?.id),
+    enabled: Boolean(activeWorkspaceId && activeRun?.id && canReadData),
   });
 
   const replayFrames = useMemo(() => replayQuery.data ?? [], [replayQuery.data]);
   const verification = verificationQuery.data ?? null;
-  const runReports = reportsQuery.data?.items ?? [];
+  const runReports = (reportsQuery.data?.items ?? []).filter((r) => r.run_id === activeRun?.id && r.status === 'ready');
 
+  const canGenerate = canReadData && hasCapability(capabilities, 'report.create');
+  const datasetsQuery = useQuery({
+    queryKey: ['run-datasets', activeWorkspaceId, activeRun?.id],
+    queryFn: () => apiClient.listDatasets(activeWorkspaceId!, { run_id: activeRun!.id }),
+    enabled: Boolean(activeWorkspaceId && activeRun?.id && canGenerate && !runReports.length && reportsQuery.isSuccess),
+  });
+  const dataset = datasetsQuery.data?.items.find((d) => d.run_id === activeRun?.id);
   const defaultFrameIndex = Math.max(0, replayFrames.length - 2);
   const rawFrameIndex = activeRun ? (frameIndexByRun[activeRun.id] ?? defaultFrameIndex) : 0;
   const frameIndex = Math.min(Math.max(0, rawFrameIndex), Math.max(0, replayFrames.length - 1));
@@ -219,14 +227,21 @@ export const HistoryReplayPage: React.FC = () => {
   };
 
   const handleDownloadReport = async () => {
-    if (!activeWorkspaceId || runReports.length === 0) {
-      navigate('/reports');
-      return;
-    }
-    const latest = runReports[0];
+    if (!activeWorkspaceId || !activeRun || downloading) return;
     setDownloading(true);
     setMutationProblem(null);
     try {
+      let latest = runReports[0];
+      if (!latest && dataset && canGenerate) {
+        latest = await apiClient.createReport(activeWorkspaceId, activeRun.id, {
+          dataset_id: dataset.id, format: 'csv', output_fields: [], include_verification_summary: true,
+        }, { idempotencyKey: generateIdempotencyKey() });
+        void reportsQuery.refetch();
+      }
+      if (!latest || latest.status !== 'ready' || latest.run_id !== activeRun.id) {
+        pushToast({ tone: 'info', title: 'A report is not ready for this run yet.' });
+        return;
+      }
       const artifact = await apiClient.downloadReport(activeWorkspaceId, latest.id);
       pushToast({
         tone: 'success',
@@ -576,10 +591,11 @@ export const HistoryReplayPage: React.FC = () => {
                   <Button
                     variant="secondary"
                     leftIcon={<Download className="h-4 w-4" />}
-                    loading={downloading}
+                    loading={downloading || reportsQuery.isLoading || datasetsQuery.isLoading}
+                    disabled={!canReadData || reportsQuery.isError || (!runReports.length && !(canGenerate && dataset))}
                     onClick={() => void handleDownloadReport()}
                   >
-                    Download report
+                    {reportsQuery.isError ? 'Reports unavailable' : runReports.length ? 'Download report' : dataset && canGenerate ? 'Create and download CSV' : 'No ready report for this run'}
                   </Button>
                 </div>
               </>

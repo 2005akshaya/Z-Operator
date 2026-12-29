@@ -12,7 +12,7 @@ import { InlineProblem, StatusChip } from '../../shared/ui/StatusIndicators';
 import { Card, ConfirmationDialog, EmptyState, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
 
-type StatusFilter = 'all' | 'draft' | 'clarifying' | 'planned' | 'archived';
+type StatusFilter = 'all' | 'draft' | 'clarifying' | 'planning' | 'planned' | 'archived';
 
 /**
  * Screen T01: Tasks list (/tasks) — Visual references M03 & M13.
@@ -75,6 +75,7 @@ export const TasksListPage: React.FC = () => {
         return 'success' as const;
       case 'clarifying':
         return 'warning' as const;
+      case 'planning':
       case 'draft':
         return 'info' as const;
       case 'archived':
@@ -119,7 +120,7 @@ export const TasksListPage: React.FC = () => {
       <Card padding="sm">
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Filter tasks by status">
-            {(['all', 'draft', 'clarifying', 'planned', 'archived'] as StatusFilter[]).map((st) => (
+            {(['all', 'draft', 'clarifying', 'planning', 'planned', 'archived'] as StatusFilter[]).map((st) => (
               <button
                 key={st}
                 type="button"
@@ -161,9 +162,9 @@ export const TasksListPage: React.FC = () => {
         </div>
       ) : filteredTasks.length === 0 ? (
         <EmptyState
-          title={search ? 'No matching tasks' : 'No tasks in this workspace yet'}
+          title={search || statusFilter !== 'all' ? 'No matching tasks' : 'No tasks in this workspace yet'}
           description={
-            search
+            search || statusFilter !== 'all'
               ? 'Try clearing your search filter or switching task status.'
               : 'Create your first scoped task to generate a reviewed execution plan.'
           }
@@ -201,7 +202,7 @@ export const TasksListPage: React.FC = () => {
                       Review plan
                     </Button>
                   </Link>
-                  {canWrite && task.status !== 'archived' && (
+                  {canWrite && task.status !== 'archived' && task.status !== 'planning' && (
                     <>
                       <Link to={`/tasks/${task.id}/edit`}>
                         <Button variant="secondary" size="sm" leftIcon={<Edit3 className="h-3.5 w-3.5" />}>

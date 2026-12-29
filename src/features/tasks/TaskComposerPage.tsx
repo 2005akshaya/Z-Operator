@@ -128,6 +128,10 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
 
   const effectiveSiteId = siteId || sitesQuery.data?.items[0]?.id || '';
 
+  const approvedOrigin = sitesQuery.data?.items.find((s) => s.id === effectiveSiteId)?.origin;
+  const supportsPublicRead = approvedOrigin === 'https://ztransit-chennai.vercel.app'
+    || approvedOrigin === 'https://z-operator-pilot-c9bh.onrender.com';
+
   const handleToggleConsent = async (checked: boolean) => {
     setProblem(null);
     setMicConsent(checked);
@@ -255,6 +259,10 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       throw inputProblem('Enter a task name between 1 and 200 characters.');
     if (!prompt.trim() || Array.from(prompt.trim()).length > 16384)
       throw inputProblem('Enter task instructions between 1 and 16,384 characters.');
+    if (browserMode === 'cloud' && (!supportsPublicRead || privacyClass !== 'public' || outputFilter.trim()
+        || attachments.length || fields.map((field) => field.name).join(',') !== 'title,headings,links')) {
+      throw inputProblem('Choose an approved public page, use the public page preset and remove filters and attachments.');
+    }
     const payload = {
       title: title.trim(),
       prompt: prompt.trim(),
@@ -542,7 +550,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
             <Select
               label="Approved site"
               value={effectiveSiteId}
-              onChange={(e) => setSiteId(e.target.value)}
+              onChange={(e) => { setSiteId(e.target.value); setBrowserMode('local'); }}
               options={
                 (sitesQuery.data?.items ?? []).length > 0
                   ? (sitesQuery.data?.items ?? []).map((s) => ({
@@ -553,13 +561,26 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
               }
             />
 
+            {supportsPublicRead && !isPreviewMode && (
+              <div className="space-y-2">
+                <p className="text-sm">Read the signed-out {approvedOrigin?.includes('ztransit') ? 'ZTransit homepage' : 'Z-Operator login page'}.
+                  This replaces the output fields and filter. Only use public instructions. Groq receives your title and instructions.</p>
+                <Button type="button" variant="secondary" onClick={() => {
+                  setBrowserMode('cloud');
+                  setPrivacyClass('public');
+                  setInferenceMode('auto');
+                  setOutputFilter('');
+                  setFields(['title', 'headings', 'links'].map((name) => ({ name, type: 'text', required: true })));
+                }}>Use public page preset</Button>
+              </div>
+            )}
             <Select
               label="Browser execution"
               value={browserMode}
               onChange={(e) => setBrowserMode(e.target.value as BrowserMode)}
               options={[
                 { value: 'local', label: 'Local · paired device' },
-                { value: 'cloud', label: 'Cloud runner (unavailable in free pilot)', disabled: true },
+                { value: 'cloud', label: 'Cloud · approved public pages only', disabled: !supportsPublicRead },
               ]}
             />
 

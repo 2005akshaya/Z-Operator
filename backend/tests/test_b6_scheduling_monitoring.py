@@ -46,7 +46,7 @@ def _reg_login(client: TestClient, email: str, name: str) -> tuple[str, str]:
     return str(r.json()["csrf_token"]), str(r.json()["user"]["id"])
 
 
-def _setup_b6_workspace(app: object, *, pilot: bool = False) -> tuple[TestClient, str, str, str, str, str, str]:
+def _setup_b6_workspace(app: object, *, pilot: bool = False, transit: bool = False) -> tuple[TestClient, str, str, str, str, str, str]:
     c1 = TestClient(app, base_url="http://127.0.0.1:8000")  # type: ignore[arg-type]
     suf = secrets.token_hex(4)
     csrf1, _ = _reg_login(c1, f"b6-op-{suf}@example.com", "B6 Operator")
@@ -74,7 +74,7 @@ def _setup_b6_workspace(app: object, *, pilot: bool = False) -> tuple[TestClient
             f"/api/v1/workspaces/{ws_id}/sites",
             headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-b6-site-{uuid4()}"},
             json={
-                "origin": "https://pilot-crm.example.com" if pilot else "http://127.0.0.1:4173",
+                "origin": "https://ztransit-chennai.vercel.app" if transit else "https://pilot-crm.example.com" if pilot else "http://127.0.0.1:4173",
                 "label": "Synthetic CRM B6",
                 "capabilities": ["navigate", "observe", "read", "extract", "type", "click", "submit"],
                 "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/"]},
@@ -97,13 +97,17 @@ def _setup_b6_workspace(app: object, *, pilot: bool = False) -> tuple[TestClient
         json={
             "graph": {
                 "schema_version": 1,
-                "nodes": _pilot_nodes(site_id) if pilot else [
+                "nodes": [dict(node, site_origin="https://ztransit-chennai.vercel.app",
+                               fields=["title", "headings", "links"] if node["fields"] else [],
+                               max_items=1 if node["kind"] == "extract" else None)
+                          for node in _pilot_nodes(site_id)] if transit else _pilot_nodes(site_id) if pilot else [
                     {"key": "nav", "kind": "observe", "title": "Open CRM", "site_id": site_id, "depends_on": []},
                     {"key": "ext", "kind": "extract", "title": "Extract metrics", "site_id": site_id, "depends_on": ["nav"]},
                 ],
             },
             "input_schema": {"fields": [{"key": "region", "type": "string"}]},
-            "output_schema": {"fields": [{"key": k, "type": "string"} for k in ("enquiry_id", "status")]
+            "output_schema": {"fields": [{"key": k, "type": "string"} for k in ("title", "headings", "links")]
+                              if transit else [{"key": k, "type": "string"} for k in ("enquiry_id", "status")]
                               if pilot else [{"key": "open_tickets", "type": "integer"}]},
         },
     )
@@ -162,6 +166,10 @@ def test_bounded_pilot_execution(test_settings: Settings, db_registry: DatabaseR
                                    "expression": "*/15 * * * *", "timezone": "UTC", "max_runs": 1})
         assert result.status_code == 201, result.text
         sid = result.json()["id"]
+        probe = client.post(f"{path}/{sid}/test-trigger",
+                            headers={"X-CSRF-Token": csrf, "If-Match": '"1"', "Idempotency-Key": f"probe-{uuid4()}"},
+                            json={"dry_run": True})
+        assert probe.status_code == 201 and probe.json()["payload"]["test_trigger"]
         assert client.patch(f"{path}/{sid}", headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
                             json={"enabled": True}).status_code == 200
         with db_registry.worker_tx(workspace_id=workspace) as conn:

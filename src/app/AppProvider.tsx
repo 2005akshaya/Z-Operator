@@ -155,14 +155,19 @@ export const AppProvider: React.FC<AppProviderProps> = ({
     if (bundle?.mode !== 'http') return;
     try {
       if (authStatus === 'authenticated' && activeWorkspaceId) {
-        sessionStorage.setItem('zo.workspace', activeWorkspaceId);
+        if (user) {
+          // Preference only. Restore only after checking the authenticated membership list.
+          const key = 'zo.workspace.' + user.id;
+          sessionStorage.setItem(key, activeWorkspaceId);
+          localStorage.setItem(key, activeWorkspaceId);
+        }
       } else if (authStatus === 'unauthenticated') {
-        sessionStorage.removeItem('zo.workspace');
+        if (user) sessionStorage.removeItem('zo.workspace.' + user.id);
       }
     } catch {
       // Storage can be disabled. Membership is always checked on the server.
     }
-  }, [activeWorkspaceId, authStatus, bundle]);
+  }, [activeWorkspaceId, authStatus, bundle, user]);
 
   const bootstrapAbortRef = useRef<AbortController | null>(null);
   const bootstrapSeqRef = useRef(0);
@@ -306,7 +311,8 @@ export const AppProvider: React.FC<AppProviderProps> = ({
         let currentActiveId = activeWorkspaceIdRef.current;
         if (!currentActiveId && bundle.mode === 'http') {
           try {
-            currentActiveId = sessionStorage.getItem('zo.workspace');
+            const key = 'zo.workspace.' + nextUser.id;
+            currentActiveId = sessionStorage.getItem(key) ?? localStorage.getItem(key);
           } catch {
             // Use the first accessible workspace when tab storage is unavailable.
           }
@@ -400,7 +406,16 @@ export const AppProvider: React.FC<AppProviderProps> = ({
           // Broadcast may be unavailable in restricted browser contexts.
         }
       }
-      const firstActive = session.workspaces.find((w) => w.status === 'active') ?? session.workspaces[0] ?? null;
+      let preferred: string | null = null;
+      if (currentBundle.mode === 'http') {
+        try {
+          preferred = localStorage.getItem('zo.workspace.' + session.user.id);
+        } catch {
+          // Storage is optional.
+        }
+      }
+      const firstActive = session.workspaces.find((w) => w.id === preferred && w.status === 'active')
+        ?? session.workspaces.find((w) => w.status === 'active') ?? null;
       let nextMembership: WorkspaceMembership | null = null;
       if (currentBundle.mode === 'http' && firstActive) {
         try {

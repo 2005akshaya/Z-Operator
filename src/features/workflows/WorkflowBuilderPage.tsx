@@ -215,18 +215,20 @@ export const WorkflowBuilderPage: React.FC = () => {
     });
   }
 
-  async function handleInitializeFirstDraft(monitor = false) {
+  async function handleInitializeFirstDraft(monitor: boolean | 'transit' = false) {
     if (!activeWorkspaceId || !id || !canWrite || busy) return;
     setBusy(true);
     setActionProblem(null);
     try {
       const siteOrigin = defaultSite?.origin ?? workflowQuery.data?.site_origin ?? (isPreviewMode ? 'crm.example.test' : null);
-      const origin = window.location.origin;
+      const transit = monitor === 'transit';
+      const origin = transit ? 'https://ztransit-chennai.vercel.app' : window.location.origin;
+      const path = transit ? '/' : '/auth/login';
       const monitorFields = ['title', 'headings', 'links'];
       const site = monitor ? enabledSites.find(s => s.origin === origin) ?? await apiClient.createSite(
         activeWorkspaceId, {
-          origin, label: 'Public sign-in page', capabilities: ['navigate', 'observe', 'read', 'extract'],
-          restrictions: {allowed_paths: ['/auth/login']},
+          origin, label: transit ? 'ZTransit Chennai' : 'Public sign-in page', capabilities: ['navigate', 'observe', 'read', 'extract'],
+          restrictions: {allowed_paths: [path]},
         }, {idempotencyKey: generateIdempotencyKey()},
       ) : null;
       if (site) await sitesQuery.refetch();
@@ -235,8 +237,8 @@ export const WorkflowBuilderPage: React.FC = () => {
         id,
         {
           nodes: site ? (['navigate', 'extract', 'verify'] as const).map((kind, i) => ({
-            key: kind, kind, title: ['Open sign-in page', 'Read title, headings and links', 'Verify results'][i],
-            subtitle: origin + '/auth/login', depends_on: i ? [i === 1 ? 'navigate' : 'extract'] : [],
+            key: kind, kind, title: [transit ? 'Open ZTransit homepage' : 'Open sign-in page', 'Read title, headings and links', 'Verify results'][i],
+            subtitle: origin + path, depends_on: i ? [i === 1 ? 'navigate' : 'extract'] : [],
             site_id: site.id, site_origin: origin, max_items: i === 1 ? 1 : null,
             fields: i ? monitorFields : [], condition_expr: null, wait_seconds: null,
             output_format: null, risk: 'read' as const,
@@ -647,9 +649,14 @@ export const WorkflowBuilderPage: React.FC = () => {
                   Initialize Draft v1
                 </Button>
                 {!isPreviewMode && window.location.origin === 'https://z-operator-pilot-c9bh.onrender.com' && (
+                  <>
+                  <Button size="sm" loading={busy} onClick={() => void handleInitializeFirstDraft('transit')}>
+                    Add ZTransit homepage and draft a read-only cloud check
+                  </Button>
                   <Button size="sm" loading={busy} onClick={() => void handleInitializeFirstDraft(true)}>
                     Add site and draft cloud sign-in page check
                   </Button>
+                  </>
                 )}
               </div>
             ) : undefined

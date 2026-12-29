@@ -370,7 +370,7 @@ export const PlanPreviewPage: React.FC = () => {
                 { label: 'Approved origin', value: activePlan.approved_origin, mono: true },
                 {
                   label: 'Browser / AI',
-                  value: `${activePlan.browser_mode === 'local' ? 'Local' : 'Cloud'} / ${activePlan.inference_mode === 'local' ? 'Local' : 'Auto'}`,
+                  value: `${(taskQuery.data?.browser_mode ?? activePlan.browser_mode) === 'local' ? 'Local' : 'Cloud'} / ${(taskQuery.data?.inference_mode ?? activePlan.inference_mode) === 'local' ? 'Local' : 'Auto'}`,
                 },
                 { label: 'Output', value: activePlan.output_summary },
                 {
