@@ -2,10 +2,14 @@ import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
 import fs from 'fs';
 import path from 'path';
-import {defineConfig} from 'vite';
+import {defineConfig, loadEnv} from 'vite';
 
-export default defineConfig(() => {
+export default defineConfig(({command, mode}) => {
+  // Local development uses the real API. Tests and explicit previews retain their own mode.
+  const dev = command === 'serve' && mode === 'development' && !process.env.VITEST;
+  const apiMode = dev ? loadEnv(mode, import.meta.dirname, 'VITE_API_MODE').VITE_API_MODE : undefined;
   return {
+    define: dev && !apiMode ? {'import.meta.env.VITE_API_MODE': JSON.stringify('http')} : {},
     plugins: [
       react(),
       tailwindcss(),

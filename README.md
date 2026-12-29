@@ -51,7 +51,18 @@ Start the local PostgreSQL 16 cluster bound to `127.0.0.1:5432`:
 & E:\PostgreSQL\16\pgsql\bin\pg_ctl.exe -D E:\pgdata\zoperator -l E:\pgdata\zoperator\postgresql.log start
 ```
 
-Configure `backend/.env` from [`backend/.env.example`](./backend/.env.example) with local credentials for `zo_migrator`, `zo_api`, `zo_auth`, and `zo_worker` (never commit `backend/.env`), then apply migrations:
+Use [`backend/.env.example`](./backend/.env.example) as the single template. Copy it to `backend/.env` only on a fresh checkout. Keep existing credentials when updating. Set local connection URLs for `zo_migrator`, `zo_api`, `zo_auth`, and `zo_worker`. Keep the test URLs pointed at a separate local test database.
+
+| Scope | Configuration |
+| --- | --- |
+| Local API and worker | Both read `backend/.env`. Live providers and cloud execution default to off. Set `ZO_ALLOW_LIVE_PROVIDERS=true` and supply a local `ZO_GROQ_API_KEY` only for approved free public planning. |
+| Local frontend | No separate file needed. The Vite proxy uses `http://127.0.0.1:8000`. Override `VITE_API_PROXY_TARGET` in the shell if the API port changes. |
+| Tests | The backend suite loads test URLs from `backend/.env`. Only the opt-in D2 storage test reads `backend/.env.hosted.local` or the path in `ZO_D2_STORAGE_ENV`. Keep hosted credentials separate. |
+| Hosted service | Configure secrets in the hosting environment. Local changes do not sync to Render. Use production mode, secure cookies and the exact HTTPS origin. |
+
+Files under `test-results/` and `backend/data/` belong to isolated runs. Editing those copies will not configure the main application. Never commit local or hosted credentials.
+
+After configuring the local database, apply migrations:
 
 ```powershell
 Set-Location backend
@@ -79,7 +90,7 @@ Set-Location backend
 
 ```powershell
 npm ci
-# Development (fixture preview by default, or set VITE_API_MODE=http & VITE_API_BASE_URL=http://127.0.0.1:8000)
+# Development uses the local API through the Vite proxy. Start FastAPI first.
 npm run dev
 ```
 
@@ -89,7 +100,7 @@ npm run dev
 
 | Variable | Default (Dev) | Default (Prod Build) | Description |
 |---|---|---|---|
-| `VITE_API_MODE` | `fixture` | `http` | Explicit adapter mode (`http` or `fixture`). Production builds (`npm run build`) lock to `http` by default and never silently fall back to synthetic fixtures. |
+| `VITE_API_MODE` | `http` | `http` | For an isolated UI preview only, set `VITE_API_MODE=fixture` in the shell before starting Vite. |
 | `VITE_API_BASE_URL` | `""` (same-origin) | `""` (same-origin) | Optional FastAPI control-plane origin (e.g. `http://127.0.0.1:8000`). WebSocket base URL (`ws://`/`wss://`) is derived automatically. |
 
 **Security & Zero-Cost Rules:**

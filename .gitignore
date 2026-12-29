@@ -5,10 +5,7 @@ coverage/
 .DS_Store
 *.log
 .env*
-!.env.example
-!/backend/.env.production.example
-!/backend/.env.staging.example
-!/backend/.env.test.example
+!/backend/.env.example
 *.pem
 *.key
 *.p12
