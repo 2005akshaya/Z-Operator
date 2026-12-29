@@ -16,7 +16,7 @@ Set-Location ..
 npm run test:e2e:auth
 node e2e/user-journeys/workspace-management.e2e.mjs
 node e2e/user-journeys/email-access.e2e.mjs
-node e2e/user-journeys/email-access.e2e.mjs --approved-pilot   # creates two persistent QA accounts and workspaces
+node e2e/user-journeys/email-access.e2e.mjs --approved-pilot   # 29 Dec attempt stopped at registration on DNS lookup failure, no hosted records created
 npm run typecheck
 npm test -- --maxWorkers=1
 node node_modules/eslint/bin/eslint.js src/app/AppShell.tsx src/features/dashboard/DashboardPage.tsx e2e/d2_hosted_anonymous.e2e.mjs e2e/user-journeys/email-access.e2e.mjs e2e/user-journeys/workspace-management.e2e.mjs

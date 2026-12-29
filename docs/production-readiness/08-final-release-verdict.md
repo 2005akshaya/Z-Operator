@@ -1,6 +1,6 @@
 # Release verdict · BLOCKED
 
-**Hold general production release.** The local Phase 1 results support review of the account and workspace patch. Hosted authenticated acceptance, deployment identity and successful rollout of this patch remain unverified.
+**Hold general production release.** The local Phase 1 results support review of the account and workspace patch. The pilot deployment identity is verified. Hosted authenticated acceptance, successful rollout of this branch and persistence checks remain unverified.
 
 [Matrix](04-user-journey-matrix.md) totals cover 50 original IDs. Local results are 13 PASS, 4 PARTIAL and 33 NOT TESTED. Hosted results are 1 PARTIAL and 49 NOT TESTED. No hosted journey is counted as a full pass.
 
