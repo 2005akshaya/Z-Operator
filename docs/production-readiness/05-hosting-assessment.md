@@ -1,0 +1,18 @@
+# Pilot observations · 29 December 2026 UTC
+
+[Public pilot](https://z-operator-pilot-c9bh.onrender.com) on the supplied origin. The first external readiness GET returned a Render 502 page, request a71a0acade5e17aa-MAA. The sandbox DNS failure before this was a local tooling issue.
+
+|Time|GET|HTTP|rndr-id|
+|---|---|---|---|
+|16:04:55|/auth/login|502|620b090a-f202-4b10|
+|16:04:56|/api/v1/health/ready|502|90132d92-2dff-4064|
+|16:04:57|/api/v1/auth/session|502|c23e1011-7f2e-4a44|
+|16:16:54|/auth/login|404|93874dc6-333f-46d6|
+|16:16:56|/api/v1/health/ready|200|7303c684-cf1f-4b0a|
+|16:16:58|/api/v1/auth/session|401|e9375aab-3f6b-482b|
+
+All three 502s carried `x-render-routing: no-deploy`. Later responses reached Uvicorn. The raw curl login request lacked the text/html Accept header required by `backend/z_operator/api/web.py` for SPA fallback. Actual browser navigation returned 200. The interval between observations does not measure outage duration.
+
+Chromium measured 1886 ms at 1366 px and 1816 ms at 390 px after readiness. Both sessions showed PostgreSQL and embedded worker ready, anonymous 401 with no-store, no prefilled email, no preview toolbar, no overflow or page errors. Registration rendered. Recovery redirected to /auth/reset and schedules redirected to /auth/login.
+
+Render's selected-workspace check returned no selection. Deployment records and event logs remain unverified. No restart or deploy initiated. A ready embedded worker at two sample times cannot establish unattended operation. Worker trials and alternative hosting evaluation belong to Phase 4.
