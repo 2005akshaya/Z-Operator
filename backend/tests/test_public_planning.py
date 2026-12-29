@@ -114,7 +114,7 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
     from uuid import UUID
 
     from sqlalchemy import text
-    from z_operator.application.scheduling_monitoring import claim_due_schedule_occurrences
+    from z_operator.application.scheduling_monitoring import claim_due_goal_check_and_enqueue_run, claim_due_schedule_occurrences
 
     from test_b6_scheduling_monitoring import _setup_b6_workspace
 
@@ -163,3 +163,16 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
         assert (b"ZTransit" if live else b"Example") in download.content
         if live:
             assert b"Chennai" in download.content and b"/routes" in download.content
+
+        goal = post("/goals", {"workflow_version_id": version, "name": "Verify transit title",
+                               "condition_spec": {"field": "title", "op": "contains", "value": "ZTransit" if live else "Example"},
+                               "interval_seconds": 300, "max_checks": 1,
+                               "deadline": (datetime.now(UTC) + timedelta(hours=1)).isoformat()})
+        with db_registry.worker_tx(workspace_id=UUID(ws)) as conn:
+            conn.execute(text("UPDATE zo.goal_monitors SET next_check_at=now() WHERE workspace_id=:ws AND id=:gid"),
+                         {"ws": ws, "gid": goal["id"]})
+            check = claim_due_goal_check_and_enqueue_run(conn, workspace_id=UUID(ws), goal_id=UUID(goal["id"]))
+            assert check["claimed"], check
+        worker.drain()
+        measured = client.get(base + "/goals/" + goal["id"]).json()
+        assert measured["status"] == "met" and measured["checks_done"] == 1, measured

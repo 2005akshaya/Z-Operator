@@ -249,9 +249,14 @@ def _enqueue_pinned_workflow_run(
         len(pinned_site_ids) == 1 and site_origins.get(pinned_site_ids[0]) in public_page.PAGES
         and public_page.matches(wf_nodes, pinned_site_ids[0])
     )
+    scheduled = occurrence_id is not None and goal_id is None and not trigger_payload
+    monitored = (
+        goal_id is not None and occurrence_id is None and isinstance(trigger_payload, dict)
+        and set(trigger_payload) == {"goal_id", "check_no"} and trigger_payload["goal_id"] == str(goal_id)
+    )
     if public_read and (
         not public_page.enabled(get_settings()) or len(site_origins) != 1
-        or occurrence_id is None or goal_id or employee_id or trigger_payload
+        or employee_id or not (scheduled or monitored)
     ):
         return None, None, "SCOPE_INVALIDATED"
     browser_mode = "cloud" if pilot_crm or public_read else "local"
@@ -1109,10 +1114,15 @@ def finalize_goal_check_from_run(
             for k, v in ds_rows[0].items():
                 observed_output.setdefault(str(k), v)
         spec = dict(gm["condition_spec"]) if isinstance(gm["condition_spec"], dict) else {}
-        met = evaluate_goal_condition(spec, observed_output)
-        chk_status = "complete"
-        result_label = "pass"
-        cond_res = {"met": met, "observed": observed_output}
+        if spec.get("op") != "exists" and spec.get("field") not in observed_output:
+            chk_status = "blocked"
+            result_label = "unknown"
+            cond_res = {"met": False, "reason": "MISSING_CONDITION_FIELD"}
+        else:
+            met = evaluate_goal_condition(spec, observed_output)
+            chk_status = "complete"
+            result_label = "pass"
+            cond_res = {"met": met, "observed": observed_output}
 
     conn.execute(
         text(

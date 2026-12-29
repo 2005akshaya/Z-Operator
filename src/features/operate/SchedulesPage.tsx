@@ -128,6 +128,31 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
     retry: false,
   });
 
+  const priorRunId = occurrencesQuery.data?.find((o) => o.outcome === 'dispatched' && o.run_id && o.run_id !== latestRunId)?.run_id;
+  const comparison = useQuery({
+    queryKey: ['page-comparison', activeWorkspaceId, activeSchedule?.id, latestRunId, priorRunId],
+    enabled: Boolean(activeWorkspaceId && latestRunId && priorRunId && canReadRuns &&
+      hasCapability(capabilities, 'data.read') && latestRun.data?.status === 'completed'),
+    retry: false,
+    queryFn: async ({ signal }) => {
+      const pages = await Promise.all([latestRunId!, priorRunId!].map(async (run_id) => {
+        const datasets = await apiClient.listDatasets(activeWorkspaceId!, { run_id }, { signal });
+        const ds = datasets.items.find((d) => d.run_id === run_id);
+        if (!ds || ds.verified_count !== 1 || ds.observed_count !== 1) return null;
+        const { items } = await apiClient.listDatasetRows(activeWorkspaceId!, ds.id, {}, { signal });
+        const row = items[0];
+        if (items.length !== 1 || row?.verification !== 'pass') return null;
+        return row;
+      }));
+      const [current, prior] = pages;
+      const fields = ['title', 'headings', 'links'];
+      if (!current || !prior || current.source_ref !== prior.source_ref ||
+          !fields.every((f) => current.fields[f] && prior.fields[f])) return null;
+      const changed = fields.filter((f) => current.fields[f] !== prior.fields[f]);
+      return changed.length ? 'Changed since previous run — ' + changed.join(', ') : 'No changes in the captured title, headings or links.';
+    },
+  });
+
   const currentForm = useMemo(() => {
     if (!activeSchedule) return null;
     if (editDraft && editDraft.id === activeSchedule.id) return editDraft;
@@ -550,6 +575,7 @@ const SchedulesPageContent: React.FC<{ routeScheduleId?: string }> = ({ routeSch
                       if (canReadRuns && latestRunId) void latestRun.refetch();
                     }}>Refresh status</Button>
                 </div>
+                {comparison.data && <p role="status" className="text-sm">{comparison.data}</p>}
                 {occurrencesQuery.isError && <p role="alert">Could not refresh occurrences. Try Refresh status again.</p>}
                 {occurrencesQuery.isLoading ? (
                   <SkeletonBlock className="h-32" />

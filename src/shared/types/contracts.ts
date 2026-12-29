@@ -1092,6 +1092,7 @@ export const MonitorCheckSchema = z.object({
   check_no: z.number().int().positive(),
   time_label: z.string(),
   observed_value: z.number().int().nonnegative().nullable(),
+  observed_fields: z.record(z.string(), z.unknown()).optional(),
   verification: VerificationStateSchema,
   condition_met: z.boolean().nullable(),
   result_label: z.string(),

@@ -789,15 +789,16 @@ export const EmployeesPage: React.FC = () => {
               }
             />
           </div>
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Input
+          {!isPreviewMode && <p className="text-sm">These limits apply to each run. Set the number of runs in Schedules.</p>}
+          <div className={isPreviewMode ? 'grid gap-4 sm:grid-cols-3' : 'grid gap-4 sm:grid-cols-2'}>
+            {isPreviewMode && <Input
               label="Check budget"
               type="number"
               min={1}
               max={100}
               value={newRemainingChecks}
               onChange={(e) => setNewRemainingChecks(e.target.value)}
-            />
+            />}
             <Input
               label="Max steps"
               type="number"
@@ -819,7 +820,8 @@ export const EmployeesPage: React.FC = () => {
             <Button variant="secondary" type="button" onClick={() => setCreateOpen(false)}>
               Cancel
             </Button>
-            <Button variant="primary" type="submit" loading={creating}>
+            <Button variant="primary" type="submit" loading={creating || workflowsQuery.isLoading || sitesQuery.isLoading}
+              disabled={!publishedVersionOptions.length || (!sites.length && !isPreviewMode)}>
               Create draft duty
             </Button>
           </div>

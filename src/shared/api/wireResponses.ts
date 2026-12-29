@@ -537,6 +537,7 @@ export const monitor = adapt(C.MonitorCheckSchema, { due_at: str, condition_resu
   time_label: r.due_at,
   observed_value:
     typeof r.condition_result?.observed_value === 'number' ? r.condition_result.observed_value : null,
+  observed_fields: record(r.condition_result?.observed),
   verification: r.condition_result?.verification ?? 'unknown',
   condition_met: r.condition_result?.met ?? null,
   result_label: r.result ?? r.status,

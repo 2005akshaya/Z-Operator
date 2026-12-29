@@ -47,7 +47,7 @@ export const TaskComposerPage: React.FC = () => {
 
   return (
     <TaskComposerForm
-      key={existingTaskQuery.data ? `${existingTaskQuery.data.id}-${existingTaskQuery.data.revision}` : 'new-task'}
+      key={`${activeWorkspaceId}:${existingTaskQuery.data?.id ?? 'new-task'}:${existingTaskQuery.data?.revision ?? ''}`}
       editingTaskId={editingTaskId}
       initialTask={existingTaskQuery.data}
       onRefetchTask={() => void existingTaskQuery.refetch()}
@@ -101,6 +101,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
   const [attachments, setAttachments] = useState<string[]>(initialTask?.attachment_names ?? []);
   const [artifactRefs, setArtifactRefs] = useState<{ id: string; name: string }[]>([]);
   const [uploadingFile, setUploadingFile] = useState(false);
+  const [savedDraftId, setSavedDraftId] = useState<string>();
   const [revision, setRevision] = useState<string>(initialTask?.revision ?? '1');
 
   // Voice consent & transcript state (opt-in only; never auto-starts)
@@ -278,8 +279,9 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       artifact_refs: artifactRefs,
     };
 
-    if (isEditing && editingTaskId) {
-      const updated = await apiClient.updateTask(activeWorkspaceId, editingTaskId, payload, {
+    const draftId = editingTaskId ?? savedDraftId;
+    if (draftId) {
+      const updated = await apiClient.updateTask(activeWorkspaceId, draftId, payload, {
         ifMatch: revision,
       });
       setRevision(updated.revision);
@@ -291,6 +293,8 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       idempotencyKey: generateIdempotencyKey(),
     });
     await queryClient.invalidateQueries({ queryKey: ['tasks', activeWorkspaceId] });
+    setSavedDraftId(created.id);
+    setRevision(created.revision);
     return created;
   };
 
@@ -334,6 +338,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       if (isApiError(err)) setProblem(err.problem);
     } finally {
       setGenerating(false);
+      void queryClient.invalidateQueries({ queryKey: ['tasks', activeWorkspaceId] });
     }
   };
 
@@ -349,6 +354,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
           <Button
             variant="primary"
             loading={saving}
+            disabled={generating}
             onClick={() => void handleSaveDraft()}
           >
             Save draft
@@ -534,7 +540,7 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
                   </Button>
                 </div>
 
-                <Button type="submit" variant="primary" size="lg" loading={generating}>
+                <Button type="submit" variant="primary" size="lg" loading={generating} disabled={saving}>
                   Generate plan
                 </Button>
               </div>

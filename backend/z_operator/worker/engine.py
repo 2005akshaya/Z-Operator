@@ -706,7 +706,8 @@ class WorkerEngine:
 
         rrow = conn.execute(
             text(
-                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, browser_mode, control_epoch, occurrence_id "
+                "SELECT id, task_id, plan_id, owner_id, kind, status, verification, last_seq, deadline, "
+                "browser_mode, control_epoch, occurrence_id, goal_id "
                 "FROM zo.runs WHERE workspace_id = :ws AND id = :rid FOR UPDATE"
             ),
             {"ws": str(ws_id), "rid": str(run_id)},
@@ -892,7 +893,10 @@ class WorkerEngine:
                         (rrow["occurrence_id"] is not None
                          and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
                          and public_page.matches(nodes_list, pinned_site_ids[0]))
-                        or (rrow["occurrence_id"] is None and job.payload.get("confirmed_read") is True
+                        or (rrow["goal_id"] is not None and rrow["occurrence_id"] is None
+                            and str(rrow["goal_id"]) == job.payload.get("goal_id")
+                            and public_page.matches(nodes_list, pinned_site_ids[0]))
+                        or (rrow["occurrence_id"] is None and rrow["goal_id"] is None and job.payload.get("confirmed_read") is True
                             and public_page.confirmed_read(nodes_list, pinned_site_ids[0], origin))
                     )
                     and [f.get("key") for f in output_spec.get("fields", [])] == public_page.FIELDS

@@ -22,7 +22,7 @@ import { useToast } from '../../shared/ui/toastContext';
 export const GoalsPage: React.FC = () => {
   const { id } = useParams<{ id?: string }>();
   const navigate = useNavigate();
-  const { apiClient, activeWorkspaceId, capabilities, queryClient } = useApp();
+  const { apiClient, activeWorkspaceId, capabilities, queryClient, isPreviewMode } = useApp();
   const { pushToast } = useToast();
 
   const [selectedId, setSelectedId] = useState<string | null>(id ?? null);
@@ -69,6 +69,7 @@ export const GoalsPage: React.FC = () => {
   const goalsQuery = useQuery({
     queryKey: ['workspace', activeWorkspaceId, 'goals'],
     queryFn: ({ signal }) => apiClient.listGoals(activeWorkspaceId!, { signal }),
+    refetchInterval: (query) => !isPreviewMode && query.state.data?.items.some((g) => g.status === 'active') ? 15000 : false,
     enabled: Boolean(activeWorkspaceId),
   });
 
@@ -83,9 +84,10 @@ export const GoalsPage: React.FC = () => {
   }, [goals, selectedId]);
 
   const checksQuery = useQuery({
-    queryKey: ['workspace', activeWorkspaceId, 'goal-checks', activeGoal?.id],
+    queryKey: ['workspace', activeWorkspaceId, 'goal-checks', activeGoal?.id, activeGoal?.revision],
     queryFn: ({ signal }) => apiClient.listGoalChecks(activeWorkspaceId!, activeGoal!.id, { signal }),
     enabled: Boolean(activeWorkspaceId && activeGoal?.id),
+    refetchInterval: activeGoal?.status === 'active' && !isPreviewMode ? 15000 : false,
   });
 
   const activeProblem = isApiError(actionProblem)
@@ -271,6 +273,17 @@ export const GoalsPage: React.FC = () => {
                 </div>
 
                 {(() => {
+                  if (!isPreviewMode) {
+                    const check = checksQuery.data?.[0];
+                    const value = check?.observed_fields?.[activeGoal.condition_field] ?? check?.observed_value;
+                    return (
+                      <p className="text-[16px] font-medium break-words text-[#14283C]">
+                        {value != null ? `Latest ${activeGoal.condition_field} — ${String(value)}`
+                          : activeGoal.status === 'blocked' ? 'No measurement. Check the run and the selected field before resuming.'
+                          : `Waiting for a measurement · target ${activeGoal.condition_summary}`}
+                      </p>
+                    );
+                  }
                   const latestObserved =
                     activeGoal.current_metric_value ??
                     checksQuery.data?.find((c) => c.observed_value !== null)?.observed_value ??
@@ -365,10 +378,10 @@ export const GoalsPage: React.FC = () => {
                           <tr key={chk.id}>
                             <td className="px-3 py-2.5 font-semibold text-[#14283C] tabular-nums">{chk.time_label}</td>
                             <td className="px-3 py-2.5 text-[#526779] tabular-nums">
-                              {chk.observed_value ?? 'Not measured'}
+                              {String(chk.observed_fields?.[activeGoal.condition_field] ?? chk.observed_value ?? 'Not measured')}
                             </td>
                             <td className="px-3 py-2.5">
-                              <StatusBadge tone={chk.condition_met ? 'success' : 'warning'} label={chk.result_label} />
+                              <StatusBadge tone={chk.condition_met ? 'success' : 'warning'} label={chk.result_label === 'pass' ? (chk.condition_met ? 'Met' : 'Not met') : chk.result_label} />
                             </td>
                           </tr>
                         ))}
