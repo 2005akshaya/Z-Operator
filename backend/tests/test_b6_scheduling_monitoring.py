@@ -175,9 +175,11 @@ def test_bounded_pilot_execution(test_settings: Settings, db_registry: DatabaseR
         with db_registry.worker_tx(workspace_id=workspace) as conn:
             conn.execute(text("UPDATE zo.schedules SET next_due_at=now() WHERE workspace_id=:ws AND id=:sid"),
                          {"ws": ws, "sid": sid})
-            claimed = claim_due_schedule_occurrences(conn, workspace_id=workspace)
+            # Exercise the exact due boundary using the same transaction clock as the UPDATE.
+            due = conn.execute(text("SELECT now()")).scalar_one()
+            claimed = claim_due_schedule_occurrences(conn, workspace_id=workspace, now_utc=due)
             assert len(claimed) == 1 and claimed[0]["status"] == "dispatched", claimed
-            assert not claim_due_schedule_occurrences(conn, workspace_id=workspace)
+            assert not claim_due_schedule_occurrences(conn, workspace_id=workspace, now_utc=due)
             # The real worker claims globally by due_at. Other test workspaces can
             # have queued work. Prioritize only this already-due test job.
             prioritized = conn.execute(text(

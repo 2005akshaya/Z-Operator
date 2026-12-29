@@ -45,6 +45,8 @@ def test_public_planning(test_settings, db_registry, monkeypatch):
         def respond(url, **kw):
             assert url == "https://api.groq.com/openai/v1/chat/completions"
             assert kw["follow_redirects"] is False
+            assert kw["json"]["model"] == "openai/gpt-oss-20b"
+            assert kw["json"]["reasoning_effort"] == "low"
             calls.append(kw["json"]["model"])
             steps = [{"kind": k, "key": k, "title": k} for k in ("navigate", "extract", "verify")]
             return httpx.Response(200, request=httpx.Request("POST", url), json={
@@ -148,7 +150,8 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
         with db_registry.worker_tx(workspace_id=UUID(ws)) as conn:
             conn.execute(text("UPDATE zo.schedules SET next_due_at=now() WHERE workspace_id=:ws AND id=:sid"),
                          {"ws": ws, "sid": sched["id"]})
-            occurrence, = claim_due_schedule_occurrences(conn, workspace_id=UUID(ws))
+            due = conn.execute(text("SELECT now()")).scalar_one()
+            occurrence, = claim_due_schedule_occurrences(conn, workspace_id=UUID(ws), now_utc=due)
             assert occurrence["status"] == "dispatched", occurrence
         worker = WorkerEngine(db_registry, allow_synthetic_adapters=False)
         worker.drain()
@@ -171,7 +174,10 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
         with db_registry.worker_tx(workspace_id=UUID(ws)) as conn:
             conn.execute(text("UPDATE zo.goal_monitors SET next_check_at=now() WHERE workspace_id=:ws AND id=:gid"),
                          {"ws": ws, "gid": goal["id"]})
-            check = claim_due_goal_check_and_enqueue_run(conn, workspace_id=UUID(ws), goal_id=UUID(goal["id"]))
+            check = claim_due_goal_check_and_enqueue_run(
+                conn, workspace_id=UUID(ws), goal_id=UUID(goal["id"]),
+                now_utc=conn.execute(text("SELECT now()")).scalar_one(),
+            )
             assert check["claimed"], check
         worker.drain()
         measured = client.get(base + "/goals/" + goal["id"]).json()

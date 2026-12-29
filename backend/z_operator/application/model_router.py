@@ -82,7 +82,7 @@ class GroqPlanner:
     """Public read-only planning on the explicitly configured free account."""
     adapter_label = "groq_public_plan_v1"
     is_synthetic = False
-    model = "llama-3.1-8b-instant"
+    model = "openai/gpt-oss-20b"
 
     def __init__(self, key: str) -> None:
         self._key = key
@@ -104,7 +104,8 @@ class GroqPlanner:
             response = httpx.post(
                 "https://api.groq.com/openai/v1/chat/completions",
                 headers={"Authorization": "Bearer " + self._key},
-                json={"model": self.model, "temperature": 0, "max_completion_tokens": 650,
+                json={"model": self.model, "temperature": 0, "max_completion_tokens": 1500,
+                      "reasoning_effort": "low",
                       "response_format": {"type": "json_object"},
                       "messages": [{"role": "system", "content": instruction}, {"role": "user", "content": prompt}]},
                 follow_redirects=False, trust_env=False, timeout=12,
