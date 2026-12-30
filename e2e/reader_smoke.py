@@ -73,6 +73,16 @@ def run(*, fixture: bool = False) -> None:
             popup.locator("#result").wait_for(timeout=8000)
             assert json.loads(popup.locator("#result").inner_text()) == {k: v for k, v in result.items() if k != "links"}
             print("PASS manual field selection")
+            attached = popup.evaluate("chrome.runtime.sendMessage({type:'popup.attach_active_tab'})")
+            assert attached["ok"] and attached["state"]["attachedOrigin"] == origin
+            page.route("https://other.example.test/**", lambda route: route.fulfill(
+                content_type="text/html", body="<h1>Different origin</h1>"))
+            page.goto("https://other.example.test/")
+            popup.wait_for_function("""async () => {
+                const {zoperator_r2_state_v1: state} = await chrome.storage.local.get('zoperator_r2_state_v1');
+                return state.attachedTabId === null && state.attachedOrigin === null;
+            }""", timeout=6000)
+            print("PASS detached after origin change")
         finally:
             ctx.close()
 

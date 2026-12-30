@@ -373,7 +373,7 @@ export const ConnectionsPage: React.FC = () => {
               {!isPreviewMode && (
                 <>
                 <p className="text-sm">
-                  On Windows, <a className="underline" href="/z-operator-reader.zip" download>download companion 0.6.2</a>,
+                  On Windows, <a className="underline" href="/z-operator-reader.zip" download>download companion 0.6.3</a>,
                   load its extension and run setup.cmd. Open the extension here and choose <strong>Pair workspace</strong>.
                   Note the fingerprint before closing the popup.
                 </p>

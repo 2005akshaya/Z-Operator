@@ -82,10 +82,13 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 // Revoke tab attachment immediately if the attached tab navigates to a different origin
-chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
-  if (!changeInfo.url) return;
+chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
+  // Chrome can hide both URL fields after activeTab access expires.
+  // At navigation completion an unreadable origin must also revoke attachment.
+  if (!changeInfo.url && changeInfo.status !== 'complete') return;
+  const nextUrl = changeInfo.url || tab?.url;
   void loadState().then((st) => {
-    if (st.attachedTabId === tabId && shouldRevokeAttachmentOnUrlChange(st.attachedOrigin, changeInfo.url)) {
+    if (st.attachedTabId === tabId && shouldRevokeAttachmentOnUrlChange(st.attachedOrigin, nextUrl)) {
       return detachTab('ORIGIN_CHANGED');
     }
     return undefined;
