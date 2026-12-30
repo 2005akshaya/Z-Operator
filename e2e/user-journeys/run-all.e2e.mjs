@@ -11,6 +11,7 @@ const SUITES = [
   'schedule-lifecycle.e2e.mjs',
   'workspace-management.e2e.mjs',
   'core-features-and-persistence.e2e.mjs',
+  'extended-business-and-governance.e2e.mjs',
 ];
 
 function main() {

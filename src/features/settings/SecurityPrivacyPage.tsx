@@ -26,6 +26,13 @@ export const SecurityPrivacyPage: React.FC = () => {
   const queryClient = useQueryClient();
 
   const canManagePolicy = hasCapability(capabilities, 'policy.manage');
+  const canManageSettingsOrSites =
+    canManagePolicy ||
+    hasCapability(capabilities, 'workspace.manage');
+  const canReadPolicies =
+    canManagePolicy ||
+    hasCapability(capabilities, 'approval.read') ||
+    hasCapability(capabilities, 'audit.read');
   const canManageRetention = hasCapability(capabilities, 'retention.manage');
 
   const [siteModalOpen, setSiteModalOpen] = useState(false);
@@ -62,13 +69,13 @@ export const SecurityPrivacyPage: React.FC = () => {
 
   const policiesQuery = useQuery({
     queryKey: ['policies', activeWorkspaceId],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canReadPolicies,
     queryFn: ({ signal }) => apiClient.listPolicies(activeWorkspaceId!, { signal }),
   });
 
   const settingsQuery = useQuery({
     queryKey: ['workspace-settings', activeWorkspaceId],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canManageSettingsOrSites,
     queryFn: ({ signal }) => apiClient.getWorkspaceSettings(activeWorkspaceId!, { signal }),
   });
 
@@ -271,8 +278,8 @@ export const SecurityPrivacyPage: React.FC = () => {
                 variant="primary"
                 size="sm"
                 leftIcon={<Plus className="h-3.5 w-3.5" />}
-                disabled={!canManagePolicy}
-                disabledReason="Requires workspace policy.manage capability"
+                disabled={!canManageSettingsOrSites}
+                disabledReason="Requires workspace.manage or policy.manage capability"
                 onClick={() => {
                   setActionProblem(null);
                   setSiteModalOpen(true);
@@ -308,8 +315,8 @@ export const SecurityPrivacyPage: React.FC = () => {
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={!canManagePolicy}
-                      disabledReason="Requires workspace policy.manage capability"
+                      disabled={!canManageSettingsOrSites}
+                      disabledReason="Requires workspace.manage or policy.manage capability"
                       loading={toggleSiteMutation.isPending && toggleSiteMutation.variables?.id === site.id}
                       onClick={() => toggleSiteMutation.mutate(site)}
                     >
@@ -341,6 +348,11 @@ export const SecurityPrivacyPage: React.FC = () => {
             }
           >
             <div className="space-y-3">
+              {!canReadPolicies && (
+                <p className="text-[13px] text-[#526779]">
+                  Policy snapshots are visible to members with policy, approval, or audit read access.
+                </p>
+              )}
               {(policiesQuery.data?.items ?? []).map((policy) => (
                 <div
                   key={policy.id}
@@ -422,8 +434,8 @@ export const SecurityPrivacyPage: React.FC = () => {
               <Button
                 variant="primary"
                 fullWidth
-                disabled={!canManagePolicy}
-                disabledReason="Requires workspace policy.manage capability"
+                disabled={!canManageSettingsOrSites}
+                disabledReason="Requires workspace.manage or policy.manage capability"
                 loading={saveSettingsMutation.isPending}
                 onClick={() => saveSettingsMutation.mutate()}
               >

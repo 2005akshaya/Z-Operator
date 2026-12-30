@@ -143,8 +143,15 @@ def test_bounded_pilot_graph() -> None:
     nodes = _pilot_nodes("site")
     assert pilot_crm_graph(nodes, "site")
     assert not pilot_crm_graph(nodes, "other")
-    for change in ({"kind": "submit"}, {"site_origin": "https://example.com"}, {"arguments": {"url": "other"}},
-                   {"risk": "write"}, {"depends_on": []}, {"fields": ["other"]}):
+    changes: tuple[dict[str, object], ...] = (
+        {"kind": "submit"},
+        {"site_origin": "https://example.com"},
+        {"arguments": {"url": "other"}},
+        {"risk": "write"},
+        {"depends_on": []},
+        {"fields": ["other"]},
+    )
+    for change in changes:
         assert not pilot_crm_graph([nodes[0], {**nodes[1], **change}, nodes[2]], "site")
 
 

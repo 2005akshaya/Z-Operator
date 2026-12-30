@@ -1,6 +1,8 @@
 """Z-Operator FastAPI application entry point (Phase 6 B1 Foundation)."""
 from __future__ import annotations
 
+import logging
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from uuid import uuid4
@@ -34,8 +36,11 @@ from z_operator.api.routes import (
 )
 from z_operator.api.web import CompiledWeb, WebMount
 from z_operator.config import Settings, get_settings
+from z_operator.infrastructure.db import get_db_registry
 from z_operator.infrastructure.storage import get_artifact_store
 from z_operator.worker.supervisor import EmbeddedWorkerSupervisor
+
+logger = logging.getLogger("z_operator.http")
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -45,7 +50,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def lifespan(app_instance: FastAPI) -> AsyncIterator[None]:
         supervisor: EmbeddedWorkerSupervisor | None = None
         if cfg.zo_embedded_worker_enabled:
-            supervisor = EmbeddedWorkerSupervisor(cfg)
+            shared_db = get_db_registry() if settings is None else None
+            supervisor = EmbeddedWorkerSupervisor(cfg, db=shared_db)
             supervisor.start()
             app_instance.state.embedded_worker = supervisor
         try:
@@ -92,10 +98,21 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     ) -> Response:
         req_id = request.headers.get("x-request-id") or str(uuid4())
         request.state.request_id = req_id
+        started = time.perf_counter()
         response = await call_next(request)
+        duration_ms = round((time.perf_counter() - started) * 1000.0, 2)
         response.headers.setdefault("X-Request-Id", req_id)
         if not request.url.path.startswith("/api/v1/health/live"):
             response.headers.setdefault("Cache-Control", "no-store")
+        if request.url.path.startswith("/api/"):
+            logger.info(
+                "http_request correlation_id=%s method=%s path=%s status=%d duration_ms=%.2f",
+                req_id,
+                request.method,
+                request.url.path,
+                response.status_code,
+                duration_ms,
+            )
         return response
 
     register_exception_handlers(app)

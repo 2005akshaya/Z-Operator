@@ -128,17 +128,20 @@ export async function startIsolatedStack({
   fs.mkdirSync(EVIDENCE_DIR, { recursive: true });
 
   if (!process.env.ZO_PG_PORT_OVERRIDE) {
-    // Probe 55432 if dedicated local cluster is active there
-    const pg55432 = await new Promise((resolve) => {
-      const sock = net.connect(55432, '127.0.0.1');
-      sock.once('connect', () => {
-        sock.destroy();
-        resolve(true);
+    // Probe dedicated local PostgreSQL ports (55432 or 45432) before falling back to 5432
+    for (const candidatePort of [55432, 45432]) {
+      const listening = await new Promise((resolve) => {
+        const sock = net.connect(candidatePort, '127.0.0.1');
+        sock.once('connect', () => {
+          sock.destroy();
+          resolve(true);
+        });
+        sock.once('error', () => resolve(false));
       });
-      sock.once('error', () => resolve(false));
-    });
-    if (pg55432) {
-      process.env.ZO_PG_PORT_OVERRIDE = '55432';
+      if (listening) {
+        process.env.ZO_PG_PORT_OVERRIDE = String(candidatePort);
+        break;
+      }
     }
   }
 

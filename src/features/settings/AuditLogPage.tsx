@@ -50,6 +50,9 @@ export const AuditLogPage: React.FC = () => {
             options={[
               { value: 'all', label: 'All resources' },
               { value: 'run', label: 'Runs' },
+              { value: 'task', label: 'Tasks' },
+              { value: 'workflow', label: 'Workflows' },
+              { value: 'schedule', label: 'Schedules' },
               { value: 'approval', label: 'Approvals' },
               { value: 'credential', label: 'Credentials' },
               { value: 'device', label: 'Devices' },

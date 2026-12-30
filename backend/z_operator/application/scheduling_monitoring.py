@@ -220,6 +220,8 @@ def _enqueue_pinned_workflow_run(
 
     wf_graph = dict(wv["graph"]) if isinstance(wv["graph"], dict) else {}
     wf_nodes = list(wf_graph.get("nodes") or [])
+    if len(wf_nodes) > int(emp_limits.get("max_steps", 40)):
+        return None, None, "EMPLOYEE_STEP_LIMIT_EXCEEDED"
     pinned_site_ids: list[str] = []
     for n in wf_nodes:
         if isinstance(n, dict) and n.get("site_id"):

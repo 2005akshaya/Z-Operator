@@ -79,8 +79,11 @@ def list_approvals(
     clauses = ["ar.workspace_id = :ws"]
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if status is not None:
-        clauses.append("ar.status = :st")
-        params["st"] = status
+        if status == "history":
+            clauses.append("ar.status IN ('approved', 'rejected', 'expired', 'revoked', 'consumed')")
+        else:
+            clauses.append("ar.status = :st")
+            params["st"] = status
     if run_id is not None:
         clauses.append("ap.run_id = :rid")
         params["rid"] = str(run_id)

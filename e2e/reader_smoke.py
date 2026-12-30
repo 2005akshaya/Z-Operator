@@ -32,7 +32,7 @@ def run(*, fixture: bool = False) -> None:
                   "--no-first-run"],
         )
         try:
-            worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker")
+            worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=70000)
             extension_id = worker.url.split("/")[2]
             page = ctx.pages[0]
             if fixture:

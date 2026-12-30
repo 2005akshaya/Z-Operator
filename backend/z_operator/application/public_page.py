@@ -111,7 +111,11 @@ async def read_page(seconds: int, origin: str = ORIGIN) -> FixtureResult:
                 links = list(dict.fromkeys(origin + urlsplit(url).path for url in urls if url.startswith(origin + "/")))
                 if not response or not response.ok or page.url != target or not title or not headings or not links:
                     raise FixtureBrowserError("Required public page evidence missing.")
-                values = dict(title=title[:200], headings=" | ".join(headings)[:500], links=" | ".join(links)[:500])
+                values: dict[str, str | int | float | bool | None] = {
+                    "title": title[:200],
+                    "headings": " | ".join(headings)[:500],
+                    "links": " | ".join(links)[:500],
+                }
                 row = SyntheticRecord("public-login" if origin == ORIGIN else "transit-home", values, [], "pass", target, "title, headings, a[href]")
                 return FixtureResult([row], 1, ["Signed-out public page only. No account was accessed."], None)
             finally:

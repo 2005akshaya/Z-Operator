@@ -325,17 +325,33 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
     e.preventDefault();
     if (!activeWorkspaceId) return;
     setGenerating(true);
+    let navigatingTaskId: string | null = null;
     try {
       const saved = await persistTask();
       const taskId = saved?.id;
       if (!saved || !taskId) return;
+      navigatingTaskId = taskId;
       await apiClient.generatePlan(activeWorkspaceId, taskId, {
         expectedIntentRevision: saved.revision,
         idempotencyKey: generateIdempotencyKey(),
       });
-      await queryClient.invalidateQueries({ queryKey: ['plans', activeWorkspaceId, taskId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['plans', activeWorkspaceId, taskId] }),
+        queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, taskId] }),
+      ]);
       navigate(`/tasks/${taskId}/plan`);
     } catch (err) {
+      if (isApiError(err) && err.status === 404 && navigatingTaskId) {
+        const clarifications = await apiClient.listClarifications(activeWorkspaceId, navigatingTaskId);
+        if (clarifications.length > 0) {
+          await Promise.all([
+            queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, navigatingTaskId] }),
+            queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, navigatingTaskId] }),
+          ]);
+          navigate(`/tasks/${navigatingTaskId}/plan`);
+          return;
+        }
+      }
       if (isApiError(err)) setProblem(err.problem);
     } finally {
       setGenerating(false);

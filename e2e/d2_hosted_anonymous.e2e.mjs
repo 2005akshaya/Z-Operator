@@ -17,7 +17,16 @@ try {
     const page = await ctx.newPage();
     const errors = [];
     page.on('pageerror', e => errors.push(e.name));
-    const ready = await ctx.request.get(origin + '/api/v1/health/ready', { timeout: 120000, maxRedirects: 0 });
+    const wakeStarted = Date.now();
+    const wakeStatuses = [];
+    let ready = await ctx.request.get(origin + '/api/v1/health/ready', { timeout: 60000, maxRedirects: 0 });
+    wakeStatuses.push(ready.status());
+    while ((ready.status() === 502 || ready.status() === 503) && Date.now() - wakeStarted < 120000) {
+      await new Promise((r) => setTimeout(r, 4000));
+      ready = await ctx.request.get(origin + '/api/v1/health/ready', { timeout: 60000, maxRedirects: 0 });
+      wakeStatuses.push(ready.status());
+    }
+    const wakeMs = Date.now() - wakeStarted;
     assert.equal(ready.status(), 200);
     const {ok, dependencies} = await ready.json();
     assert.equal(ok, true);
@@ -34,7 +43,7 @@ try {
     assert.equal(session.status, 401);
     assert.match(session.cache || '', /no-store/i);
     const report = {
-      width, loginMs, session, postgres: dependencies.postgres,
+      width, wakeMs, wakeStatuses, loginMs, session, postgres: dependencies.postgres,
       embeddedWorker: dependencies.embedded_worker ?? 'unreported',
       emailPrefilled: Boolean(await page.locator('input[type=email]').first().inputValue()),
       previewToolbar: await page.locator('[data-testid=dev-preview-toolbar]').count(),

@@ -18,7 +18,7 @@ HOST = "z-operator-pilot-c9bh.onrender.com"
 ORIGIN = "https://" + HOST
 
 
-def _request(path: str, *, body: dict[str, str] | None = None, token: str | None = None) -> tuple[int, dict]:
+def _request(path: str, *, body: dict[str, str] | None = None, token: str | None = None) -> tuple[int, dict[str, Any]]:
     # HTTPSConnection does not follow redirects. Never forward a token to another origin.
     conn = http.client.HTTPSConnection(HOST, timeout=20)
     try:
@@ -38,11 +38,11 @@ def pending_store(store: ProtectedKeyStore) -> ProtectedKeyStore:
     return ProtectedKeyStore(store.path.with_name(store.path.name + ".pending"))
 
 
-def _error(code: str) -> dict:
+def _error(code: str) -> dict[str, Any]:
     return {"ok": False, "code": code}
 
 
-def handle(store: ProtectedKeyStore, msg: dict[str, Any]) -> dict:
+def handle(store: ProtectedKeyStore, msg: dict[str, Any]) -> dict[str, Any]:
     if sys.platform != "win32" or msg.get("v") != 4:
         return _error("UNSUPPORTED")
     try:
@@ -57,7 +57,7 @@ def handle(store: ProtectedKeyStore, msg: dict[str, Any]) -> dict:
         return _error("CHECK_CONNECTION")
 
 
-def _dispatch(store: ProtectedKeyStore, msg: dict[str, Any]) -> dict:
+def _dispatch(store: ProtectedKeyStore, msg: dict[str, Any]) -> dict[str, Any]:
     action = msg["type"]
     current = store.load()
     if action == "pairing.check":

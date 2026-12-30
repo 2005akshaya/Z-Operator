@@ -1,6 +1,7 @@
 """Integration with isolated PostgreSQL and stubbed outbound services."""
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import httpx
@@ -10,7 +11,8 @@ from pydantic import SecretStr
 from z_operator.application import public_page
 from z_operator.application.local_browser import FixtureResult
 from z_operator.application.model_router import GroqPlanner, ProviderUnavailableError
-from z_operator.config import get_settings
+from z_operator.config import Settings, get_settings
+from z_operator.infrastructure.db import DatabaseRegistry
 from z_operator.main import create_app
 from z_operator.worker.engine import WorkerEngine
 from z_operator.worker.synthetic_crm import SyntheticRecord
@@ -18,7 +20,7 @@ from z_operator.worker.synthetic_crm import SyntheticRecord
 from test_b3_ai_orchestration import _setup_b3_workspace
 
 
-def test_transit_boundary():
+def test_transit_boundary() -> None:
     url = public_page.TRANSIT
     assert public_page.permitted("GET", url + "/", "document", url)
     for method, target, kind in [
@@ -31,7 +33,11 @@ def test_transit_boundary():
         GroqPlanner("").invoke(model_key=GroqPlanner.model, prompt="Test", modality="plan")
 
 
-def test_public_planning(test_settings, db_registry, monkeypatch):
+def test_public_planning(
+    test_settings: Settings,
+    db_registry: DatabaseRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     settings = get_settings()
     with TestClient(create_app(test_settings), base_url="http://127.0.0.1:8000") as client:
         ws, csrf, _, _ = _setup_b3_workspace(client)
@@ -40,21 +46,21 @@ def test_public_planning(test_settings, db_registry, monkeypatch):
                                 zo_plane="cloud", zo_allowed_origins=public_page.ORIGIN).items():
             monkeypatch.setattr(settings, name, value)
         assert public_page.enabled(settings)
-        calls = []
+        calls: list[str] = []
 
-        def respond(url, **kw):
+        def respond(url: str, **kw: Any) -> httpx.Response:
             assert url == "https://api.groq.com/openai/v1/chat/completions"
             assert kw["follow_redirects"] is False
             assert kw["json"]["model"] == "openai/gpt-oss-20b"
             assert kw["json"]["reasoning_effort"] == "low"
-            calls.append(kw["json"]["model"])
+            calls.append(str(kw["json"]["model"]))
             steps = [{"kind": k, "key": k, "title": k} for k in ("navigate", "extract", "verify")]
             return httpx.Response(200, request=httpx.Request("POST", url), json={
                 "model": GroqPlanner.model, "usage": {"prompt_tokens": 12, "completion_tokens": 32},
                 "choices": [{"message": {"content": json.dumps({"steps": steps, "needs_clarification": False})}}],
             })
 
-        async def read(seconds, origin):
+        async def read(seconds: int, origin: str = public_page.ORIGIN) -> FixtureResult:
             assert origin == public_page.TRANSIT
             item = SyntheticRecord("page", {"title": "Example", "headings": "Sample", "links": origin + "/"},
                                    [], "pass", origin + "/", "title, headings, a[href]")
@@ -65,17 +71,17 @@ def test_public_planning(test_settings, db_registry, monkeypatch):
         worker = WorkerEngine(db_registry, allow_synthetic_adapters=False)
         base = f"/api/v1/workspaces/{ws}"
 
-        def post(path, data):
+        def post(path: str, data: dict[str, Any]) -> dict[str, Any]:
             res = client.post(base + path, json=data, headers={"X-CSRF-Token": csrf, "If-Match": '"1"',
                                                                "Idempotency-Key": f"read-{uuid4()}"})
             assert res.is_success, res.text
-            return res.json()
+            return dict(res.json())
 
-        def process(result):
+        def process(result: dict[str, Any]) -> str:
             worker.drain()
-            op = client.get(base + "/operations/" + result["operation_id"]).json()
+            op = client.get(base + "/operations/" + str(result["operation_id"])).json()
             assert op["status"] == "complete", op
-            return op["result_resource_id"]
+            return str(op["result_resource_id"])
 
         client.get(base + "/providers")
         enabled = client.put(base + "/providers/groq", headers={"X-CSRF-Token": csrf, "If-Match": '"1"'},
@@ -111,7 +117,11 @@ def test_public_planning(test_settings, db_registry, monkeypatch):
         assert content.status_code == 200 and b"Example" in content.content
 
 
-def test_transit_schedule(test_settings, db_registry, monkeypatch):
+def test_transit_schedule(
+    test_settings: Settings,
+    db_registry: DatabaseRegistry,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     import os
     from uuid import UUID
 
@@ -127,7 +137,7 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
         monkeypatch.setattr(settings, name, value)
     live = os.getenv("ZO_TRANSIT_LIVE_READ") == "true"
     if not live:
-        async def read(seconds, origin):
+        async def read(seconds: int, origin: str = public_page.ORIGIN) -> FixtureResult:
             assert origin == public_page.TRANSIT
             item = SyntheticRecord("page", {"title": "Example", "headings": "Sample", "links": origin + "/"},
                                    [], "pass", origin + "/", "title, headings, a[href]")
@@ -135,11 +145,11 @@ def test_transit_schedule(test_settings, db_registry, monkeypatch):
         monkeypatch.setattr(public_page, "read_page", read)
     base = f"/api/v1/workspaces/{ws}"
     with client:
-        def post(path, data):
+        def post(path: str, data: dict[str, Any]) -> dict[str, Any]:
             res = client.post(base + path, json=data, headers={"X-CSRF-Token": csrf, "If-Match": '"1"',
                                                                "Idempotency-Key": f"transit-{uuid4()}"})
             assert res.is_success, res.text
-            return res.json()
+            return dict(res.json())
 
         sched = post("/schedules", {"workflow_version_id": version, "name": "Transit check", "trigger_type": "cron",
                                     "expression": "*/15 * * * *", "timezone": "UTC", "max_runs": 1})

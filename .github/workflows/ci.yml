@@ -1,0 +1,111 @@
+name: CI
+
+on:
+  push:
+    branches: [main, 'feat/**', 'fix/**', 'release/**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend & MV3 Extension
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run eslint
+      - run: npm test -- --maxWorkers=2
+      - run: node tests/extension/mv3_security.test.mjs
+      - name: Build production HTTP bundle
+        env:
+          VITE_API_MODE: http
+          VITE_RECOVERY_CODE_MODE: 'true'
+        run: npm run build
+      - name: Package companion archive
+        run: python3 companion/build_reader.py
+
+  backend:
+    name: Backend, FORCE RLS & Static Analysis
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: zo_ci_pg_password
+          POSTGRES_DB: z_operator_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U postgres -d z_operator_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Install Python 3.12 dependencies
+        working-directory: backend
+        run: uv sync --extra runner
+      - name: Install Playwright Chromium for R1 synthetic fixture tests
+        working-directory: backend
+        run: uv run playwright install --with-deps chromium
+      - name: Bootstrap runtime least-privilege DB roles
+        env:
+          PGPASSWORD: zo_ci_pg_password
+        run: |
+          sudo apt-get update && sudo apt-get install -y postgresql-client
+          psql -h 127.0.0.1 -U postgres -d z_operator_test <<'SQL'
+          CREATE EXTENSION IF NOT EXISTS pgcrypto;
+          CREATE EXTENSION IF NOT EXISTS citext;
+          DO $$ BEGIN
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zo_migrator') THEN
+              CREATE ROLE zo_migrator LOGIN PASSWORD 'zo_migrator_ci' NOSUPERUSER NOBYPASSRLS CREATEDB CREATEROLE;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zo_auth') THEN
+              CREATE ROLE zo_auth LOGIN PASSWORD 'zo_auth_ci' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zo_api') THEN
+              CREATE ROLE zo_api LOGIN PASSWORD 'zo_api_ci' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            END IF;
+            IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'zo_worker') THEN
+              CREATE ROLE zo_worker LOGIN PASSWORD 'zo_worker_ci' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+            END IF;
+          END $$;
+          GRANT CREATE, CONNECT ON DATABASE z_operator_test TO zo_migrator;
+          GRANT CONNECT ON DATABASE z_operator_test TO zo_auth, zo_api, zo_worker;
+          SQL
+      - name: Ruff lint
+        working-directory: backend
+        run: uv run ruff check z_operator tests
+      - name: Mypy strict type check
+        working-directory: backend
+        run: uv run mypy z_operator tests
+      - name: Alembic migrations & PostgreSQL test suite
+        working-directory: backend
+        env:
+          ZO_ENV: test
+          ZO_PLANE: local
+          ZO_FREE_ONLY: 'true'
+          ZO_DB_MIGRATOR_URL: postgresql+psycopg://zo_migrator:zo_migrator_ci@127.0.0.1:5432/z_operator_test
+          ZO_DB_AUTH_URL: postgresql+psycopg://zo_auth:zo_auth_ci@127.0.0.1:5432/z_operator_test
+          ZO_DB_API_URL: postgresql+psycopg://zo_api:zo_api_ci@127.0.0.1:5432/z_operator_test
+          ZO_DB_WORKER_URL: postgresql+psycopg://zo_worker:zo_worker_ci@127.0.0.1:5432/z_operator_test
+          ZO_TEST_DB_MIGRATOR_URL: postgresql+psycopg://zo_migrator:zo_migrator_ci@127.0.0.1:5432/z_operator_test
+          ZO_TEST_DB_AUTH_URL: postgresql+psycopg://zo_auth:zo_auth_ci@127.0.0.1:5432/z_operator_test
+          ZO_TEST_DB_API_URL: postgresql+psycopg://zo_api:zo_api_ci@127.0.0.1:5432/z_operator_test
+          ZO_TEST_DB_WORKER_URL: postgresql+psycopg://zo_worker:zo_worker_ci@127.0.0.1:5432/z_operator_test
+          ZO_SESSION_SIGNING_SECRET: ci-session-signing-secret-must-be-32-chars-minimum
+          ZO_TICKET_SIGNING_SECRET: ci-ticket-signing-secret-must-be-32-chars-minimum
+          ZO_CURSOR_SECRET: ci-cursor-signing-secret-must-be-32-chars-minimum
+        run: |
+          uv run alembic upgrade head
+          uv run pytest -v --tb=short

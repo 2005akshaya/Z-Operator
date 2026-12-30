@@ -1,6 +1,7 @@
 """RFC 9457 application/problem+json error contracts and FastAPI handlers."""
 from __future__ import annotations
 
+import logging
 from typing import Any
 from uuid import uuid4
 
@@ -10,6 +11,8 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict
 
 from z_operator.infrastructure.storage import ArtifactStorageError
+
+logger = logging.getLogger("z_operator.api.errors")
 
 PROBLEM_BASE_URI = "https://z-operator.invalid/problems"
 
@@ -157,6 +160,13 @@ def register_exception_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(Exception)
     async def handle_unexpected_error(request: Request, exc: Any) -> JSONResponse:
+        logger.error(
+            "Unhandled API error correlation_id=%s method=%s path=%s error_type=%s",
+            _correlation_id(request),
+            request.method,
+            request.url.path,
+            type(exc).__name__,
+        )
         return _problem_response(
             request,
             status=500,

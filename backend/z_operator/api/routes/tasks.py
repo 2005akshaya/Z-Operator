@@ -305,6 +305,9 @@ def get_dashboard(
     if window_start >= window_end:
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="'from' must be earlier than 'to'.")
 
+    can_read_roi = bool(principal.capabilities & {"roi.read", "roi.write", "audit.read"})
+    roi_calc: dict[str, Any] | None = None
+    quota_rows: list[Any] = []
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
         member_id=principal.member_id,
@@ -331,33 +334,80 @@ def get_dashboard(
             "approvals": bool(principal.capabilities & {"approval.read", "approval.decide", "audit.read"}),
             "exceptions": bool(principal.capabilities & {"run.read", "exception.resolve", "audit.read"}),
         }).mappings().one()
-        runs_rows = conn.execute(
+        recent_rows = conn.execute(
             text(
                 "SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, "
                 "policy_id, parent_run_id, kind, status, verification, browser_mode, inference_mode, "
                 "last_seq, control_epoch, cancel_requested_at, started_at, ended_at, deadline, result_summary "
                 "FROM zo.runs WHERE workspace_id = :ws AND created_at >= :fr AND created_at < :to "
+                "ORDER BY created_at DESC, id DESC LIMIT 10"
+            ),
+            bounds,
+        ).mappings().all()
+        active_rows = conn.execute(
+            text(
+                "SELECT id, workspace_id, created_at, updated_at, revision, task_id, plan_id, owner_id, "
+                "policy_id, parent_run_id, kind, status, verification, browser_mode, inference_mode, "
+                "last_seq, control_epoch, cancel_requested_at, started_at, ended_at, deadline, result_summary "
+                "FROM zo.runs WHERE workspace_id = :ws AND created_at >= :fr AND created_at < :to "
+                "AND status IN ('queued', 'running', 'awaiting_approval', 'paused', 'manual_takeover', "
+                "'retrying', 'reconciling', 'verifying') "
                 "ORDER BY created_at DESC, id DESC LIMIT 50"
             ),
             bounds,
         ).mappings().all()
+        quota_rows = list(
+            conn.execute(
+                text(
+                    "SELECT provider, resource, unit, window_start, window_end, "
+                    "hard_limit, reserved, consumed, source, checked_at "
+                    "FROM zo.quota_windows WHERE workspace_id = :ws "
+                    "ORDER BY provider ASC, window_start DESC"
+                ),
+                {"ws": bounds["ws"]},
+            ).mappings().all()
+        )
+        if can_read_roi:
+            from z_operator.application.operational_completion import compute_roi_summary
+
+            roi_calc = compute_roi_summary(
+                conn,
+                workspace_id=principal.workspace_id,
+                window_start=window_start,
+                window_end=window_end,
+                persist_snapshot=False,
+            )
 
     counts: dict[str, int] = {}
-    active_runs: list[RunDTO] = []
-    recent_runs: list[RunDTO] = []
     verification: dict[str, int] = {}
     for row in totals:
         state, result = str(row["status"]), str(row["verification"])
         counts[state] = counts.get(state, 0) + row["n"]
         verification[result] = verification.get(result, 0) + row["n"]
 
-    for r in runs_rows:
-        st = str(r["status"])
-        dto = _row_to_run_dto(r)
-        if len(recent_runs) < 10:
-            recent_runs.append(dto)
-        if st in ("queued", "running", "awaiting_approval", "paused", "manual_takeover", "retrying", "reconciling", "verifying"):
-            active_runs.append(dto)
+    recent_runs = [_row_to_run_dto(r) for r in recent_rows]
+    active_runs = [_row_to_run_dto(r) for r in active_rows]
+    quota_payload = [
+        {
+            "provider": str(q["provider"]),
+            "resource": str(q["resource"]),
+            "unit": str(q["unit"]),
+            "window_start": q["window_start"].isoformat() if q["window_start"] else None,
+            "window_end": q["window_end"].isoformat() if q["window_end"] else None,
+            "hard_limit": str(q["hard_limit"]),
+            "reserved": str(q["reserved"]),
+            "consumed": str(q["consumed"]),
+            "source": str(q["source"]),
+            "checked_at": q["checked_at"].isoformat() if q["checked_at"] else None,
+        }
+        for q in quota_rows
+    ]
+    has_baseline = roi_calc is not None and roi_calc.get("manual_baseline_minutes") is not None
+    roi_limitations = (
+        [str(roi_calc.get("net_savings_note") or "Net savings unavailable (costs not provided)")]
+        if has_baseline and roi_calc is not None
+        else ["ROI baselines not configured; manual savings reported as null."]
+    )
 
     return DashboardDTO(
         window_start=window_start,
@@ -368,18 +418,26 @@ def get_dashboard(
         unread_notifications=attention["unread"],
         active_runs=active_runs,
         recent_runs=recent_runs,
+        quota=quota_payload,
         roi=DashboardROISummaryDTO(
             window_start=window_start,
             window_end=window_end,
             completed=counts.get("completed", 0),
             partial=counts.get("partial", 0),
             failed=counts.get("failed", 0),
+            eligible_items=int(roi_calc["eligible_items"]) if roi_calc is not None else 0,
+            manual_baseline_minutes=roi_calc["manual_baseline_minutes"] if roi_calc is not None else None,
+            human_intervention_minutes=roi_calc["human_intervention_minutes"] if roi_calc is not None else None,
+            time_saved_minutes=roi_calc["time_saved_minutes"] if roi_calc is not None else None,
+            elapsed_minutes=str(roi_calc["elapsed_minutes"]) if roi_calc is not None else "0.000000",
+            estimated_labor_value=roi_calc["estimated_labor_value"] if roi_calc is not None else None,
+            currency=roi_calc["currency"] if roi_calc is not None else None,
             coverage=CoverageDTO(
                 observed_count=sum(counts.values()),
                 verified_count=verification.get("pass", 0),
                 failed_count=verification.get("fail", 0),
                 unknown_count=verification.get("unknown", 0),
-                limitations=["ROI baselines not configured; manual savings reported as null."],
+                limitations=roi_limitations,
             ),
         ),
     )

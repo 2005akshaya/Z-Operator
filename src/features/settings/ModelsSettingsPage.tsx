@@ -35,12 +35,20 @@ export const ModelsSettingsPage: React.FC = () => {
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
-  const canManageProviders = hasCapability(capabilities, 'provider.manage');
+  const canManageProviders =
+    isPreviewMode ||
+    hasCapability(capabilities, 'provider.manage') ||
+    hasCapability(capabilities, 'workspace.manage');
+  const canReadRuns =
+    isPreviewMode ||
+    hasCapability(capabilities, 'run.read') ||
+    hasCapability(capabilities, 'audit.read');
+  const prefScope = canManageProviders ? 'workspace' : 'member';
 
   const prefQuery = useQuery({
-    queryKey: ['model-preferences', activeWorkspaceId],
+    queryKey: ['model-preferences', activeWorkspaceId, prefScope],
     enabled: Boolean(activeWorkspaceId),
-    queryFn: ({ signal }) => apiClient.getModelPreferences(activeWorkspaceId!, { scope: 'workspace' }, { signal }),
+    queryFn: ({ signal }) => apiClient.getModelPreferences(activeWorkspaceId!, { scope: prefScope }, { signal }),
   });
 
   const modelsQuery = useQuery({
@@ -51,7 +59,7 @@ export const ModelsSettingsPage: React.FC = () => {
 
   const providersQuery = useQuery({
     queryKey: ['providers', activeWorkspaceId],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canManageProviders,
     queryFn: ({ signal }) => apiClient.listProviders(activeWorkspaceId!, { signal }),
   });
 
@@ -63,7 +71,7 @@ export const ModelsSettingsPage: React.FC = () => {
 
   const runsQuery = useQuery({
     queryKey: ['runs', activeWorkspaceId, 'latest-route'],
-    enabled: Boolean(activeWorkspaceId),
+    enabled: Boolean(activeWorkspaceId) && canReadRuns,
     queryFn: ({ signal }) => apiClient.listRuns(activeWorkspaceId!, { limit: 1 }, { signal }),
   });
 
@@ -82,11 +90,11 @@ export const ModelsSettingsPage: React.FC = () => {
       return apiClient.updateModelPreferences(
         activeWorkspaceId!,
         {
-          scope: canManageProviders ? 'workspace' : 'member',
+          scope: prefScope,
           preference: routingMode,
           model_id: routingMode === 'explicit_model' ? explicitModelId || null : prefQuery.data?.model_id ?? null,
           inference_mode: inferenceMode,
-          allowed_providers: prefQuery.data?.allowed_providers ?? ['local-ollama'],
+          allowed_providers: prefQuery.data?.allowed_providers ?? ['ollama'],
         },
         prefQuery.data ? { ifMatch: formatQuotedEtag(prefQuery.data.revision) } : undefined,
       );
@@ -95,7 +103,7 @@ export const ModelsSettingsPage: React.FC = () => {
       setActionProblem(null);
       setDraftRoutingMode(null);
       setDraftExplicitModelId(null);
-      void queryClient.invalidateQueries({ queryKey: ['model-preferences', activeWorkspaceId] });
+      void queryClient.invalidateQueries({ queryKey: ['model-preferences', activeWorkspaceId, prefScope] });
       pushToast({
         tone: 'success',
         title: 'Routing preference saved',
@@ -270,6 +278,11 @@ export const ModelsSettingsPage: React.FC = () => {
               title="Server providers"
               subtitle="Enabling a provider saves a preference. Only a successful model check confirms availability."
             >
+              {!canManageProviders ? (
+                <p className="text-[13px] text-[#526779]">
+                  Server provider connections are managed by workspace owners and admins. Your personal routing preference above applies to your runs.
+                </p>
+              ) : (
               <div className="overflow-x-auto">
                 <table className="w-full text-left border-collapse">
                   <thead>
@@ -344,6 +357,7 @@ export const ModelsSettingsPage: React.FC = () => {
                   </tbody>
                 </table>
               </div>
+              )}
             </Card>
           </div>
 

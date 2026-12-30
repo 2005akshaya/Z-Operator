@@ -36,7 +36,7 @@ from z_operator.contracts.b7 import (
     UsageRecordDTO,
 )
 from z_operator.infrastructure.db import DatabaseRegistry, get_db_registry
-from z_operator.infrastructure.storage import get_artifact_store
+from z_operator.infrastructure.storage import ArtifactStore, get_artifact_store
 
 router = APIRouter(prefix="/api/v1/workspaces/{workspace_id}", tags=["b7-roi-usage"])
 
@@ -482,6 +482,7 @@ def export_roi_summary(
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
     principal: WorkspacePrincipal = Depends(require_workspace_member_csrf),
     db: DatabaseRegistry = Depends(get_db_registry),
+    store: ArtifactStore = Depends(get_artifact_store),
 ) -> Any:
     """Export resource-scoped ROI summary in CSV/JSON/XLSX/PDF with formula-injection neutralization and private artifact storage."""
     require_capability(principal, "roi.read", "audit.read")
@@ -489,7 +490,6 @@ def export_roi_summary(
     if w_end <= w_start:
         raise ApiProblem(status=422, code="VALIDATION_FAILED", title="Invalid window", detail="`to` must be strictly after `from`.")
     canonical = payload.model_dump(mode="json", by_alias=True)
-    store = get_artifact_store()
 
     with db.tenant_tx(
         workspace_id=principal.workspace_id,
@@ -560,17 +560,19 @@ def export_roi_summary(
         sha_hex = digest_bytes.hex()
         filename = f"z-operator-roi-summary-{datetime.now(UTC).strftime('%Y%m%dT%H%M%SZ')}.{ext}"
 
+        backend_name = str(getattr(store, "backend_name", "local_fs"))
         art_row = (
             conn.execute(
                 text(
                     "INSERT INTO zo.artifacts "
                     "(workspace_id, owner_id, kind, storage_backend, object_key, media_type, bytes, digest, privacy, status) "
-                    "VALUES (:ws, :own, 'report', 'local_fs', :ok, :mt, :sz, :dig, 'internal'::zo.privacy_class, 'ready') "
+                    "VALUES (:ws, :own, 'report', :sb, :ok, :mt, :sz, :dig, 'internal'::zo.privacy_class, 'ready') "
                     "RETURNING id, created_at"
                 ),
                 {
                     "ws": str(principal.workspace_id),
                     "own": str(principal.member_id),
+                    "sb": backend_name,
                     "ok": storage_key,
                     "mt": media_type,
                     "sz": size_bytes,

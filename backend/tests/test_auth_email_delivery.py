@@ -9,7 +9,7 @@ from email.message import EmailMessage
 from email.parser import BytesParser
 from socketserver import StreamRequestHandler, TCPServer
 from threading import Thread
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -77,7 +77,7 @@ def test_local_smtp_receives_all_three_messages(test_settings: Settings) -> None
             thread.join(timeout=5)
     assert len(received) == 3
     for i, path in enumerate(("/auth/verify", "/auth/reset", "/workspaces")):
-        msg = BytesParser(policy=policy.default).parsebytes(received[i])
+        msg = BytesParser(policy=cast(Any, policy.default)).parsebytes(received[i])
         assert msg["To"] == "inbox@example.com"
         content = msg.get_payload(decode=True)
         assert isinstance(content, bytes)

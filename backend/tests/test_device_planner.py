@@ -13,6 +13,7 @@ spec = importlib.util.spec_from_file_location(
 assert spec and spec.loader
 planner = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(planner)
+assert planner.__file__ is not None
 draft_spec = importlib.util.spec_from_file_location("task_plan", Path(planner.__file__).with_name("task_plan.py"))
 assert draft_spec and draft_spec.loader
 task_plan = importlib.util.module_from_spec(draft_spec)
@@ -34,7 +35,7 @@ def test_reject_before_contact(msg: dict[str, object]) -> None:
 
 
 @pytest.mark.parametrize("msg", [{"type": "local.verify"}, {"type": "local.plan", "goal": "Read title"}])
-def test_retired_messages_do_not_connect(msg):
+def test_retired_messages_do_not_connect(msg: dict[str, object]) -> None:
     with patch("socket.socket") as request:
         assert not planner.handle(msg)["ok"]
         request.assert_not_called()
@@ -44,7 +45,7 @@ def test_retired_messages_do_not_connect(msg):
     "Start at /. Set Name to Sam. Expect Saved.",
     "Start at / and follow /feedback. Set Name to QA and Topic to Design and Comment to Excellent. Expect Feedback received.",
 ])
-def test_local_template_drafts_without_network(text):
+def test_local_template_drafts_without_network(text: str) -> None:
     with patch("socket.socket") as request:
         result = task_plan.draft({"type": "task.plan.v3", "goal": text})
         assert result["ok"] and result["instructions"].startswith("Open /")
@@ -59,5 +60,5 @@ def test_local_template_drafts_without_network(text):
     "Start at /. Set Name to Sam and Name to Ed. Expect Done.",
     "Start at /. Set Name to Sam.",
 ])
-def test_reject_ambiguous_or_sensitive_drafts(text):
+def test_reject_ambiguous_or_sensitive_drafts(text: str) -> None:
     assert not task_plan.draft({"type": "task.plan.v3", "goal": text})["ok"]

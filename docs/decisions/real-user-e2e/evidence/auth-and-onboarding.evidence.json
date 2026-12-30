@@ -47,7 +47,7 @@
     },
     {
       "method": "PUT",
-      "path": "/api/v1/workspaces/9f8a2c00-33d7-4470-86a3-7b6d70ef4f95/members/f0b8baf0-1385-4702-954d-650bd105d826/roles",
+      "path": "/api/v1/workspaces/029537e1-f058-40b6-873b-fae91498a91c/members/c1fefb57-e548-423f-91b2-382edea12be8/roles",
       "status": 200,
       "hasCsrfHeader": true,
       "hasIdempotencyHeader": false,

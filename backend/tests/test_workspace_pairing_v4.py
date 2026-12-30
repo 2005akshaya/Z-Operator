@@ -2,36 +2,44 @@
 import json
 import sys
 from pathlib import Path
+from typing import Any
 from uuid import uuid4
 
 import pytest
 from companion import pairing
 from companion.host import NativeCompanionHost
 from companion.keystore import ProtectedKeyStore
+from z_operator.config import Settings
+from z_operator.infrastructure.db import DatabaseRegistry
 from z_operator.main import create_app
 
 from test_b4_guarded_execution import _bootstrap_b4_workspace_with_approver
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows companion uses DPAPI and msvcrt")
-def test_workspace_pairing_v4(test_settings, db_registry, tmp_path: Path, monkeypatch):
+def test_workspace_pairing_v4(
+    test_settings: Settings,
+    db_registry: DatabaseRegistry,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     app = create_app(test_settings)
     owner, _, ws, csrf, *_ = _bootstrap_b4_workspace_with_approver(app, db_registry)
     store = ProtectedKeyStore(tmp_path / "qa.json")
     host = NativeCompanionHost(store)
-    start = dict(type="pairing.start", v=4, workspace_id=ws)
-    check = dict(type="pairing.check", v=4)
+    start: dict[str, Any] = dict(type="pairing.start", v=4, workspace_id=ws)
+    check: dict[str, Any] = dict(type="pairing.check", v=4)
     base = f"/api/v1/workspaces/{ws}/devices"
 
-    def headers():
+    def headers() -> dict[str, str]:
         return {"X-CSRF-Token": csrf, "Idempotency-Key": str(uuid4())}
 
-    def request(path, *, body=None, token=None):
+    def request(path: str, *, body: dict[str, Any] | None = None, token: str | None = None) -> tuple[int, dict[str, Any]]:
         if token:
             response = owner.get(path, headers={"Authorization": f"Bearer {token}"})
             return response.status_code, {}
         response = owner.post(path, json=body)
-        return response.status_code, response.json()
+        return response.status_code, dict(response.json())
 
     monkeypatch.setattr(pairing, "_request", request)
     with owner:
@@ -59,7 +67,9 @@ def test_workspace_pairing_v4(test_settings, db_registry, tmp_path: Path, monkey
         assert not host.handle_request(start)["ok"]
         restored = NativeCompanionHost(ProtectedKeyStore(store.path))
         assert restored.handle_request(check)["paired"]
-        for secret in (store.load().device_token, store.load().private_key_hex):
+        loaded = store.load()
+        assert loaded is not None
+        for secret in (loaded.device_token, loaded.private_key_hex):
             assert secret not in json.dumps(reply) and secret not in store.path.read_text()
         assert owner.delete(base + "/" + msg["device_id"], headers=headers()).status_code == 204
         assert restored.handle_request(check)["code"] == "SESSION_ENDED"

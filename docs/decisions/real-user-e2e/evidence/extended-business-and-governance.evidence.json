@@ -1,0 +1,27 @@
+{
+  "suite": "extended-business-and-governance.e2e.mjs",
+  "status": "PASS",
+  "journeysVerified": [
+    14,
+    15,
+    18,
+    19,
+    20,
+    24,
+    25,
+    26,
+    27,
+    31,
+    39,
+    41,
+    45,
+    46,
+    47,
+    48,
+    49,
+    50
+  ],
+  "datasetPaginatedRows": 28,
+  "ownerMutations": 45,
+  "approverMutations": 6
+}

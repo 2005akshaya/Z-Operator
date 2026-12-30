@@ -12,12 +12,14 @@ from z_operator.config import Settings, get_settings
 
 class DatabaseRegistry:
     def __init__(self, settings: Settings) -> None:
-        # Low-RAM single-worker pool sizes for 7.73 GB laptop
-        pool_kwargs = {
-            "pool_size": 3,
+        # Low-RAM single-worker pool sizes for 7.73 GB laptop and Supabase Session Pooler limits
+        pool_kwargs: dict[str, object] = {
+            "pool_size": 2,
             "max_overflow": 2,
+            "pool_timeout": 15,
             "pool_pre_ping": True,
             "pool_recycle": 1800,
+            "connect_args": {"connect_timeout": 10},
         }
         self.auth_engine: Engine = create_engine(settings.zo_db_auth_url, **pool_kwargs)
         self.api_engine: Engine = create_engine(settings.zo_db_api_url, **pool_kwargs)

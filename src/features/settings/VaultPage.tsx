@@ -546,6 +546,7 @@ export const VaultPage: React.FC = () => {
                 variant="primary"
                 size="sm"
                 loading={addGrantMutation.isPending}
+                disabled={!(grantMemberId || membersQuery.data?.items[0]?.id)}
                 onClick={() => addGrantMutation.mutate()}
               >
                 Grant scoped access

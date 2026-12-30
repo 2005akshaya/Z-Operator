@@ -1,32 +1,38 @@
 {
-  "executedAtUtc": "2026-12-28T06:29:08.148Z",
-  "totalSuites": 4,
-  "passedSuites": 4,
+  "executedAtUtc": "2026-12-30T04:51:56.862Z",
+  "totalSuites": 5,
+  "passedSuites": 5,
   "failedSuites": 0,
   "results": [
     {
       "suite": "auth-and-onboarding.e2e.mjs",
       "status": "PASS",
       "exitCode": 0,
-      "durationMs": 24913
+      "durationMs": 22295
     },
     {
       "suite": "schedule-lifecycle.e2e.mjs",
       "status": "PASS",
       "exitCode": 0,
-      "durationMs": 98438
+      "durationMs": 80422
     },
     {
       "suite": "workspace-management.e2e.mjs",
       "status": "PASS",
       "exitCode": 0,
-      "durationMs": 34893
+      "durationMs": 39310
     },
     {
       "suite": "core-features-and-persistence.e2e.mjs",
       "status": "PASS",
       "exitCode": 0,
-      "durationMs": 64980
+      "durationMs": 50674
+    },
+    {
+      "suite": "extended-business-and-governance.e2e.mjs",
+      "status": "PASS",
+      "exitCode": 0,
+      "durationMs": 75755
     }
   ]
 }

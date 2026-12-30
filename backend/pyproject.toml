@@ -59,6 +59,7 @@ ignore = ["S101", "B008", "S608"]
 
 [tool.mypy]
 python_version = "3.12"
+mypy_path = ".."
 strict = true
 warn_unused_ignores = true
 warn_redundant_casts = true
@@ -68,6 +69,12 @@ exclude = ["migrations/"]
 [[tool.mypy.overrides]]
 module = ["argon2", "argon2.*", "openpyxl", "openpyxl.*"]
 ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["companion", "companion.*"]
+disallow_untyped_defs = false
+disallow_untyped_calls = false
+warn_return_any = false
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

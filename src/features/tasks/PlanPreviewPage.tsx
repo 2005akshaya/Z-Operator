@@ -60,9 +60,13 @@ export const PlanPreviewPage: React.FC = () => {
     setBusyAction('answer');
     try {
       await apiClient.answerClarification(activeWorkspaceId, taskId, questionId, value.trim(), {
+        ifMatch: task?.revision,
         idempotencyKey: generateIdempotencyKey(),
       });
-      await queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, taskId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, taskId] }),
+        queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, taskId] }),
+      ]);
       pushToast({ tone: 'success', title: 'Clarification recorded' });
     } catch (err) {
       if (isApiError(err)) setProblem(err.problem);

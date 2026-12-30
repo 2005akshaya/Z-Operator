@@ -1,37 +1,58 @@
-# Reproducing the Phase 1 checks
+# Environment & Local Verification Guide
 
-Windows PowerShell in E:\Zoperator with installed Node dependencies, backend virtual environment, Chromium and PostgreSQL 16.8. All four ZO_TEST_DB_* URLs were checked for loopback and /z_operator_test. Use only a disposable test database. The schema suite downgrades and reapplies migrations. Never use a shared or production database.
+## 1. Environment Consistency Rules
 
-The documented 55432 bind failed with permission denied. The local cluster recovered from an earlier unclean shutdown and accepted 45432. The sandbox could not see the host listener. The tests ran with local host access. The cluster was stopped cleanly afterwards.
+- **Frontend (`VITE_*`):**
+  - Never put secrets, database URLs, or API keys in `VITE_*` variables.
+  - Production/HTTP mode build: `VITE_API_MODE=http` and `VITE_RECOVERY_CODE_MODE=true`.
+- **Backend (`backend/.env` — never commit):**
+  - Local dedicated PostgreSQL 16.8 cluster (`E:\pgdata\zoperator`) runs on `127.0.0.1:45432` (or `55432`), avoiding system PostgreSQL on `5432`.
+  - Set `$env:ZO_PG_PORT_OVERRIDE='45432'` when running local migrations, `pytest`, or Playwright E2E suites. `e2e/user-journeys/_harness.mjs` also auto-probes `55432` and `45432`.
+  - Least-privilege DB roles (`zo_migrator`, `zo_auth`, `zo_api`, `zo_worker`): `zo_api` and `zo_worker` must **never** hold `SUPERUSER` or `BYPASSRLS`.
+  - `ZO_FREE_ONLY=true` is immutable across all environments.
+- **Hosted Production (`Render` + `Supabase`):**
+  - `ZO_ENV=production`, `ZO_PLANE=cloud`, `ZO_COOKIE_SECURE=true`, `ZO_ARTIFACT_BACKEND=supabase`, `ZO_EMBEDDED_WORKER_ENABLED=true`, `ZO_ALLOW_SYNTHETIC_ADAPTERS=false`, `ZO_CLOUD_BROWSER_PROVIDER=none`.
 
-Executed commands grouped by purpose follow. Output redirection is omitted. Run suites serially. The code recovery suite builds with VITE_RECOVERY_CODE_MODE=true. The team and onboarding suites use loopback mail. No live provider is needed.
+## 2. Exact Verification Commands
+
+### Static, Lint, Unit & Packaging Checks (Sandboxed)
 
 ```powershell
-& E:\PostgreSQL\16\pgsql\bin\pg_ctl.exe -D E:\pgdata\zoperator -l E:\Zoperator\test-results\phase1-pg.log -o "-h 127.0.0.1 -p 45432" -w start
-& E:\PostgreSQL\16\pgsql\bin\pg_isready.exe -h 127.0.0.1 -p 45432
-$env:ZO_PG_PORT_OVERRIDE='45432'; Set-Location backend; .venv\Scripts\python.exe -m pytest -q --tb=short tests/test_b1_api.py tests/test_schema_and_rls.py tests/test_email_accounts.py tests/test_auth_email_delivery.py tests/test_b2_core_operator.py::test_e2e_synthetic_crm_extraction_and_all_report_formats tests/test_b7_operational_completion.py::test_b7_notifications_dedupe_recipient_scoping_and_gated_channels -rA
-.venv\Scripts\python.exe -m pytest -q --tb=short tests/test_b1_api.py::test_workspace_rbac_separation_idempotency_concurrency_and_cross_tenant tests/test_b2_core_operator.py::test_e2e_synthetic_crm_extraction_and_all_report_formats tests/test_b7_operational_completion.py::test_b7_notifications_dedupe_recipient_scoping_and_gated_channels -rA
-.venv\Scripts\ruff.exe check z_operator/api/routes/tasks.py z_operator/api/routes/notifications_retention.py tests/test_b1_api.py tests/test_b2_core_operator.py tests/test_b7_operational_completion.py
-Set-Location ..
-npm run test:e2e:auth
-node e2e/user-journeys/workspace-management.e2e.mjs
-node e2e/user-journeys/email-access.e2e.mjs
-node e2e/user-journeys/email-access.e2e.mjs --approved-pilot   # 29 Dec attempt stopped at registration on DNS lookup failure, no hosted records created
+.\scripts\local\check-env.ps1
 npm run typecheck
+npm run eslint
 npm test -- --maxWorkers=1
-node node_modules/eslint/bin/eslint.js src/app/AppShell.tsx src/features/dashboard/DashboardPage.tsx e2e/d2_hosted_anonymous.e2e.mjs e2e/user-journeys/email-access.e2e.mjs e2e/user-journeys/workspace-management.e2e.mjs
-node --check e2e/d2_hosted_anonymous.e2e.mjs
-node --check e2e/user-journeys/email-access.e2e.mjs
-node --check e2e/user-journeys/workspace-management.e2e.mjs
-git diff --check
-& E:\PostgreSQL\16\pgsql\bin\pg_ctl.exe -D E:\pgdata\zoperator -m smart -w -t 12 stop
+node tests\extension\mv3_security.test.mjs
+.\backend\.venv\Scripts\python.exe companion\build_reader.py
+.\backend\.venv\Scripts\pytest.exe tests -v
 ```
 
-Hosted reads used the following commands. No local credentials or browser profiles are required.
+### Backend Strict Typing, Lint, Migrations & PostgreSQL Suite (Host Access for PG `45432`)
 
 ```powershell
-foreach($p in '/auth/login','/api/v1/health/ready','/api/v1/auth/session'){ $p; curl.exe -sS -D - -o NUL --max-time 90 "https://z-operator-pilot-c9bh.onrender.com$p" | Select-String '^(HTTP|date:|rndr|x-render|cf-ray|cache-control|content-type)' }
-node e2e/d2_hosted_anonymous.e2e.mjs
+# Start dedicated local PostgreSQL 16.8 cluster on 127.0.0.1:45432
+& E:\PostgreSQL\16\pgsql\bin\postgres.exe -D E:\pgdata\zoperator -h 127.0.0.1 -p 45432
+
+$env:ZO_PG_PORT_OVERRIDE='45432'
+$env:ZO_D1_NATIVE_SMOKE='true'
+.\scripts\local\migrate.ps1 -TestDb
+Set-Location backend
+.\.venv\Scripts\ruff.exe check z_operator tests
+.\.venv\Scripts\mypy.exe z_operator tests
+.\.venv\Scripts\pytest.exe -v --tb=short
+Set-Location ..
 ```
 
-Keep hosted and local environments separate. The local browser scripts generate synthetic accounts. The signed-out hosted script uses GET only. Never commit generated builds, browser state or environment files.
+### Real-Browser Playwright E2E, Extension & Backup/Restore Rehearsal
+
+```powershell
+$env:ZO_PG_PORT_OVERRIDE='45432'
+node e2e\user-journeys\run-all.e2e.mjs
+
+$env:PLAYWRIGHT_BROWSERS_PATH = (Resolve-Path backend\data\playwright).Path
+.\backend\.venv\Scripts\python.exe e2e\form_smoke.py
+.\backend\.venv\Scripts\python.exe e2e\reader_smoke.py --fixture
+.\backend\.venv\Scripts\python.exe e2e\reader_smoke.py   # Live hosted login read-only check
+node e2e\d2_hosted_anonymous.e2e.mjs                      # Live hosted anonymous check
+.\backend\.venv\Scripts\python.exe scripts\local\verify_restore.py
+```

@@ -11,6 +11,7 @@ import { Select, TextField } from '../../shared/ui/FormControls';
 import { InlineProblem, StatusChip, type SemanticTone } from '../../shared/ui/StatusIndicators';
 import { Card, Modal, PageHeader, SkeletonBlock } from '../../shared/ui/Surfaces';
 import { useToast } from '../../shared/ui/toastContext';
+import { hasCapability } from '../../shared/security/rbac';
 import { GovernanceNav } from './GovernanceNav';
 
 function memberTone(status: WorkspaceMember['status']): SemanticTone {
@@ -21,7 +22,12 @@ function memberTone(status: WorkspaceMember['status']): SemanticTone {
 }
 
 export const TeamSettingsPage: React.FC = () => {
-  const { apiClient, isPreviewMode, activeWorkspaceId, activeWorkspace, refreshWorkspaceMembership } = useApp();
+  const { apiClient, isPreviewMode, activeWorkspaceId, activeWorkspace, capabilities, refreshWorkspaceMembership } = useApp();
+  const canReadWorkflows =
+    isPreviewMode ||
+    hasCapability(capabilities, 'workflow.read') ||
+    hasCapability(capabilities, 'workflow.write') ||
+    hasCapability(capabilities, 'audit.read');
   const { pushToast } = useToast();
   const queryClient = useQueryClient();
 
@@ -80,7 +86,7 @@ export const TeamSettingsPage: React.FC = () => {
 
   const workflowsQuery = useQuery({
     queryKey: ['workflows', activeWorkspaceId],
-    enabled: Boolean(activeWorkspaceId) && grantOpen,
+    enabled: Boolean(activeWorkspaceId) && grantOpen && grantKind === 'workflow' && canReadWorkflows,
     queryFn: ({ signal }) => apiClient.listWorkflows(activeWorkspaceId!, undefined, { signal }),
   });
 

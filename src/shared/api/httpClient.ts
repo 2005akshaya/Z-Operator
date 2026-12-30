@@ -1117,6 +1117,7 @@ export class HttpApiClient implements ApiClient {
           failed_count: raw.failed,
           skipped_count: 0,
           unknown_count: raw.partial,
+          missing_fields: [],
           partial: raw.partial > 0,
           limitations: [],
         },

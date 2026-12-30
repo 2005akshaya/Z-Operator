@@ -2009,6 +2009,20 @@ def create_consent(
 
 # --- Audit & Operations ---
 
+_AUDIT_RESOURCE_ALIASES: dict[str, list[str]] = {
+    "approval": ["approval", "approval_request", "approval_decision"],
+    "credential": ["credential", "credential_ref", "credential_grant"],
+    "device": ["device", "pairing_request"],
+    "member": ["member", "membership", "invitation", "role", "resource_grant"],
+    "policy": ["policy", "policy_version", "site_scope", "workspace_settings", "consent", "deletion_job"],
+    "provider": ["provider", "provider_connection", "model_preference"],
+    "run": ["run", "exception", "recovery_action", "simulation"],
+    "task": ["task", "plan_version"],
+    "workflow": ["workflow", "workflow_version", "template", "recording"],
+    "schedule": ["schedule", "webhook_key", "goal_monitor", "employee"],
+}
+
+
 @router.get("/audit", response_model=PageResponse[AuditEventDTO])
 def list_audit_events(
     resource_kind: str | None = Query(default=None),
@@ -2030,8 +2044,9 @@ def list_audit_events(
     params: dict[str, Any] = {"ws": str(principal.workspace_id), "lim": limit + 1}
     if resource_kind is not None:
         filters["resource_kind"] = resource_kind
-        clauses.append("resource_kind = :rk")
-        params["rk"] = resource_kind
+        mapped_kinds = _AUDIT_RESOURCE_ALIASES.get(resource_kind, [resource_kind])
+        clauses.append("resource_kind = ANY(:rks)")
+        params["rks"] = mapped_kinds
     if resource_id is not None:
         filters["resource_id"] = str(resource_id)
         clauses.append("resource_id = :rid")
