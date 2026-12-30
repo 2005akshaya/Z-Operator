@@ -443,17 +443,29 @@ def execute_deletion_job(
             )
             removed_count += int(del_ev.rowcount or 0) + int(upd.rowcount or 0)
 
-    elif kind == "discovery_signals":
-        if res_id is not None:
-            d = conn.execute(
-                text("DELETE FROM zo.discovery_signals WHERE workspace_id = :ws AND id = :sid"),
-                {"ws": str(workspace_id), "sid": str(res_id)},
+    elif kind == "discovery_signals" and (res_id is not None or dj["requester_id"] is not None):
+        # Lock exactly the signals to erase. The composite FK restricts deletion
+        # while a suggestion references its source, even after draft acceptance.
+        signal_ids = conn.execute(
+            text(
+                "SELECT id FROM zo.discovery_signals WHERE workspace_id = :ws AND "
+                + ("id = :target" if res_id is not None else "member_id = :target")
+                + " ORDER BY id FOR UPDATE"
+            ),
+            {"ws": workspace_id, "target": res_id if res_id is not None else dj["requester_id"]},
+        ).scalars().all()
+        if signal_ids:
+            scope = {"ws": workspace_id, "ids": list(signal_ids)}
+            conn.execute(
+                text(
+                    "UPDATE zo.discovery_candidates SET signal_id = NULL, revision = revision + 1 "
+                    "WHERE workspace_id = :ws AND signal_id = ANY(CAST(:ids AS uuid[]))"
+                ),
+                scope,
             )
-            removed_count += int(d.rowcount or 0)
-        elif dj["requester_id"] is not None:
             d = conn.execute(
-                text("DELETE FROM zo.discovery_signals WHERE workspace_id = :ws AND member_id = :mid"),
-                {"ws": str(workspace_id), "mid": str(dj["requester_id"])},
+                text("DELETE FROM zo.discovery_signals WHERE workspace_id = :ws AND id = ANY(CAST(:ids AS uuid[]))"),
+                scope,
             )
             removed_count += int(d.rowcount or 0)
 

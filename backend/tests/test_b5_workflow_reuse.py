@@ -437,6 +437,25 @@ def test_p10_discovery_corrections_skills_testing_approval_pinning_and_cross_ten
                 )
             assert exc_dwd.value.code == "CONSENT_WITHDRAWN"
 
+        # A candidate can reference the signal being erased. Keep its accepted workflow.
+        deletion = c1.post(
+            f"/api/v1/workspaces/{ws_id}/deletions",
+            headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-discovery-erase-{uuid4()}"},
+            json={"resource_kind": "discovery_signals", "reason": "Withdraw discovery consent"},
+        )
+        assert deletion.status_code == 202
+        worker.drain()
+        job = c1.get(f"/api/v1/workspaces/{ws_id}/deletions/{deletion.json()['id']}").json()
+        assert job["state"] == "completed"
+        assert job["progress"]["removed_count"] == 3
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            retained = conn.execute(
+                text("SELECT signal_id, workflow_id FROM zo.discovery_candidates WHERE workspace_id=:ws AND id=:cid"),
+                {"ws": ws_uuid, "cid": cand_id},
+            ).one()
+            assert retained.signal_id is None
+            assert str(retained.workflow_id) == acc_cand.json()["workflow_id"]
+
         # 2. Teach-by-correction & Skills (changed field label "Client Email" -> "Customer E-mail")
         tid = c1.post(
             f"/api/v1/workspaces/{ws_id}/tasks",
