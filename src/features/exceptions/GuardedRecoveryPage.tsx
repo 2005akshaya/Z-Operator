@@ -54,7 +54,7 @@ export const GuardedRecoveryPage: React.FC = () => {
 
   const changes = useMemo(() => changesQuery.data?.items ?? [], [changesQuery.data]);
 
-  const activeChange = useMemo(() => {
+  const selectedReceipt = useMemo(() => {
     if (changes.length === 0) return null;
     if (selectedChangeId) {
       return changes.find((c) => c.id === selectedChangeId) ?? changes[0];
@@ -66,7 +66,7 @@ export const GuardedRecoveryPage: React.FC = () => {
   }, [changes, selectedChangeId, routeRecoveryId]);
 
   const [previewId, setPreviewId] = useState<string | null>(null);
-  const recoveryIdToLoad = previewId ?? activeChange?.recovery_id ?? routeRecoveryId ?? null;
+  const recoveryIdToLoad = previewId ?? (selectedChangeId ? null : routeRecoveryId) ?? selectedReceipt?.recovery_id ?? null;
 
   const recoveryQuery = useQuery({
     queryKey: ['recovery', activeWorkspaceId, recoveryIdToLoad],
@@ -74,11 +74,18 @@ export const GuardedRecoveryPage: React.FC = () => {
     enabled: Boolean(activeWorkspaceId && recoveryIdToLoad),
   });
 
+  const activeChange = routeRecoveryId && !selectedChangeId && recoveryQuery.data
+    ? changes.find((change) => change.id === recoveryQuery.data.change_id) ?? null
+    : selectedReceipt;
   const activeRecovery = recoveryQuery.data?.change_id === activeChange?.id ? (recoveryQuery.data ?? null) : null;
+  const hasConflict = Boolean(activeChange?.conflict_detected || activeRecovery?.conflict_detected);
 
-  const activeProblem = mutationProblem ?? (isApiError(changesQuery.error) ? changesQuery.error.problem : null);
+  const activeProblem = mutationProblem ?? (isApiError(changesQuery.error) ? changesQuery.error.problem :
+    isApiError(recoveryQuery.error) ? recoveryQuery.error.problem : null);
 
   const handleSelectChange = (change: ChangeReceipt) => {
+    if (routeRecoveryId && change.id !== activeChange?.id) navigate('/changes', { replace: true });
+    if (change.id === activeChange?.id) return;
     setSelectedChangeId(change.id);
     setPreviewId(null);
     setReviewed(null);
@@ -95,11 +102,14 @@ export const GuardedRecoveryPage: React.FC = () => {
       });
       setPreviewId(preview.id);
       queryClient.setQueryData(['recovery', activeWorkspaceId, preview.id], preview);
+      navigate(`/recoveries/${preview.id}`, { replace: true });
       await queryClient.invalidateQueries({ queryKey: ['changes', activeWorkspaceId] });
       pushToast({
         tone: 'info',
         title: `Recovery preview prepared for ${activeChange.code}`,
-        description: 'Inspect current values before dispatching a compensating run.',
+        description: preview.conflict_detected
+          ? 'External changes detected. Automatic recovery is blocked.'
+          : 'Inspect current values before dispatching a compensating run.',
       });
     } catch (err) {
       if (isApiError(err)) setMutationProblem(err.problem);
@@ -202,7 +212,7 @@ export const GuardedRecoveryPage: React.FC = () => {
     ? 'Operator capability (recovery.request) is required to execute compensating recovery.'
     : !activeChange?.reversible
       ? 'This external action is irreversible and cannot be undone automatically.'
-      : activeChange.conflict_detected
+      : hasConflict
         ? 'External conflict detected; automatic overwrite is prohibited.'
         : activeChange.status === 'recovered'
           ? 'Compensating recovery run has already been dispatched.'
@@ -278,7 +288,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                       Run {chg.run_code} · {chg.origin}
                     </p>
                     <div className="mt-2">
-                      <ChangeStatusChip status={chg.status} />
+                      <ChangeStatusChip status={chg.id === activeChange?.id && hasConflict ? 'conflict' : chg.status} />
                     </div>
                   </button>
                 );
@@ -301,7 +311,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                     Selected change receipt {activeChange.code} · {activeChange.title}
                   </p>
                   <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                    <ChangeStatusChip status={activeChange.status} />
+                    <ChangeStatusChip status={hasConflict ? 'conflict' : activeChange.status} />
                     <StatusChip tone="neutral" label={`Run ${activeChange.run_code}`} />
                   </div>
                 </div>
@@ -346,12 +356,12 @@ export const GuardedRecoveryPage: React.FC = () => {
                   </p>
                 </div>
 
-                {activeChange.conflict_detected && (
+                {hasConflict && (
                   <Banner
                     tone="danger"
                     title="Automatic recovery blocked"
                     description={
-                      activeChange.conflict_reason ??
+                      activeRecovery?.conflict_reason ?? activeChange.conflict_reason ??
                       'One record changed externally. Review and revalidate; no overwrite.'
                     }
                   />
@@ -395,7 +405,7 @@ export const GuardedRecoveryPage: React.FC = () => {
                 )}
 
                 <div className="space-y-2.5 pt-1">
-                  {activeChange.reversible && !activeChange.recovery_id && activeChange.status === 'eligible' && (
+                  {activeChange.reversible && !recoveryIdToLoad && activeChange.status === 'eligible' && (
                     <Button
                       variant="secondary"
                       fullWidth

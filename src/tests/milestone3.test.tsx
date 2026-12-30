@@ -220,6 +220,25 @@ describe('Z-Operator Milestone 3 — Outputs, Evidence & Recovery (DA01–DA02, 
     });
   });
 
+  it('shows conflicts returned only by the preview for an otherwise eligible receipt', async () => {
+    const original = FixtureApiClient.prototype.getRecovery;
+    const preview = vi.spyOn(FixtureApiClient.prototype, 'getRecovery').mockImplementation(async function (
+      this: FixtureApiClient, ...args
+    ) {
+      const result = await original.apply(this, args);
+      return { ...result, status: 'blocked_conflict' as const, conflict_detected: true,
+        conflict_reason: 'External update found during preview' };
+    });
+    try {
+      renderMilestone3App('/changes');
+      fireEvent.click(await screen.findByText('Invoice tag update'));
+      expect(await screen.findByText('External update found during preview')).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'Execute compensation' })).toBeDisabled();
+    } finally {
+      preview.mockRestore();
+    }
+  });
+
   it('E02 (M19): blocks compensation on external conflict (CH-032), marks CH-029 unsupported, and executes guarded compensation for CH-031 into a new run', async () => {
     renderMilestone3App('/changes');
 
