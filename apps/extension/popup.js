@@ -18,6 +18,10 @@ function render(res) {
   wsEl.textContent = st.workspaceId || res.host?.workspace_id || 'Not paired';
   devEl.textContent = st.fingerprint || res.host?.fingerprint || '—';
   originEl.textContent = st.attachedOrigin || 'None (no tab attached)';
+  document.getElementById('record-attached').disabled = Boolean(st.recordingId);
+  document.getElementById('capture-state').textContent = st.recordingId
+    ? 'Capture enabled. Detach to end capture, then stop the recording on the website.'
+    : 'Attach the approved page first. Open the pilot Recordings page and select a fresh recording.';
 }
 
 const retry = document.getElementById('retry-status');
@@ -61,6 +65,46 @@ retry.onclick = () => {
 const pilot = 'https://z-operator-pilot-c9bh.onrender.com';
 const result = document.getElementById('pair-result');
 const host = 'com.z3connect.zoperator.companion';
+document.getElementById('record-attached').onclick = async (event) => {
+  const button = event.currentTarget;
+  const note = document.getElementById('capture-state');
+  button.disabled = true;
+  note.textContent = 'Checking device, site and consent…';
+  try {
+    const session = await nativePair('pairing.check');
+    const [tab] = await chrome.tabs.query({active:true, currentWindow:true});
+    if (!session.paired || !tab?.url || new URL(tab.url).origin !== pilot) throw new Error();
+    const [{result: binding}] = await chrome.scripting.executeScript({
+      target: {tabId:tab.id}, args:[pilot,session.workspace_id,session.device_id],
+      func: async (expected, workspace, device) => {
+        if (location.origin !== expected || !/^\/recordings(?:\/|$)/.test(location.pathname)) return null;
+        const selected = document.querySelector('[data-active-recording]')?.dataset.activeRecording;
+        if (!selected) return null;
+        const read = async path => {
+          const r = await fetch('/api/v1/workspaces/'+workspace+'/'+path,{cache:'no-store',redirect:'error'});
+          if (!r.ok) throw new Error();
+          return r.json();
+        };
+        const [me, recordings, sites, grants, events] = await Promise.all([
+          read('me'),read('recordings?status=recording'),read('sites?enabled=true&limit=100'),
+          read('consents?kind=recording&limit=1'),read('recordings/'+encodeURIComponent(selected)+'/events?limit=1'),
+        ]);
+        const rec = recordings.items.find(r => r.id === selected && r.owner_id === me.member_id && r.device_id === device);
+        const site = sites.items.find(s => s.id === rec?.site_id && s.enabled);
+        const grant = grants.items[0];
+        if (!site || !grant || events.items.length || grant.decision !== 'grant' ||
+            grant.created_at !== rec.consent_at || (grant.expires_at && Date.parse(grant.expires_at) <= Date.now()) ||
+            (grant.scope.site_ids?.length && !grant.scope.site_ids.includes(site.id))) return null;
+        return {workspace,device,recording:selected,consent:grant.id,origin:site.origin,paths:site.restrictions.allowed_paths};
+      },
+    });
+    if (!binding || !(await chrome.runtime.sendMessage({...binding,type:'popup.record_attached',v:1})).ok) throw new Error();
+    await refresh();
+  } catch {
+    button.disabled = false;
+    note.textContent = 'Capture blocked. Check the attached page, paired device, consent and selected new recording on the pilot.';
+  }
+};
 const errors = {
   ALREADY_PAIRED: 'Revoke the previous device in Connections and forget it locally before pairing again.',
   PAIRING_MISMATCH: 'Workspace or fingerprint changed. Close the dialog and start a new pairing.',

@@ -634,6 +634,8 @@ def persist_runner_connection_message(
                 conn,
                 workspace_id=workspace_id,
                 recording_id=UUID(str(ev["recording_id"])),
+                device_id=device_id,
+                device_owner_id=device["owner_id"],
                 seq=int(ev["seq"]),
                 action_kind=str(ev["action_kind"]),
                 target=dict(ev.get("target") or {}),

@@ -1,6 +1,6 @@
 /**
  * Z-Operator MV3 Service Worker (background.js).
- * - Persists minimal non-secret state across SW suspension in chrome.storage.local.
+ * - Keeps attachments in session storage across worker suspension only.
  * - Never stores bearer tokens, signing keys, cookies, or secrets.
  * - Connects exclusively to the per-user native messaging host `com.z3connect.zoperator.companion`.
  * - Enforces strict sender/tab/origin validation and revokes attachment on tab close or origin change.
@@ -32,13 +32,13 @@ const DEFAULT_STATE = {
 let nativePort = null;
 
 async function loadState() {
-  const stored = await chrome.storage.local.get(STATE_KEY);
+  const stored = await chrome.storage.session.get(STATE_KEY);
   return { ...DEFAULT_STATE, ...(stored[STATE_KEY] || {}) };
 }
 
 async function saveState(patch) {
   const next = { ...(await loadState()), ...patch };
-  await chrome.storage.local.set({ [STATE_KEY]: next });
+  await chrome.storage.session.set({ [STATE_KEY]: next });
   return next;
 }
 
@@ -65,8 +65,12 @@ async function detachTab(reason) {
     attachedTabId: null,
     attachedOrigin: null,
     recordingId: null,
+    recordingConsentId: null,
+    documentId: null,
+    allowedPaths: [],
     recordingSeq: 0,
   });
+  await chrome.action.setBadgeText({ text: '' });
   await sendNative({ type: 'tab.detach', reason });
   return next;
 }
@@ -88,13 +92,14 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
   if (!changeInfo.url && changeInfo.status !== 'complete') return;
   const nextUrl = changeInfo.url || tab?.url;
   void loadState().then((st) => {
-    if (st.attachedTabId === tabId && shouldRevokeAttachmentOnUrlChange(st.attachedOrigin, nextUrl)) {
+    if (st.attachedTabId === tabId && (st.recordingId || shouldRevokeAttachmentOnUrlChange(st.attachedOrigin, nextUrl))) {
       return detachTab('ORIGIN_CHANGED');
     }
     return undefined;
   });
 });
 
+let recordingQueue = Promise.resolve();
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   void (async () => {
     if (!msg || typeof msg !== 'object') {
@@ -115,7 +120,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(check);
         return;
       }
-      if (!state.recordingId || !state.recordingConsentId) {
+      if (!state.recordingId || !state.recordingConsentId || sender.frameId !== 0 ||
+          !sender.documentId || sender.documentId !== state.documentId ||
+          !state.allowedPaths.includes(new URL(sender.url).pathname)) {
         sendResponse({ ok: false, code: 'CONSENT_REQUIRED' });
         return;
       }
@@ -124,16 +131,25 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse(clean);
         return;
       }
-      const nextSeq = state.recordingSeq + 1;
-      await saveState({ recordingSeq: nextSeq });
-      const res = await sendNative({
-        type: 'recording.event',
-        recording_id: state.recordingId,
-        seq: nextSeq,
-        origin: check.origin,
-        event: clean.event,
-      });
-      sendResponse(res);
+      recordingQueue = recordingQueue.then(async () => {
+        const current = await loadState();
+        if (current.recordingId !== state.recordingId || current.documentId !== sender.documentId) {
+          sendResponse({ ok: false, code: 'RECORDING_CLOSED' });
+          return;
+        }
+        const nextSeq = current.recordingSeq + 1;
+        const res = await sendNative({
+          type: 'recording.event', recording_id: current.recordingId, seq: nextSeq,
+          origin: check.origin, event: clean.event,
+        });
+        const latest = await loadState();
+        if (latest.recordingId === current.recordingId) {
+          if (res.ok) await saveState({ recordingSeq: nextSeq });
+          else await detachTab('RECORDING_REJECTED');
+        }
+        sendResponse(res);
+      }).catch(() => sendResponse({ ok: false, code: 'CAPTURE_FAILED' }));
+      await recordingQueue;
       return;
     }
 
@@ -150,6 +166,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       return;
     }
 
+    if (msg.type === 'popup.record_attached' && msg.v === 1) {
+      const st = await loadState();
+      const host = await sendNative({ type: 'status' });
+      const tab = st.attachedTabId && await chrome.tabs.get(st.attachedTabId);
+      if (!host.paired || host.workspace_id !== msg.workspace || host.device_id !== msg.device ||
+          !st.documentId || st.recordingId || !msg.consent || !msg.recording ||
+          st.attachedOrigin !== msg.origin || !tab?.url || new URL(tab.url).origin !== msg.origin ||
+          !msg.paths.includes(new URL(tab.url).pathname)) {
+        sendResponse({ ok: false, code: 'SCOPE_MISMATCH' });
+        return;
+      }
+      await saveState({ recordingId: msg.recording, recordingConsentId: msg.consent,
+        allowedPaths: msg.paths, recordingSeq: 0 });
+      await chrome.action.setBadgeText({ text: 'REC' });
+      sendResponse({ ok: true });
+      return;
+    }
     if (msg.type === 'popup.attach_active_tab') {
       const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
       if (!tab || !tab.id || !tab.url) {
@@ -168,8 +201,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         sendResponse({ ok: false, code: 'RESTRICTED_PAGE_UNSUPPORTED' });
         return;
       }
-      await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
-      const next = await saveState({ attachedTabId: tab.id, attachedOrigin: origin });
+      await detachTab('REATTACH');
+      const [injection] = await chrome.scripting.executeScript({ target: { tabId: tab.id }, files: ['content.js'] });
+      const next = await saveState({ attachedTabId: tab.id, attachedOrigin: origin, documentId: injection.documentId });
       await sendNative({ type: 'tab.attach', tab_id: tab.id, origin });
       sendResponse({ ok: true, state: next });
       return;
@@ -184,7 +218,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'popup.revoke') {
       await detachTab('DEVICE_REVOKED');
       const res = await sendNative({ type: 'device.revoke' });
-      await chrome.storage.local.remove(STATE_KEY);
+      await chrome.storage.session.remove(STATE_KEY);
       if (nativePort) {
         nativePort.disconnect();
         nativePort = null;
@@ -194,6 +228,6 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     }
 
     sendResponse({ ok: false, code: 'UNKNOWN_MESSAGE_TYPE' });
-  })();
+  })().catch(() => sendResponse({ok: false, code: 'TAB_UNAVAILABLE'}));
   return true;
 });

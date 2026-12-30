@@ -24,18 +24,15 @@
   }
 
   function buildSafeTarget(el) {
-    const label = (el.getAttribute('aria-label') || el.getAttribute('name') || el.innerText || '').trim().slice(0, 80);
     return {
       tag: el.tagName.toLowerCase(),
-      role: (el.getAttribute('role') || el.tagName.toLowerCase()).slice(0, 40),
-      label,
-      path: window.location.pathname.slice(0, 160),
     };
   }
 
   document.addEventListener(
     'click',
     (ev) => {
+      if (!ev.isTrusted) return;
       const targetEl = ev.target instanceof HTMLElement ? ev.target.closest('button,a,input,select,[role="button"]') : null;
       if (!targetEl || isSecretElement(targetEl)) return;
       chrome.runtime.sendMessage({
@@ -52,6 +49,7 @@
   document.addEventListener(
     'change',
     (ev) => {
+      if (!ev.isTrusted) return;
       const el = ev.target;
       if (!(el instanceof HTMLElement) || isSecretElement(el)) return;
       const fieldKey = (el.getAttribute('name') || el.getAttribute('id') || 'field').replace(/[^a-zA-Z0-9_.-]/g, '_');
@@ -62,7 +60,7 @@
           action_kind: el instanceof HTMLSelectElement ? 'select' : 'type',
           target: buildSafeTarget(el),
           // Never capture raw user input values; emit parameterized placeholder only
-          value_placeholder: `{{${fieldKey}}}`,
+          value_placeholder: '{{input.field}}',
         },
       });
     },

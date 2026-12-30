@@ -24,6 +24,7 @@ export const RecordingsPage: React.FC = () => {
   const [newOpen, setNewOpen] = useState(false);
   const [recName, setRecName] = useState('');
   const [siteId, setSiteId] = useState('');
+  const [deviceId, setDeviceId] = useState('');
   const [convertName, setConvertName] = useState('');
   const [paramFields, setParamFields] = useState('status_filter');
   const [discardTarget, setDiscardTarget] = useState<Recording | null>(null);
@@ -57,6 +58,7 @@ export const RecordingsPage: React.FC = () => {
   });
 
   const recordings = useMemo(() => recordingsQuery.data?.items ?? [], [recordingsQuery.data]);
+  const availableDevices = (devicesQuery.data?.items ?? []).filter(d => d.status === 'active' && d.kind !== 'cloud_runner');
   const activeRecording = useMemo(() => {
     if (recordings.length === 0) return null;
     if (selectedId) {
@@ -110,7 +112,7 @@ export const RecordingsPage: React.FC = () => {
       return;
     }
     const chosenSite = siteId || sitesQuery.data?.items[0]?.id;
-    const chosenDevice = devicesQuery.data?.items.find((d) => d.status === 'active')?.id ?? devicesQuery.data?.items[0]?.id;
+    const chosenDevice = availableDevices.find(d => d.id === deviceId)?.id ?? availableDevices[0]?.id;
     if (!chosenSite) {
       setActionProblem(
         inputProblem('Authorize at least one site origin in Settings -> Site scopes & security before starting a recording.'),
@@ -135,7 +137,7 @@ export const RecordingsPage: React.FC = () => {
       setSelectedId(rec.id);
       setNewOpen(false);
       setRecName('');
-      pushToast({ tone: 'info', title: `Recording active on permitted tab (${rec.site_origin})` });
+      pushToast({ tone: 'info', title: 'Recording created. Start capture in the extension.' });
     } catch (err) {
       setActionProblem(err);
     } finally {
@@ -306,7 +308,7 @@ export const RecordingsPage: React.FC = () => {
                       />
                     </div>
                     <p className="text-[12px] text-[#526779] mt-1">
-                      Permitted tab · <span className="font-mono">{rec.site_origin}</span>
+                      Permitted tab · <span className="font-mono">{sitesQuery.data?.items.find(s => s.id === rec.site_origin)?.origin ?? rec.site_origin}</span>
                       {rec.event_count !== null
                         ? ` · ${rec.event_count} events`
                         : selected && eventsQuery.data
@@ -327,8 +329,14 @@ export const RecordingsPage: React.FC = () => {
                   <h2 className="text-[18px] font-semibold text-[#14283C]">Recording review</h2>
                   <p className="text-[13px] text-[#526779] mt-0.5">
                     {activeRecording.name} · Permitted tab ·{' '}
-                    <span className="font-mono">{activeRecording.site_origin}</span>
+                    <span className="font-mono">{sitesQuery.data?.items.find(s => s.id === activeRecording.site_origin)?.origin ?? activeRecording.site_origin}</span>
                   </p>
+                  {recordingConsent && activeRecording.status === 'recording' && (
+                    <p data-active-recording={activeRecording.id} className="text-sm mt-2">
+                      Use Attach current tab on the approved page. Return here and choose Record attached tab
+                      in the extension. Detach the tab before stopping. Only interaction types and tags are captured.
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   {activeRecording.status === 'recording' && (
@@ -471,6 +479,12 @@ export const RecordingsPage: React.FC = () => {
             value={recName}
             onChange={(e) => setRecName(e.target.value)}
             placeholder="e.g. CRM status filter demo"
+          />
+          <Select
+            label="Your paired device"
+            value={availableDevices.find(d => d.id === deviceId)?.id ?? availableDevices[0]?.id ?? ''}
+            onChange={(e) => setDeviceId(e.target.value)}
+            options={availableDevices.map(d => ({ value: d.id, label: `${d.name} · ${d.fingerprint}` }))}
           />
           <Select
             label="Permitted site origin"

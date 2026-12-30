@@ -204,8 +204,8 @@ def create_recording(
         device_id = payload.device_id
         if device_id is not None:
             dev_ok = conn.execute(
-                text("SELECT id FROM zo.devices WHERE workspace_id = :ws AND id = :did AND status = 'active'"),
-                {"ws": str(principal.workspace_id), "did": str(device_id)},
+                text("SELECT id FROM zo.devices WHERE workspace_id = :ws AND id = :did AND owner_id = :mid AND status = 'active'"),
+                {"ws": str(principal.workspace_id), "did": str(device_id), "mid": str(principal.member_id)},
             ).first()
             if dev_ok is None:
                 raise ApiProblem(status=404, code="NOT_FOUND", title="Active device not found", detail="Referenced active device not found.")

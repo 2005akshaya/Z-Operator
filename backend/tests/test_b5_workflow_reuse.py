@@ -277,6 +277,14 @@ def test_b5_recordings_sanitization_consent_withdrawal_conversion_and_discard(te
         assert rec.status_code == 201
         rec_id = rec.json()["id"]
         rec_uuid = UUID(rec_id)
+        with db_registry.worker_tx(workspace_id=ws_uuid) as conn:
+            with pytest.raises(ApiProblem) as mismatch:
+                ingest_sanitized_recording_event(
+                    conn, workspace_id=ws_uuid, recording_id=rec_uuid, seq=1,
+                    action_kind="click", target={"tag": "button"}, origin="http://127.0.0.1:4173",
+                    device_id=uuid4(), device_owner_id=uuid4(),
+                )
+            assert mismatch.value.code == "SCOPE_DENIED"
 
         # Ingest sanitized synthetic events + verify secret, raw value, and foreign-origin exclusions
         with db_registry.worker_tx(workspace_id=ws_uuid) as conn:

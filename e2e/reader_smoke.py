@@ -79,7 +79,7 @@ def run(*, fixture: bool = False) -> None:
                 content_type="text/html", body="<h1>Different origin</h1>"))
             page.goto("https://other.example.test/")
             popup.wait_for_function("""async () => {
-                const {zoperator_r2_state_v1: state} = await chrome.storage.local.get('zoperator_r2_state_v1');
+                const {zoperator_r2_state_v1: state} = await chrome.storage.session.get('zoperator_r2_state_v1');
                 return state.attachedTabId === null && state.attachedOrigin === null;
             }""", timeout=6000)
             print("PASS detached after origin change")

@@ -359,6 +359,8 @@ def ingest_sanitized_recording_event(
     target: dict[str, Any],
     value_placeholder: str | None = None,
     origin: str | None = None,
+    device_id: UUID | None = None,
+    device_owner_id: UUID | None = None,
 ) -> UUID:
     """Validate & persist a sanitized recording event (synthetic in B5; MV3 capture in R2).
 
@@ -368,7 +370,7 @@ def ingest_sanitized_recording_event(
     rec = (
         conn.execute(
             text(
-                "SELECT r.id, r.owner_id, r.site_id, r.status, s.origin AS site_origin "
+                "SELECT r.id, r.owner_id, r.device_id, r.consent_at, r.site_id, r.status, s.enabled, s.origin AS site_origin "
                 "FROM zo.recordings r "
                 "JOIN zo.site_scopes s ON s.workspace_id = r.workspace_id AND s.id = r.site_id "
                 "WHERE r.workspace_id = :ws AND r.id = :rid FOR UPDATE OF r"
@@ -386,7 +388,13 @@ def ingest_sanitized_recording_event(
         )
 
     # Stop intake immediately if recording consent was withdrawn
-    require_active_consent(conn, workspace_id=workspace_id, member_id=rec["owner_id"], kind="recording")
+    grant_at = require_active_consent(conn, workspace_id=workspace_id, member_id=rec["owner_id"], kind="recording")
+    if device_id is not None and (
+        device_id != rec["device_id"] or device_owner_id != rec["owner_id"]
+        or not origin or not rec["enabled"] or rec["consent_at"] != grant_at
+    ):
+        raise ApiProblem(status=403, code="SCOPE_DENIED", title="Recording binding is no longer valid",
+                         detail="Check the paired device, recording consent and permitted site.")
 
     # Reject unrelated browsing origins
     if origin is not None and origin.rstrip("/") != str(rec["site_origin"]).rstrip("/"):
