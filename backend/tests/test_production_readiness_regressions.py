@@ -280,7 +280,7 @@ def test_roi_export_records_supabase_storage_backend(
 def test_companion_existing_installation_upgrade_preserves_keystore_and_updates_manifest(
     tmp_path: Path,
 ) -> None:
-    """Verify upgrading an existing 0.5.0/0.6.0 installation directory to packaged 0.6.1 preserves DPAPI keystore."""
+    """Verify updating an existing installation preserves the DPAPI keystore."""
     import json
     import subprocess
     import sys
@@ -317,12 +317,13 @@ def test_companion_existing_installation_upgrade_preserves_keystore_and_updates_
     )
     ks.save(paired_ident)
 
-    # Extract packaged 0.6.1 archive over the existing directory (upgrade in place)
+    # Extract the current archive over the existing directory (upgrade in place)
     with ZipFile(zip_path) as pkg:
         pkg.extractall(install_dir)
 
     upgraded_manifest = json.loads((ext_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert upgraded_manifest["version"] == "0.6.1"
+    source_manifest = json.loads((repo_root / "apps/extension/manifest.json").read_text(encoding="utf-8"))
+    assert upgraded_manifest == source_manifest
     assert "host_permissions" not in upgraded_manifest
     assert "activeTab" in upgraded_manifest["permissions"]
 

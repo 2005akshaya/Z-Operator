@@ -14,6 +14,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from playwright.sync_api import sync_playwright
+from extension_startup import installed_extension_id
 
 ROOT = Path(__file__).resolve().parents[1]
 HOST = "forms.example.org"
@@ -132,13 +133,12 @@ device_planner.main()
 """)
     (tmp / "planner.cmd").write_text(
         f'@echo off\nset "PLAYWRIGHT_BROWSERS_PATH={ROOT / "backend/data/playwright"}"\n'
-        f'"{sys.executable}" -I -B "%~dp0test.py" 2>"%~dp0err.log"\n')
+        f'"{sys.executable}" -I -B "%~dp0test.py" 2>"%~dp0err-%RANDOM%-%RANDOM%.log"\n')
     ctx = pw.chromium.launch_persistent_context(
         str(tmp / "profile"), headless=False, args=[f"--disable-extensions-except={ext}", f"--load-extension={ext}"])
     installed = False
     try:
-        worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=70000)
-        identifier = worker.url.split("/")[2]
+        identifier = installed_extension_id(ctx)
         setup.register(tmp, identifier, vendor)
         installed = True
         page = ctx.pages[0]
@@ -169,7 +169,7 @@ device_planner.main()
             print("PASS isolated login, session cookie, delayed dynamic fields, approved POST")
             writes.clear()
         except Exception:
-            print(panel.inner_text("#progress"), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
+            print(panel.inner_text("#progress"), [p.read_text() for p in tmp.glob("err-*.log")])
             raise
         panel.close()
         for outcome in ("cancel", "confirmed", "unknown"):
@@ -197,7 +197,7 @@ device_planner.main()
             try:
                 panel.wait_for_selector("#approve", timeout=40000)
             except Exception:
-                print(panel.locator("#progress").inner_text(), (tmp / "err.log").read_text() if (tmp / "err.log").exists() else "")
+                print(panel.locator("#progress").inner_text(), [p.read_text() for p in tmp.glob("err-*.log")])
                 raise
             route = ["/help", "/feedback"] if structured else ["/", "/help", "/feedback"]
             assert paths[-len(route):] == route and len(writes) == before

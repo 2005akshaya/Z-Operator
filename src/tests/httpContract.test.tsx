@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { HttpApiClient } from '../shared/api/httpClient';
-import { isApiError } from '../shared/api/client';
+import { ClarificationRequired, isApiError } from '../shared/api/client';
 import { HttpWebSocketEventStream } from '../shared/events/eventStream';
 import { FIXTURE_IDS } from '../shared/api/fixtureData';
 import { AppProvider } from '../app/AppProvider';
@@ -125,6 +125,29 @@ describe('Z-Operator HTTP Contract Alignment — Document 05 Successful Paths', 
     });
     expect(onUnauthorized).toHaveBeenCalledTimes(1);
     expect(client.hasCsrfToken()).toBe(false);
+  });
+
+  it('opens pending questions without fetching a task ID as a plan or selecting an old plan', async () => {
+    const requests: string[] = [];
+    globalThis.fetch = async input => {
+      const route = new URL(String(input)).pathname;
+      requests.push(route);
+      if (route.endsWith('/plan')) return jsonResponse({
+        operation_id: OP_ID, state: 'queued', resource_id: TASK_ID,
+        status_url: `/api/v1/workspaces/${WS_ID}/operations/${OP_ID}`,
+      }, 202);
+      if (route.endsWith('/' + OP_ID)) return jsonResponse({
+        id: OP_ID, kind: 'plan_generation', status: 'complete', result_resource_id: null, error: null,
+      });
+      if (route.endsWith('/clarifications')) return jsonResponse([{
+        id: PLAN_ID, task_id: TASK_ID, question: 'Which rows?', required: true, answer: null, answered_at: null,
+      }]);
+      throw new Error('Unexpected route ' + route);
+    };
+    const client = new HttpApiClient('https://api.example.test');
+    client.setCsrfToken('csrf-1');
+    await expect(client.generatePlan(WS_ID, TASK_ID)).rejects.toBeInstanceOf(ClarificationRequired);
+    expect(requests).toHaveLength(3);
   });
 
   it('aligns TaskCreate wire body, 202 async plan generation + operation polling, and PlanConfirmation', async () => {

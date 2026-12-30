@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Play, ShieldCheck } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
-import { isApiError } from '../../shared/api/client';
+import { ClarificationRequired, isApiError } from '../../shared/api/client';
 import { hasCapability } from '../../shared/security/rbac';
 import { generateIdempotencyKey, type Problem } from '../../shared/types/contracts';
 import { Button } from '../../shared/ui/Button';
@@ -143,15 +143,22 @@ export const PlanPreviewPage: React.FC = () => {
   };
 
   const handleGenerateFirstPlan = async () => {
-    if (!activeWorkspaceId || !taskId) return;
+    if (!activeWorkspaceId || !taskId || !task || openRequiredCount) return;
     setProblem(null);
     setBusyAction('confirm');
     try {
       await apiClient.generatePlan(activeWorkspaceId, taskId, {
+        expectedIntentRevision: task.revision,
         idempotencyKey: generateIdempotencyKey(),
       });
       await queryClient.invalidateQueries({ queryKey: ['plans', activeWorkspaceId, taskId] });
     } catch (err) {
+      if (err instanceof ClarificationRequired) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, taskId] }),
+          queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, taskId] }),
+        ]);
+      }
       if (isApiError(err)) setProblem(err.problem);
     } finally {
       setBusyAction(null);
@@ -317,7 +324,8 @@ export const PlanPreviewPage: React.FC = () => {
           title="No plan generated yet"
           description="Generate a structured, bounded execution plan to review steps and risk classes before using the browser."
           action={
-            <Button variant="primary" loading={busyAction === 'confirm'} onClick={() => void handleGenerateFirstPlan()}>
+              <Button variant="primary" disabled={!task || openRequiredCount > 0 || clarificationsQuery.isFetching}
+                loading={busyAction === 'confirm'} onClick={() => void handleGenerateFirstPlan()}>
               Generate plan
             </Button>
           }

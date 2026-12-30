@@ -5,7 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { Mic, Paperclip, Plus, Trash2, X } from 'lucide-react';
 import { useApp } from '../../app/appContext';
 import { SyntheticDataNotice } from '../../app/PreviewToolbar';
-import { isApiError } from '../../shared/api/client';
+import { ClarificationRequired, isApiError } from '../../shared/api/client';
 import { inputProblem } from '../../shared/api/wireRequests';
 import {
   generateIdempotencyKey,
@@ -341,16 +341,14 @@ const TaskComposerForm: React.FC<TaskComposerFormProps> = ({
       ]);
       navigate(`/tasks/${taskId}/plan`);
     } catch (err) {
-      if (isApiError(err) && err.status === 404 && navigatingTaskId) {
-        const clarifications = await apiClient.listClarifications(activeWorkspaceId, navigatingTaskId);
-        if (clarifications.length > 0) {
-          await Promise.all([
-            queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, navigatingTaskId] }),
-            queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, navigatingTaskId] }),
-          ]);
-          navigate(`/tasks/${navigatingTaskId}/plan`);
-          return;
-        }
+      if (err instanceof ClarificationRequired && navigatingTaskId) {
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ['clarifications', activeWorkspaceId, navigatingTaskId] }),
+          queryClient.invalidateQueries({ queryKey: ['task', activeWorkspaceId, navigatingTaskId] }),
+          queryClient.invalidateQueries({ queryKey: ['plans', activeWorkspaceId, navigatingTaskId] }),
+        ]);
+        navigate(`/tasks/${navigatingTaskId}/plan`);
+        return;
       }
       if (isApiError(err)) setProblem(err.problem);
     } finally {

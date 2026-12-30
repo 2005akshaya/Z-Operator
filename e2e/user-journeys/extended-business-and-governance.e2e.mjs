@@ -372,10 +372,17 @@ async function main() {
     await page.waitForURL(/\/tasks\/[0-9a-f-]+\/edit/, { timeout: 10_000 });
 
     await page.getByRole('textbox', { name: /^Task name/i }).fill('Draft Revision Task v2');
+    const draftId = new URL(page.url()).pathname.split('/')[2];
+    const edited = page.waitForResponse(r => r.request().method() === 'PATCH' &&
+      new URL(r.url()).pathname === `/api/v1/workspaces/${workspaceId}/tasks/${draftId}`);
     await page.getByRole('button', { name: 'Save draft' }).click();
-    await page.getByText(/Draft saved/i).waitFor({ timeout: 10_000 });
+    assert((await edited).ok(), 'Task edit failed');
+    await page.reload({ waitUntil: 'networkidle' });
+    assert(await page.getByRole('textbox', { name: /^Task name/i }).inputValue() === 'Draft Revision Task v2',
+      'Edited title did not survive reload');
 
     // Create ambiguous task -> triggers required clarification (#27)
+    const beforeClarification = ownerAudit.entries.length;
     await page.goto(`${webOrigin}/tasks/new`, { waitUntil: 'networkidle' });
     await page.getByRole('textbox', { name: /^Task name/i }).fill('Ambiguous Partial Task');
     await page
@@ -387,6 +394,8 @@ async function main() {
     await page.getByRole('button', { name: /Generate plan|Review plan/i }).last().click();
     await page.waitForURL(/\/tasks\/[0-9a-f-]+\/plan/, { timeout: 25_000 });
     await page.getByText(/required open/i).waitFor({ timeout: 15_000 });
+    assert(!ownerAudit.entries.slice(beforeClarification).some(e => e.status === 404),
+      'Clarification must open without fetching a task ID as a plan version');
     await page.getByLabel('Custom answer').fill('Collect all pending enquiries read-only');
     await page.getByRole('button', { name: 'Submit answer' }).click();
     await page.getByText(/All required answered/i).waitFor({ timeout: 10_000 });

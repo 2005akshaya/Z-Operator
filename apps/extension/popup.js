@@ -6,12 +6,13 @@ const statusEl = document.getElementById('status-msg');
 
 function render(res) {
   if (!res || !res.ok) {
-    badgeEl.textContent = 'Error';
-    statusEl.textContent = res?.detail || res?.code || 'Unable to reach extension worker.';
+    badgeEl.classList.remove('ok');
+    badgeEl.textContent = 'Connection unknown';
+    wsEl.textContent = devEl.textContent = originEl.textContent = 'Unknown';
     return;
   }
   const hostOk = Boolean(res.host && res.host.ok);
-  badgeEl.textContent = hostOk ? 'Companion connected' : 'Workspace offline';
+  badgeEl.textContent = hostOk ? 'Companion connected' : 'Companion unavailable';
   badgeEl.classList.toggle('ok', hostOk);
   const st = res.state || {};
   wsEl.textContent = st.workspaceId || res.host?.workspace_id || 'Not paired';
@@ -19,9 +20,43 @@ function render(res) {
   originEl.textContent = st.attachedOrigin || 'None (no tab attached)';
 }
 
-function refresh() {
-  chrome.runtime.sendMessage({ type: 'popup.status' }, render);
+const retry = document.getElementById('retry-status');
+let generation = 0;
+
+async function refresh() {
+  const current = ++generation;
+  retry.hidden = true;
+  // A suspended MV3 worker can lose the first message. Only retry a status read.
+  for (const delay of [0, 250, 750]) {
+    if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+    if (current !== generation) return;
+    let timer;
+    let response;
+    try {
+      response = await Promise.race([
+        chrome.runtime.sendMessage({ type: 'popup.status' }),
+        new Promise(resolve => { timer = setTimeout(resolve, 3000); }),
+      ]);
+    } catch {
+      // A missing receiver during worker startup is transient.
+    } finally {
+      clearTimeout(timer);
+    }
+    if (current !== generation) return;
+    if (response) {
+      render(response);
+      retry.hidden = Boolean(response.ok && response.host?.ok);
+      return;
+    }
+  }
+  render(null);
+  retry.hidden = false;
 }
+
+retry.onclick = () => {
+  badgeEl.textContent = 'Checking…';
+  void refresh();
+};
 
 const pilot = 'https://z-operator-pilot-c9bh.onrender.com';
 const result = document.getElementById('pair-result');
@@ -92,6 +127,7 @@ async function pair(finish) {
 const pairButtons = ['pair-workspace', 'finish-pairing'].map(id => document.getElementById(id));
 for (const button of pairButtons) {
   button.onclick = async () => {
+    ++generation;
     pairButtons.forEach(b => { b.disabled = true; });
     result.textContent = 'Checking device…';
     try {
@@ -100,6 +136,7 @@ for (const button of pairButtons) {
       result.textContent = error.message;
     } finally {
       pairButtons.forEach(b => { b.disabled = false; });
+      if (button.id === 'finish-pairing' || badgeEl.textContent === 'Checking…') void refresh();
     }
   };
 }
@@ -119,6 +156,7 @@ document.getElementById('btn-detach')?.addEventListener('click', () => {
 });
 
 document.getElementById('btn-revoke')?.addEventListener('click', () => {
+  ++generation;
   chrome.runtime.sendMessage({ type: 'popup.revoke' }, res => {
     result.textContent = res?.host?.ok ? 'Local identity removed. Revoke the device in Connections too.' : 'Could not remove the local identity.';
     refresh();

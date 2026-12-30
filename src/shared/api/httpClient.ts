@@ -145,6 +145,7 @@ import {
 } from '../types/contracts';
 import {
   ApiError,
+  ClarificationRequired,
   type ApiClient,
   type ApprovalDecisionPayload,
   type ApprovePairingPayload,
@@ -1485,7 +1486,12 @@ export class HttpApiClient implements ApiClient {
     );
     if ('operation_id' in res) {
       const op = await this.pollOperation(workspaceId, res.operation_id, opts);
-      const planId = op.result_resource_id ?? res.resource_id;
+      // The accepted job points at the task. Only a completed plan has a version ID.
+      const planId = op.result_resource_id ?? (res.resource_id !== taskId ? res.resource_id : undefined);
+      if (!planId && res.resource_id === taskId) {
+        const questions = await this.listClarifications(workspaceId, taskId, opts);
+        if (questions.some(question => !question.answer)) throw new ClarificationRequired();
+      }
       if (planId) {
         return this.getPlan(workspaceId, taskId, planId, opts);
       }

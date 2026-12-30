@@ -6,6 +6,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 from playwright.sync_api import sync_playwright
+from extension_startup import installed_extension_id
 
 ROOT = Path(__file__).resolve().parents[1]
 PILOT = "https://z-operator-pilot-c9bh.onrender.com"
@@ -32,8 +33,7 @@ def run(*, fixture: bool = False) -> None:
                   "--no-first-run"],
         )
         try:
-            worker = ctx.service_workers[0] if ctx.service_workers else ctx.wait_for_event("serviceworker", timeout=70000)
-            extension_id = worker.url.split("/")[2]
+            extension_id = installed_extension_id(ctx)
             page = ctx.pages[0]
             if fixture:
                 page.route("**/*", lambda route: route.fulfill(content_type="text/html", body="""

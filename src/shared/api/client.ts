@@ -108,6 +108,9 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+/** A completed compilation can return questions instead of a plan version. */
+export class ClarificationRequired extends Error {}
+
 export class ApiError extends Error {
   public readonly problem: Problem;
   public readonly status: number;
