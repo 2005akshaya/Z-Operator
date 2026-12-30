@@ -10,6 +10,7 @@ import { FixtureEventStream } from '../shared/events/eventStream';
 import type { PreviewPersonaId } from '../shared/security/rbac';
 import type { PreviewScenarioId } from '../shared/api/client';
 import { AppProvider } from '../app/AppProvider';
+import { parseApprovedPage } from '../features/settings/SecurityPrivacyPage';
 import { AppRoutes } from '../App';
 
 function renderMilestone4App(
@@ -78,6 +79,46 @@ describe('Z-Operator Milestone 4 — Workflow Reuse & Intelligence (W01–W04, S
       expect(screen.getByRole('heading', { name: 'Workflow builder' })).toBeInTheDocument();
       expect(screen.getAllByText(/Daily vendor reconciliation/i).length).toBeGreaterThan(0);
     });
+  });
+
+  it('separates an approved page path from its origin and refuses sensitive URL components', () => {
+    const page = parseApprovedPage('https://news.example.org/news');
+    expect(page?.origin).toBe('https://news.example.org');
+    expect(page?.pathname).toBe('/news');
+    for (const suffix of ['?secret=123', '#token', '/../private', '/%2F']) {
+      expect(parseApprovedPage('https://news.example.org/news' + suffix)).toBeNull();
+    }
+  });
+
+  it('prepares a selected approved page on an existing draft only after confirmation', async () => {
+    const apiClient = new FixtureApiClient({ latencyMs: 0, initialAuthenticated: true });
+    const original = apiClient.listSites.bind(apiClient);
+    vi.spyOn(apiClient, 'listSites').mockImplementation(async (...args) => {
+      const result = await original(...args);
+      return { ...result, items: result.items.map(site => ({
+        ...site, restrictions: { ...site.restrictions, allowed_paths: ['/news'] },
+      })) };
+    });
+    render(
+      <AppProvider initialMode="http" initialBundle={{
+        mode: 'http', apiClient, eventStream: new FixtureEventStream(), apiBaseUrl: '',
+      }}>
+        <MemoryRouter initialEntries={['/workflows/' + M4_FIXTURE_IDS.workflowCrmReport + '/edit']}>
+          <AppRoutes />
+        </MemoryRouter>
+      </AppProvider>,
+    );
+    const select = await screen.findByLabelText('Approved public page');
+    await waitFor(() => expect(within(select).getAllByRole('option').length).toBeGreaterThan(1));
+    fireEvent.change(select, {target: {value: FIXTURE_IDS.siteCrm}});
+    expect(screen.getByText('https://crm.example.test/news')).toBeInTheDocument();
+    fireEvent.click(screen.getByLabelText('links'));
+    fireEvent.click(screen.getByLabelText('headings'));
+    fireEvent.click(screen.getByRole('button', {name: 'Prepare page check'}));
+    expect(screen.queryByText('Read title')).not.toBeInTheDocument();
+    fireEvent.click(await screen.findByRole('button', {name: 'Replace draft steps'}));
+    expect(await screen.findByText('Read title')).toBeInTheDocument();
+    expect(screen.getByLabelText(/Output fields/)).toHaveValue('title');
   });
 
   it('W02 (M10): renders visual DAG canvas + accessible list view, validates, saves draft, and publishes immutable version', async () => {

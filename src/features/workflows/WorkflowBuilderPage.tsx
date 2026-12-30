@@ -94,6 +94,9 @@ export const WorkflowBuilderPage: React.FC = () => {
   const [draftNodesByVersion, setDraftNodesByVersion] = useState<Record<string, WorkflowNode[]>>({});
   const [draftInputsByVersion, setDraftInputsByVersion] = useState<Record<string, string[]>>({});
   const [draftOutputsByVersion, setDraftOutputsByVersion] = useState<Record<string, string[]>>({});
+  const [pageSiteId, setPageSiteId] = useState('');
+  const [pageFields, setPageFields] = useState(['title', 'headings', 'links']);
+  const [replaceOpen, setReplaceOpen] = useState(false);
   const [selectedNodeKey, setSelectedNodeKey] = useState<string | null>(null);
   const [viewMode, setViewMode] = useState<'canvas' | 'list'>('canvas');
   const [validationResult, setValidationResult] = useState<WorkflowValidation | null>(null);
@@ -213,6 +216,32 @@ export const WorkflowBuilderPage: React.FC = () => {
         ...(nextBranches ? { branches: nextBranches } : { branches: undefined }),
       };
     });
+  }
+
+  const pageSites = enabledSites.filter(site =>
+    site.enabled && site.origin.startsWith('https://') && site.restrictions.allowed_paths.length === 1 &&
+    ['navigate', 'observe', 'read', 'extract'].every(cap => site.capabilities.some(c => c === cap)),
+  );
+  const pageSite = pageSites.find(site => site.id === pageSiteId);
+  const pageUrl = pageSite && pageSite.origin + (pageSite.origin === 'https://z-operator-pilot-c9bh.onrender.com'
+    ? '/auth/login' : pageSite.restrictions.allowed_paths[0]);
+
+  function applyPageCheck() {
+    if (!activeVersion || isPublished || !canWrite || !pageSite || !pageUrl || !pageFields.length || busy) return;
+    const prefix = generateIdempotencyKey().slice(0, 8);
+    const steps = (['navigate', 'extract', 'verify'] as const).map((kind, index): WorkflowNode => ({
+      key: 'page_' + prefix + '_' + index, kind,
+      title: ['Open approved page', 'Read ' + pageFields.join(', '), 'Verify selected fields'][index],
+      subtitle: pageUrl, site_id: pageSite.id, site_origin: pageSite.origin,
+      depends_on: [], max_items: kind === 'extract' ? 1 : null, fields: index ? pageFields : [],
+      condition_expr: null, wait_seconds: null, output_format: null, risk: 'read',
+    }));
+    setNodesForActive(() => normalizeNodesChain(steps));
+    setDraftInputsByVersion(prev => ({ ...prev, [activeVersion.id]: [] }));
+    setDraftOutputsByVersion(prev => ({ ...prev, [activeVersion.id]: pageFields }));
+    setSelectedNodeKey(steps[0].key);
+    setReplaceOpen(false);
+    pushToast({ tone: 'success', title: 'Page check prepared. Save draft and validate before publishing.' });
   }
 
   async function handleInitializeFirstDraft(monitor: boolean | 'transit' = false) {
@@ -662,6 +691,44 @@ export const WorkflowBuilderPage: React.FC = () => {
             ) : undefined
           }
         />
+      )}
+
+      {activeVersion && !isPublished && canWrite && !isPreviewMode && (
+        <section className="rounded-xl border border-[#D9E3E9] bg-white p-5 space-y-3">
+          <h2 className="font-semibold">Read an approved public page</h2>
+          <p className="text-sm text-[#526779]">
+            Prepare a read-only workflow, then publish and schedule it. New sites must serve the selected fields in the initial HTML.
+            No redirects, sign-in or form submissions. Links are limited to the same site.
+          </p>
+          <Select label="Approved public page" value={pageSite?.id ?? ''}
+            onChange={e => setPageSiteId(e.target.value)}
+            options={[{ value: '', label: 'Select a site with one approved path' }, ...pageSites.map(site => ({
+              value: site.id, label: site.label + ' (' + site.origin + ')',
+            }))]} />
+          {pageUrl && <p className="text-sm break-all">{pageUrl}</p>}
+          <div className="flex gap-4 flex-wrap">
+            {['title', 'headings', 'links', 'description', 'paragraphs'].map(field => (
+              <label key={field} className="flex gap-2 items-center">
+                <input type="checkbox" checked={pageFields.includes(field)}
+                  onChange={e => setPageFields(e.target.checked ? [...pageFields, field] : pageFields.filter(f => f !== field))} />
+                {field}
+              </label>
+            ))}
+          </div>
+          <div className="flex gap-4 items-center flex-wrap">
+            <Button disabled={!pageSite || !pageFields.length || busy}
+              onClick={() => nodes.length || inputFields.length || outputFields.length ? setReplaceOpen(true) : applyPageCheck()}>
+              Prepare page check
+            </Button>
+            <a className="underline text-[#007C76]" href="/settings/security" target="_blank" rel="noopener noreferrer">
+              Manage approved sites
+            </a>
+          </div>
+          <ConfirmDialog open={replaceOpen} onClose={() => setReplaceOpen(false)} onConfirm={applyPageCheck}
+            title="Replace draft steps and fields?"
+            description={'Replace the current draft steps, inputs and outputs with a read-only check of ' + pageUrl + '. Changes stay unsaved until you save or validate.'}
+            confirmLabel="Replace draft steps" />
+        </section>
       )}
 
       {isPublished && activeVersion && (

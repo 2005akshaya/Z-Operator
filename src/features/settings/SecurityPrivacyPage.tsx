@@ -20,6 +20,21 @@ import { useToast } from '../../shared/ui/toastContext';
 import { hasCapability } from '../../shared/security/rbac';
 import { GovernanceNav } from './GovernanceNav';
 
+export function parseApprovedPage(input: string) {
+  const raw = input.trim();
+  if (!raw || /[?#@\\\s]/.test(raw) || /\/\.{1,2}(\/|$)/.test(raw) || raw.includes('%')) return null;
+  try {
+    const page = new URL(raw);
+    const local = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?(?:\/|$)/.test(raw);
+    if (!local && (!/^https:\/\//i.test(raw) || page.port ||
+      !/^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(page.hostname))) return null;
+    if (!/^\/[A-Za-z0-9._~/-]{0,511}$/.test(page.pathname) || page.pathname.includes('//')) return null;
+    return page;
+  } catch {
+    return null;
+  }
+}
+
 export const SecurityPrivacyPage: React.FC = () => {
   const { apiClient, activeWorkspaceId, capabilities } = useApp();
   const { pushToast } = useToast();
@@ -37,6 +52,7 @@ export const SecurityPrivacyPage: React.FC = () => {
 
   const [siteModalOpen, setSiteModalOpen] = useState(false);
   const [siteOrigin, setSiteOrigin] = useState('');
+  const siteUrl = parseApprovedPage(siteOrigin);
   const [siteLabel, setSiteLabel] = useState('');
   const [siteCaps, setSiteCaps] = useState<string[]>([
     'navigate',
@@ -101,7 +117,8 @@ export const SecurityPrivacyPage: React.FC = () => {
       apiClient.createSite(
         activeWorkspaceId!,
         {
-          origin: siteOrigin.trim(),
+          origin: siteUrl!.origin,
+          restrictions: { allowed_paths: [siteUrl!.pathname] },
           label: siteLabel.trim() || siteOrigin.trim(),
           capabilities: siteCaps.length > 0 ? siteCaps : ['navigate', 'observe', 'read', 'extract'],
         },
@@ -111,6 +128,7 @@ export const SecurityPrivacyPage: React.FC = () => {
       setActionProblem(null);
       setSiteModalOpen(false);
       setSiteOrigin('');
+      void queryClient.invalidateQueries({ queryKey: ['workspace', activeWorkspaceId, 'sites'] });
       setSiteLabel('');
       void queryClient.invalidateQueries({ queryKey: ['sites', activeWorkspaceId] });
       pushToast({
@@ -307,7 +325,7 @@ export const SecurityPrivacyPage: React.FC = () => {
                           label={site.enabled ? 'Authorized' : 'Disabled'}
                         />
                       </div>
-                      <p className="text-[12px] font-mono text-[#526779] mt-0.5">{site.origin}</p>
+                      <p className="text-[12px] font-mono text-[#526779] mt-0.5">{site.origin}{site.restrictions.allowed_paths.join(', ')}</p>
                       <p className="text-[12px] text-[#6E8293] mt-0.5">
                         Capabilities: {site.capabilities.join(', ')}
                       </p>
@@ -516,6 +534,7 @@ export const SecurityPrivacyPage: React.FC = () => {
             </Button>
             <Button
               variant="primary"
+              disabled={!siteUrl || !siteCaps.length}
               loading={addSiteMutation.isPending}
               onClick={() => addSiteMutation.mutate()}
             >
@@ -527,12 +546,16 @@ export const SecurityPrivacyPage: React.FC = () => {
         <div className="space-y-4">
           {actionProblem && <InlineProblem problem={actionProblem.problem} />}
           <TextField
-            label="Site origin"
+            label="Site origin or approved page URL"
             required
             placeholder="https://portal.company.com"
             value={siteOrigin}
             onChange={(e) => setSiteOrigin(e.target.value)}
           />
+          <p className="text-sm text-[#526779] break-all">
+            {siteUrl ? 'Approve ' + siteUrl.origin + siteUrl.pathname
+              : 'Enter the final HTTPS page URL, such as https://portal.company.com/news. Omit credentials, query strings and fragments.'}
+          </p>
           <TextField
             label="Display label"
             placeholder="Supplier portal"

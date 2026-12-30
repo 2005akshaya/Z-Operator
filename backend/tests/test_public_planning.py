@@ -117,7 +117,9 @@ def test_public_planning(
         assert content.status_code == 200 and b"Example" in content.content
 
 
+@pytest.mark.parametrize("custom_page", [False, True])
 def test_transit_schedule(
+    custom_page: bool,
     test_settings: Settings,
     db_registry: DatabaseRegistry,
     monkeypatch: pytest.MonkeyPatch,
@@ -130,13 +132,18 @@ def test_transit_schedule(
 
     from test_b6_scheduling_monitoring import _setup_b6_workspace
 
-    client, ws, csrf, _, _, _, version = _setup_b6_workspace(create_app(test_settings), transit=True)
+    client, ws, csrf, _, _, _, version = _setup_b6_workspace(create_app(test_settings), transit=True, custom_page=custom_page)
     settings = get_settings()
     for name, value in dict(zo_allow_synthetic_adapters=False, zo_allow_cloud_runner=True,
                             zo_plane="cloud", zo_allowed_origins=public_page.ORIGIN).items():
         monkeypatch.setattr(settings, name, value)
-    live = os.getenv("ZO_TRANSIT_LIVE_READ") == "true"
-    if not live:
+    live = not custom_page and os.getenv("ZO_TRANSIT_LIVE_READ") == "true"
+    if custom_page:
+        async def html(origin: str, path: str) -> bytes:
+            assert (origin, path) == ("https://news.example.org", "/news")
+            return b"<title>Example News</title><script>document.title='Changed'</script>"
+        monkeypatch.setattr(public_page.approved_html, "fetch_html", html)
+    elif not live:
         async def read(seconds: int, origin: str = public_page.ORIGIN) -> FixtureResult:
             assert origin == public_page.TRANSIT
             item = SyntheticRecord("page", {"title": "Example", "headings": "Sample", "links": origin + "/"},
@@ -167,7 +174,9 @@ def test_transit_schedule(
         worker.drain()
         dataset, = client.get(base + "/datasets").json()["items"]
         rows = client.get(base + "/datasets/" + dataset["id"] + "/rows").json()["items"]
-        assert rows[0]["source_ref"]["origin"] == public_page.TRANSIT
+        assert rows[0]["source_ref"]["origin"] == ("https://news.example.org" if custom_page else public_page.TRANSIT)
+        if custom_page:
+            assert rows[0]["values"] == {"title": "Example News"}
         report = post("/runs/" + dataset["run_id"] + "/reports",
                       {"dataset_id": dataset["id"], "format": "csv", "parameters": {"format": "csv", "fields": []}})
         worker.drain()
@@ -192,3 +201,49 @@ def test_transit_schedule(
         worker.drain()
         measured = client.get(base + "/goals/" + goal["id"]).json()
         assert measured["status"] == "met" and measured["checks_done"] == 1, measured
+
+
+@pytest.mark.parametrize("url", ["http://example.com", "https://127.0.0.1", "https://localhost", "https://a@site.com", "https://a.org:8080"])
+def test_invalid_monitor_origin(url: str) -> None:
+    assert public_page.approved_path(url, ["/"]) is None
+
+
+@pytest.mark.parametrize("path", ["//other.example", "/../home", "/a%2Fb", "/a?q=1", "/a#section"])
+def test_invalid_monitor_path(path: str) -> None:
+    assert public_page.approved_path("https://news.example.org", [path]) is None
+
+
+async def test_approved_document(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def html(origin: str, path: str) -> bytes:
+        return (b'<meta name="description" content="Updates"><h1>Latest</h1><p>New post</p>'
+                b'<a href="/info?secret=123">Local</a><a href="https://other.example/">Other</a>')
+
+    monkeypatch.setattr(public_page.approved_html, "fetch_html", html)
+    result = await public_page.read_page(20, "https://news.example.org", path="/news",
+                                         fields=("description", "paragraphs", "links", "headings"))
+    assert result.records[0].values == {"description": "Updates", "paragraphs": "New post",
+                                        "links": "https://news.example.org/info", "headings": "Latest"}
+
+
+async def test_dns_and_pinned_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    import asyncio
+
+    addresses = ["93.184.216.34", "127.0.0.1"]
+
+    async def resolve(*args: Any, **kwargs: Any) -> list[Any]:
+        return [(2, 1, 6, "", (ip, 443)) for ip in addresses]
+
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", resolve)
+    with pytest.raises(public_page.FixtureBrowserError, match="network scope"):
+        await public_page.approved_html.fetch_html("https://news.example.org", "/news")
+    addresses.pop()
+
+    async def fake_send(self: httpx.AsyncClient, request: httpx.Request, **kwargs: Any) -> httpx.Response:
+        assert str(request.url) == "https://93.184.216.34/news"
+        assert request.extensions["sni_hostname"] == request.headers["host"] == "news.example.org"
+        assert request.method == "GET" and "cookie" not in request.headers
+        return httpx.Response(302, headers={"Location": "https://redirect.example/"}, request=request)
+
+    monkeypatch.setattr(httpx.AsyncClient, "send", fake_send)
+    with pytest.raises(public_page.FixtureBrowserError, match="Redirects"):
+        await public_page.approved_html.fetch_html("https://news.example.org", "/news")

@@ -256,7 +256,12 @@ class WorkerEngine:
                         # Chromium is never started while a database transaction is open.
                         bounded = replace(local_run.scope, timeout_seconds=min(local_run.scope.timeout_seconds, remaining - 1))
                         if public_read:
-                            local_run.result = asyncio.run(public_page.read_page(bounded.timeout_seconds, bounded.public_origin))
+                            if bounded.public_origin in public_page.PAGES and list(bounded.fields) == public_page.FIELDS:
+                                local_run.result = asyncio.run(public_page.read_page(bounded.timeout_seconds, bounded.public_origin))
+                            else:
+                                local_run.result = asyncio.run(public_page.read_page(
+                                    bounded.timeout_seconds, bounded.public_origin, fields=bounded.fields, path=bounded.allowed_paths[0],
+                                ))
                         elif local_run.write_requested:
                             status_path = self.fixture_state_root / f"{job.workspace_id}.sqlite"
                             status_path.parent.mkdir(parents=True, exist_ok=True)
@@ -886,9 +891,15 @@ class WorkerEngine:
             if public_read:
                 port = 0
                 adapter_id = "hosted_chromium_public_page_v1"
+                path = public_page.approved_path(origin, restrictions.get("allowed_paths") or [])
+                pinned_path = (nodes_list[0].get("arguments") or {}).get("frozen_scope", {}).get("public_path")
+                expected_fields = public_page.FIELDS if job.payload.get("confirmed_read") else (
+                    nodes_list[1].get("fields") if len(nodes_list) == 3 else None
+                )
                 valid_target = (
                     public_page.enabled(get_settings()) and rrow["browser_mode"] == "cloud"
-                    and rrow["kind"] == "real" and origin in public_page.PAGES
+                    and rrow["kind"] == "real" and path is not None
+                    and (pinned_path == path or (origin in public_page.PAGES and pinned_path is None))
                     and (
                         (rrow["occurrence_id"] is not None
                          and str(rrow["occurrence_id"]) == job.payload.get("occurrence_id")
@@ -899,9 +910,8 @@ class WorkerEngine:
                         or (rrow["occurrence_id"] is None and rrow["goal_id"] is None and job.payload.get("confirmed_read") is True
                             and public_page.confirmed_read(nodes_list, pinned_site_ids[0], origin))
                     )
-                    and [f.get("key") for f in output_spec.get("fields", [])] == public_page.FIELDS
+                    and [f.get("key") for f in output_spec.get("fields", [])] == expected_fields
                     and not filters and "verify" not in denied_actions and max_items >= 1
-                    and bool(({"/", "/auth/login"} if origin == public_page.ORIGIN else {"/"}).intersection(restrictions.get("allowed_paths") or []))
                     and min(int(limits.get("max_pages", 1)), int(restrictions.get("max_pages", 1))) >= 1
                 )
             elif hosted:
@@ -929,7 +939,8 @@ class WorkerEngine:
             ):
                 self._block_run(
                     conn, workspace_id=ws_id, run_id=run_id, previous_status=str(rrow["status"]),
-                    reason_code="SCOPE_INVALIDATED", detail="R1 execution requires the authorized local CRM fixture and a supported plan.",
+                    reason_code="SCOPE_INVALIDATED", detail=("Check approved page, read permissions and workflow fields." if public_read
+                            else "R1 execution requires the authorized local CRM fixture and a supported plan."),
                 )
                 return
             next_scope = FixtureScope(

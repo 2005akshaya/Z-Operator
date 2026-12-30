@@ -233,7 +233,7 @@ def _enqueue_pinned_workflow_run(
 
     site_rows = (
         conn.execute(
-            text("SELECT id, origin FROM zo.site_scopes WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"),
+            text("SELECT id, origin, restrictions FROM zo.site_scopes WHERE workspace_id = :ws AND id = ANY(:sids) AND enabled = true"),
             {"ws": str(workspace_id), "sids": pinned_site_ids},
         )
         .mappings()
@@ -248,16 +248,21 @@ def _enqueue_pinned_workflow_run(
     ):
         return None, None, "PILOT_CRM_SCOPE_UNSUPPORTED"
     public_read = (
-        len(pinned_site_ids) == 1 and site_origins.get(pinned_site_ids[0]) in public_page.PAGES
+        not pilot_crm and len(pinned_site_ids) == 1 and len(site_rows) == 1
+        and (site_rows[0]["origin"] in public_page.PAGES or public_page.enabled(get_settings()))
+        and wf_nodes and isinstance(wf_nodes[0], dict) and wf_nodes[0].get("site_origin") == site_rows[0]["origin"]
         and public_page.matches(wf_nodes, pinned_site_ids[0])
     )
+    public_path = public_page.approved_path(
+        site_rows[0]["origin"], (site_rows[0]["restrictions"] or {}).get("allowed_paths") or []
+    ) if public_read else None
     scheduled = occurrence_id is not None and goal_id is None and not trigger_payload
     monitored = (
         goal_id is not None and occurrence_id is None and isinstance(trigger_payload, dict)
         and set(trigger_payload) == {"goal_id", "check_no"} and trigger_payload["goal_id"] == str(goal_id)
     )
     if public_read and (
-        not public_page.enabled(get_settings()) or len(site_origins) != 1
+        not public_path or not public_page.enabled(get_settings()) or len(site_origins) != 1
         or employee_id or not (scheduled or monitored)
     ):
         return None, None, "SCOPE_INVALIDATED"
@@ -348,6 +353,8 @@ def _enqueue_pinned_workflow_run(
                 "limits": emp_limits,
                 "trigger_payload": trigger_payload or {},
             }
+            if public_path:
+                args["frozen_scope"]["public_path"] = public_path
             nd["arguments"] = args
         plan_nodes.append(nd)
     plan_graph = {"schema_version": int(wf_graph.get("schema_version", 1)), "nodes": plan_nodes}

@@ -46,7 +46,11 @@ def _reg_login(client: TestClient, email: str, name: str) -> tuple[str, str]:
     return str(r.json()["csrf_token"]), str(r.json()["user"]["id"])
 
 
-def _setup_b6_workspace(app: object, *, pilot: bool = False, transit: bool = False) -> tuple[TestClient, str, str, str, str, str, str]:
+def _setup_b6_workspace(
+    app: object, *, pilot: bool = False, transit: bool = False, custom_page: bool = False,
+) -> tuple[TestClient, str, str, str, str, str, str]:
+    monitor_origin = "https://news.example.org" if custom_page else "https://ztransit-chennai.vercel.app"
+    monitor_fields = ["title"] if custom_page else ["title", "headings", "links"]
     c1 = TestClient(app, base_url="http://127.0.0.1:8000")  # type: ignore[arg-type]
     suf = secrets.token_hex(4)
     csrf1, _ = _reg_login(c1, f"b6-op-{suf}@example.com", "B6 Operator")
@@ -74,10 +78,10 @@ def _setup_b6_workspace(app: object, *, pilot: bool = False, transit: bool = Fal
             f"/api/v1/workspaces/{ws_id}/sites",
             headers={"X-CSRF-Token": csrf1, "Idempotency-Key": f"idem-b6-site-{uuid4()}"},
             json={
-                "origin": "https://ztransit-chennai.vercel.app" if transit else "https://pilot-crm.example.com" if pilot else "http://127.0.0.1:4173",
+                "origin": monitor_origin if transit else "https://pilot-crm.example.com" if pilot else "http://127.0.0.1:4173",
                 "label": "Synthetic CRM B6",
                 "capabilities": ["navigate", "observe", "read", "extract", "type", "click", "submit"],
-                "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/"]},
+                "restrictions": {"max_pages": 10, "allow_frames": False, "allowed_paths": ["/news" if custom_page else "/"]},
             },
         ).json()["id"]
     )
@@ -97,8 +101,8 @@ def _setup_b6_workspace(app: object, *, pilot: bool = False, transit: bool = Fal
         json={
             "graph": {
                 "schema_version": 1,
-                "nodes": [dict(node, site_origin="https://ztransit-chennai.vercel.app",
-                               fields=["title", "headings", "links"] if node["fields"] else [],
+                "nodes": [dict(node, site_origin=monitor_origin,
+                               fields=monitor_fields if node["fields"] else [],
                                max_items=1 if node["kind"] == "extract" else None)
                           for node in _pilot_nodes(site_id)] if transit else _pilot_nodes(site_id) if pilot else [
                     {"key": "nav", "kind": "observe", "title": "Open CRM", "site_id": site_id, "depends_on": []},
@@ -106,7 +110,7 @@ def _setup_b6_workspace(app: object, *, pilot: bool = False, transit: bool = Fal
                 ],
             },
             "input_schema": {"fields": [{"key": "region", "type": "string"}]},
-            "output_schema": {"fields": [{"key": k, "type": "string"} for k in ("title", "headings", "links")]
+            "output_schema": {"fields": [{"key": k, "type": "string"} for k in monitor_fields]
                               if transit else [{"key": k, "type": "string"} for k in ("enquiry_id", "status")]
                               if pilot else [{"key": "open_tickets", "type": "integer"}]},
         },
